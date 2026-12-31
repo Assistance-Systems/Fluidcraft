@@ -34,6 +34,7 @@ fn main() {
             "--no-dic" => dic = false,
             "--no-amg" => amg_on = false,
             "--mixed" => mixed = true,
+            "--kcycle" => s.k_cycle = true,
             "--cycle" => {
                 s.cycle = match val(i).as_str() {
                     "v" => Cycle::V,

@@ -21,6 +21,9 @@ pub struct LevelWs<T> {
     x: Vec<T>,
     r: Vec<T>,
     e: Vec<T>,
+    /// A·(first K-cycle correction), and A·(second)
+    v: Vec<T>,
+    u: Vec<T>,
 }
 
 /// Work vectors of a cycle, kept for the solve.
@@ -35,7 +38,7 @@ impl<T: Real> Ws<T> {
         Ws {
             lv: s.levels[1..]
                 .iter()
-                .map(|l| LevelWs { b: v(l.pat.n), x: v(l.pat.n), r: v(l.pat.n), e: v(l.pat.n) })
+                .map(|l| LevelWs { b: v(l.pat.n), x: v(l.pat.n), r: v(l.pat.n), e: v(l.pat.n), v: v(l.pat.n), u: v(l.pat.n) })
                 .collect(),
             tmp: Vec::new(),
         }
@@ -205,6 +208,10 @@ impl<T: Real> Ctx<'_, T> {
             return;
         }
         let (sl, ln) = (&self.s.levels[l], &self.n.levels[l]);
+        if self.st.k_cycle {
+            self.kcycle(l, kind, w, rest, tmp);
+            return;
+        }
         match kind {
             Cycle::V => self.cycle(l, Cycle::V, &w.b, &mut w.x, rest, tmp),
             Cycle::W => {
@@ -224,6 +231,48 @@ impl<T: Real> Ctx<'_, T> {
                 self.cycle(l, Cycle::V, &w.r, &mut w.e, rest, tmp);
                 add(&mut w.x, &w.e);
             }
+        }
+    }
+
+    /// The K-cycle on coarse level `l` (Notay's flexible-CG coarse solve): two steps of CG on `A_l x = b`, each
+    /// preconditioned by one cycle of `kind` from the level below. Not one fixed operator, so the outer CG must be flexible.
+    fn kcycle(&self, l: usize, kind: Cycle, w: &mut LevelWs<T>, rest: &mut [LevelWs<T>], tmp: &mut Vec<T>) {
+        let (sl, ln) = (&self.s.levels[l], &self.n.levels[l]);
+        // c = B b
+        self.cycle(l, kind, &w.b, &mut w.x, rest, tmp);
+        matvec(sl, ln, &w.x, &mut w.v);
+        let rho1 = dot(&w.x, &w.v);
+        let alpha1 = dot(&w.x, &w.b);
+        if !(rho1 > 0.0) || !alpha1.is_finite() {
+            return;
+        }
+        let a1 = alpha1 / rho1;
+        // r = b − a1 v
+        for ((r, b), v) in w.r.iter_mut().zip(&w.b).zip(&w.v) {
+            *r = T::from_f64(b.to_f64() - a1 * v.to_f64());
+        }
+        // the first step is enough when it took the residual down by 4 (Notay's tolerance)
+        if dot(&w.r, &w.r) <= 0.0625 * dot(&w.b, &w.b) {
+            for x in w.x.iter_mut() {
+                *x = T::from_f64(a1 * x.to_f64());
+            }
+            return;
+        }
+        self.cycle(l, kind, &w.r, &mut w.e, rest, tmp);
+        matvec(sl, ln, &w.e, &mut w.u);
+        let gamma = dot(&w.e, &w.v);
+        let beta = dot(&w.e, &w.u);
+        let alpha2 = dot(&w.e, &w.r);
+        let rho2 = beta - gamma * gamma / rho1;
+        if !(rho2 > 0.0) || !alpha2.is_finite() {
+            for x in w.x.iter_mut() {
+                *x = T::from_f64(a1 * x.to_f64());
+            }
+            return;
+        }
+        let (ca, cb) = (a1 - gamma * alpha2 / (rho1 * rho2), alpha2 / rho2);
+        for (x, t) in w.x.iter_mut().zip(&w.e) {
+            *x = T::from_f64(ca * x.to_f64() + cb * t.to_f64());
         }
     }
 
@@ -247,4 +296,30 @@ impl<T: Real> Ctx<'_, T> {
             }
         }
     }
+}
+
+/// out = A x.
+fn matvec<T: Real>(sl: &LevelS, ln: &LevelN<T>, x: &[T], out: &mut [T]) {
+    let f = |(c, o): (usize, &mut [T])| {
+        for (j, o) in o.iter_mut().enumerate() {
+            let i = c * CHUNK + j;
+            let xi = x[i];
+            let mut s = T::default();
+            let r = sl.pat.start[i]..sl.pat.start[i + 1];
+            for (&v, &col) in ln.val[r.clone()].iter().zip(&sl.pat.col[r]) {
+                s += v * (x[col as usize] - xi);
+            }
+            *o = ln.excess[i] * xi + s;
+        }
+    };
+    if out.len() >= PAR_MIN {
+        crate::team::chunks_mut(out, CHUNK, |k, c| f((k, c)));
+    } else {
+        out.chunks_mut(CHUNK).enumerate().for_each(f);
+    }
+}
+
+/// Σ aᵢ bᵢ in 64 bits, in a fixed order.
+fn dot<T: Real>(a: &[T], b: &[T]) -> f64 {
+    a.iter().zip(b).map(|(x, y)| x.to_f64() * y.to_f64()).sum()
 }

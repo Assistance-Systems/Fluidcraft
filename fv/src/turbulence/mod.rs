@@ -768,6 +768,137 @@ impl Turbulence {
         self.wall.load(r)
     }
 
+    /// The layout of the model's transported fields, as saved in a restart file ("k,omega"): two
+    /// models with the same layout read each other's fields directly.
+    pub fn layout(&self) -> String {
+        self.model.fields().iter().map(|f| f.name.as_str()).collect::<Vec<_>>().join(",")
+    }
+
+    /// Whether a restart file's turbulence is of this model's layout, so that
+    /// [`Turbulence::hand_over`] is not needed. Files from before the layout was saved count as
+    /// the same when they hold every one of the model's fields and an eddy viscosity.
+    pub fn same_layout(&self, r: &Reader) -> bool {
+        if r.has("turbulence.layout") {
+            return r.str("turbulence.layout").is_ok_and(|s| s == self.layout());
+        }
+        r.has("nut") && self.model.fields().iter().all(|f| r.has(&f.name))
+    }
+
+    /// Continue a run with another turbulence model than the restart file's (stop, change the
+    /// model, continue). The velocity and pressure are taken as they are; the new model's
+    /// fields come from the old model's where it has the same one (k, ω, ε, ν̃), from the
+    /// relations between them where it does not (ω = ε/(β* k), ε = β* k ω, ν_t = k/ω, ν̃ from
+    /// ν_t through f_v1), from simple wall-distance estimates where the old model only had
+    /// the eddy viscosity (a laminar or a Smagorinsky start), and stay at the start values where
+    /// there is no estimate (intermittency, the stresses of a Reynolds stress model).
+    /// Returns what was done, in words, for the run's notes.
+    pub fn hand_over(&mut self, r: &Reader, nu: f64) -> Result<Vec<String>, CheckpointError> {
+        let n = self.model.nut().len();
+        let get = |name: &str| -> Result<Option<Vec<f64>>, CheckpointError> {
+            if r.has(name) {
+                let v = r.f64s(name)?;
+                Ok((v.len() == n).then_some(v))
+            } else {
+                Ok(None)
+            }
+        };
+        let (k0, w0, e0, nt0, nut0) = (get("k")?, get("omega")?, get("epsilon")?, get("nu_tilde")?, get("nut")?);
+        let from = if r.has("turbulence.layout") { r.str("turbulence.layout").unwrap_or_default() } else { String::new() };
+        let mut notes = vec![format!(
+            "the turbulence model changed since the restart file was written ({}): velocity and pressure are continued, the new model's fields are estimated from the old ones",
+            if from.is_empty() { "fields of the old model: ".to_string() + &["k", "omega", "epsilon", "nu_tilde"].iter().filter(|x| r.has(x)).copied().collect::<Vec<_>>().join(", ") } else { format!("it had {from}") }
+        )];
+        // wall-distance estimate of ω for a start with no ω, ε or k: the near-wall law 6ν/(β₁ y²),
+        // not below the new model's own start value
+        let y = self.y.clone();
+        let start_w = |f: &Self, i: usize| -> f64 {
+            let w = f.model.omega().map_or(1.0, |w| w[i]);
+            let wall = if y.get(i).is_some_and(|y| *y > 0.0) { 6.0 * nu / (0.075 * y[i] * y[i]) } else { 0.0 };
+            w.max(wall).max(1e-12)
+        };
+        let omega: Vec<f64> = (0..n)
+            .map(|i| match (&w0, &e0, &k0, &nut0) {
+                (Some(w), ..) => w[i],
+                (None, Some(e), Some(k), _) if k[i] > 0.0 => e[i] / (BETA_STAR * k[i]),
+                (None, _, Some(k), Some(t)) if t[i] > 0.0 => k[i] / t[i],
+                _ => start_w(self, i),
+            })
+            .map(|w| w.max(1e-12))
+            .collect();
+        let k: Vec<f64> = (0..n)
+            .map(|i| match (&k0, &e0, &nut0) {
+                (Some(k), ..) => k[i],
+                (None, Some(e), Some(t)) => (t[i].max(0.0) * e[i].max(0.0) / C_MU).sqrt(),
+                (None, _, Some(t)) => t[i].max(0.0) * omega[i],
+                _ => self.model.k().map_or(1e-12, |k| k[i]),
+            })
+            .map(|k| k.max(1e-14))
+            .collect();
+        let epsilon: Vec<f64> = (0..n)
+            .map(|i| match &e0 {
+                Some(e) => e[i],
+                None => BETA_STAR * k[i] * omega[i],
+            })
+            .collect();
+        // Spalart–Allmaras' ν̃ with f_v1 = χ³/(χ³ + 7.1³) of the eddy viscosity
+        let nu_tilde_of = |nut: f64| -> f64 {
+            let g = |x: f64| {
+                let chi3 = (x / nu).powi(3);
+                x * chi3 / (chi3 + 7.1f64.powi(3)) - nut
+            };
+            let (mut lo, mut hi) = (nut.max(0.0), nut.max(0.0) + nu);
+            while g(hi) < 0.0 {
+                hi *= 2.0;
+            }
+            for _ in 0..60 {
+                let mid = 0.5 * (lo + hi);
+                if g(mid) < 0.0 {
+                    lo = mid;
+                } else {
+                    hi = mid;
+                }
+            }
+            0.5 * (lo + hi)
+        };
+        for f in self.model.fields_mut() {
+            f.old = None;
+            f.old_old = None;
+            let name = f.name.clone();
+            if r.has(&name) && r.f64s(&name).is_ok_and(|v| v.len() == f.cells.len()) {
+                r.f64s_into(&name, &mut f.cells)?;
+                if r.has(&format!("{name}.boundary")) {
+                    let _ = r.f64s_into(&format!("{name}.boundary"), &mut f.boundary);
+                }
+                notes.push(format!("{name}: continued from the old model"));
+                continue;
+            }
+            let have_nut = nut0.is_some();
+            let est: Option<Vec<f64>> = match name.as_str() {
+                "k" if have_nut || e0.is_some() => Some(k.clone()),
+                "omega" if have_nut || e0.is_some() || k0.is_some() => Some(omega.clone()),
+                "epsilon" if have_nut || w0.is_some() || k0.is_some() => Some(epsilon.clone()),
+                "nu_tilde" => match (&nt0, &nut0) {
+                    (None, Some(t)) => Some(t.iter().map(|x| nu_tilde_of(*x)).collect()),
+                    _ => None,
+                },
+                _ => None,
+            };
+            match est {
+                Some(v) => {
+                    f.cells.copy_from_slice(&v);
+                    notes.push(format!("{name}: estimated from the old model's fields"));
+                }
+                None => notes.push(format!("{name}: no estimate from the old model, starts from the start value")),
+            }
+        }
+        // nu_tilde of a model that has it from the old fields' eddy viscosity is estimated above; the
+        // eddy viscosity itself is the old model's until the new model's first update replaces it
+        if let Some(t) = &nut0 {
+            self.model.nut_mut().copy_from_slice(t);
+        }
+        Ok(notes)
+    }
+
     /// Start a time step (transient runs).
     pub fn store_old(&mut self) {
         for f in self.model.fields_mut() {

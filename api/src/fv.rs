@@ -1111,6 +1111,9 @@ fn run_solver(
         if let Err(e) = loaded {
             return fail(&mut rec, crate::run::cannot_continue(path, &e));
         }
+        for n in solver.take_load_notes() {
+            sink(RunEvent::Note(n));
+        }
         steps = info.step as usize;
         if let Some(p) = panels.as_mut() {
             p.resumed_from(path, info.time);
