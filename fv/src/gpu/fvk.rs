@@ -61,9 +61,20 @@ pub enum Role {
     Oi,
     /// A few real constants of the op.
     Sc,
+    // The y and z planes of Sf, Fc, Dlt and Fcn: the role of the x plane (`Sf`, ..) binds plane 0 and the kernel
+    // that lists it gets the other two with it (see `Role::planes`). Each is a window of `n_faces` numbers, so a
+    // face vector is limited by one plane fitting a binding and not by all three.
+    Sf1,
+    Sf2,
+    Fc1,
+    Fc2,
+    Dlt1,
+    Dlt2,
+    Fcn1,
+    Fcn2,
 }
 
-const N_ROLES: usize = 32;
+const N_ROLES: usize = 40;
 
 const ALL: [Role; N_ROLES] = [
     Role::Own,
@@ -98,6 +109,14 @@ const ALL: [Role; N_ROLES] = [
     Role::Oh,
     Role::Oi,
     Role::Sc,
+    Role::Sf1,
+    Role::Sf2,
+    Role::Fc1,
+    Role::Fc2,
+    Role::Dlt1,
+    Role::Dlt2,
+    Role::Fcn1,
+    Role::Fcn2,
 ];
 
 /// The binding of the parameter block.
@@ -142,6 +161,25 @@ impl Role {
             Role::Oh => "oh",
             Role::Oi => "oi",
             Role::Sc => "sc",
+            Role::Sf1 => "sf1",
+            Role::Sf2 => "sf2",
+            Role::Fc1 => "fc1",
+            Role::Fc2 => "fc2",
+            Role::Dlt1 => "dlt1",
+            Role::Dlt2 => "dlt2",
+            Role::Fcn1 => "fcn1",
+            Role::Fcn2 => "fcn2",
+        }
+    }
+
+    /// The roles of the y and z planes that go with this role when it is one of the face vectors.
+    pub fn planes(self) -> Option<[Role; 2]> {
+        match self {
+            Role::Sf => Some([Role::Sf1, Role::Sf2]),
+            Role::Fc => Some([Role::Fc1, Role::Fc2]),
+            Role::Dlt => Some([Role::Dlt1, Role::Dlt2]),
+            Role::Fcn => Some([Role::Fcn1, Role::Fcn2]),
+            _ => None,
         }
     }
 
@@ -245,6 +283,8 @@ impl FvKernels {
     /// The layout and pipeline of the entry point `kernel`, made with the bindings `roles` the first
     /// time (the kernel binds the same roles every time).
     pub fn pipe(&self, kernel: &'static str, roles: &[Role]) -> Result<(wgpu::BindGroupLayout, wgpu::ComputePipeline), String> {
+        let roles: Vec<Role> = roles.iter().flat_map(|r| std::iter::once(*r).chain(r.planes().into_iter().flatten())).collect();
+        let roles = &roles[..];
         let mut pipes = self.pipes.lock().unwrap_or_else(|e| e.into_inner());
         if let Some((have, bgl, pipe)) = pipes.get(kernel) {
             debug_assert!(have.len() == roles.len() && roles.iter().all(|r| have.contains(r)), "{kernel} is bound with other roles than before");

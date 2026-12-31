@@ -491,7 +491,16 @@ impl FvDevice {
         let sc = self.ctx.storage_from("op-scalars", &pack(self.prec, &sc_data));
         let mut entries: Vec<wgpu::BindGroupEntry> = Vec::with_capacity(roles.len() + 1);
         for r in geo {
-            entries.push(wgpu::BindGroupEntry { binding: r.binding(), resource: self.geo(*r).as_entire_binding() });
+            match r.planes() {
+                // a face vector: one window for each plane
+                Some([r1, r2]) => {
+                    let [w0, w1, w2] = self.geom.plane_windows(self.geo(*r));
+                    for (role, w) in [(*r, w0), (r1, w1), (r2, w2)] {
+                        entries.push(wgpu::BindGroupEntry { binding: role.binding(), resource: wgpu::BindingResource::Buffer(w) });
+                    }
+                }
+                None => entries.push(wgpu::BindGroupEntry { binding: r.binding(), resource: self.geo(*r).as_entire_binding() }),
+            }
         }
         for (r, b) in io {
             entries.push(wgpu::BindGroupEntry { binding: r.binding(), resource: b.as_entire_binding() });
@@ -516,11 +525,12 @@ impl FvDevice {
         let (mut read, mut written) = (0.0f64, 0.0f64);
         let all = geo.iter().map(|r| (*r, self.geo(*r))).chain(io.iter().map(|(r, b)| (*r, *b)));
         for (r, b) in all {
-            let size = b.size();
+            let elem = if matches!(r, Own | Nbr | Cst | Cfc | Fpat) { 4 } else { self.prec.bytes() as u64 };
+            // a face vector's buffer is padded between its planes: count the planes' numbers
+            let size = if r.planes().is_some() { 3 * nf * elem } else { b.size() };
             if size <= 64 {
                 continue;
             }
-            let elem = if matches!(r, Own | Nbr | Cst | Cfc | Fpat) { 4 } else { self.prec.bytes() as u64 };
             let items = size / elem;
             let face_sized = nf > 0 && items >= nf && items % nf == 0 && items / nf <= 3;
             let cell_sized = nc > 0 && items >= nc && items % nc == 0 && items / nc <= 3;
@@ -896,6 +906,17 @@ impl FvDevice {
         self.expect("face velocity", u, self.n_faces(), 3)?;
         self.expect("flux", out, self.n_faces(), 1)?;
         let op = self.op("k_flux_faces", &[Sf], &[(Ia, &u.buf), (Oa, &out.buf)], &[], &[], self.n_faces());
+        self.push(plan, op)
+    }
+
+    /// [`FvDevice::flux_of_faces`] with the face velocity as three arrays of one number a face (its components), so that no
+    /// array is longer than the faces: what a big mesh needs under a small binding limit.
+    pub fn flux_of_face_planes(&self, plan: &mut Plan, u: [&GpuArray; 3], out: &GpuArray) -> Result<(), String> {
+        for c in u {
+            self.expect("face velocity component", c, self.n_faces(), 1)?;
+        }
+        self.expect("flux", out, self.n_faces(), 1)?;
+        let op = self.op("k_flux_face_planes", &[Sf], &[(Ia, &u[0].buf), (Ib, &u[1].buf), (Ic, &u[2].buf), (Oa, &out.buf)], &[], &[], self.n_faces());
         self.push(plan, op)
     }
 

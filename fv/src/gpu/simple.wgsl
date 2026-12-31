@@ -88,13 +88,13 @@ fn k_shift_bnd(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgro
     }
 }
 
-// One component of the face velocity of Rhie-Chow's HbyA, written to plane p.i0 of the face vector:
+// One component of the face velocity of Rhie-Chow's HbyA, written to oa (one array of nf for each of the three, so that no array is three planes of faces long):
 // on an inner face the linear interpolation of the cells' values, each extrapolated to the face
 // with its gradient (so that linear fields are exact on skewed faces); on a boundary face the
 // boundary value, 0 on a closed (symmetry) face and on an empty patch. p.i1 = 1: the component is not
 // solved (a 2D mesh's z), its inner face values are 0.
 // own, nbr, fpat, wt, cc, fc, fcn; ia HbyA, ib boundary values, ic conditions, id 1 on the closed faces
-// (one per boundary face), ie the gradient of the field (3 planes of nc); oa out (3 planes of nf).
+// (one per boundary face), ie the gradient of the field (3 planes of nc); oa out (nf).
 @compute @workgroup_size(256)
 fn k_flux_vf(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
     let f = gid(g, nw);
@@ -117,7 +117,7 @@ fn k_flux_vf(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroup
         let closed = id[f - p.ni] != real(0) || bc_kind(f) == K_EMPTY;
         if (!closed) { v = ib[f - p.ni]; }
     }
-    oa[p.i0 * p.nf + f] = v;
+    oa[f] = v;
 }
 
 // oa -= ia (one thread per item).
