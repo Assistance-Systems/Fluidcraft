@@ -893,7 +893,7 @@ fn answers(r: &CaseRun, vs: &Session, files: &Files) -> Option<Has> {
     if r.has_all_of(&vs.case) && r.had(&vs.case, files, &report_names(vs)) {
         return Some(Has::Values);
     }
-    (r.had(&vs.case, files, &[]) && r.can_be_read_for(vs)).then_some(Has::Flow)
+    (r.had(&vs.case, files, &[]) && r.can_be_read_for(&vs.case, vs.report_context())).then_some(Has::Flow)
 }
 
 /// The case's parts, each with the full path of the file it is read from. The case's one STL file is a
@@ -1276,7 +1276,7 @@ impl Work {
         let from = match there(&s, &self.before, true) {
             Some(There::Done(r)) => return outcome(v, &r, &self.params, true),
             // (one whose file cannot be read, or does not have it all, is made again)
-            Some(There::Flow(r)) => match r.read_for(&s).filter(|r| r.has_all_of(&s.case)) {
+            Some(There::Flow(r)) => match r.read_for(&s.case, s.report_context()).filter(|r| r.has_all_of(&s.case)) {
                 Some(r) => return Gave { read_with: Some(ReadWith::of(&r.case)), ..outcome(v, &r, &self.params, true) },
                 None => None,
             },
@@ -1538,9 +1538,8 @@ impl Session {
             let shape = run.manifest.shape.clone().filter(|_| parts == parts_read(&run.case));
             Files { shape, others: runs::other_files(&vs.case) }
         };
-        let told = |goals: &[&str]| run.changed_in(&vs.case, &files, goals);
-        let (mut changed, others) = (told(&goals), told(&[]).len());
-        let otherwise = if changed.len() > others { goals.iter().filter(|g| told(&[**g]).len() > others).map(|g| g.to_string()).collect() } else { vec![] };
+        let mut changed = run.changed_in(&vs.case, &files, &goals);
+        let otherwise = run.worked_out_otherwise(&vs.case, &files, &goals);
         if !has_part {
             let began = std::time::UNIX_EPOCH + Duration::from_millis(run.manifest.started_ms);
             let again = parts.iter().filter_map(|p| file_of(&p.source)).filter(|f| std::fs::metadata(f).and_then(|m| m.modified()).is_ok_and(|t| t > began));
@@ -1561,7 +1560,7 @@ impl Session {
         if !others.is_empty() || added.is_empty() && changed.is_empty() {
             return None;
         }
-        let gives = |r: &CaseRun| r.whole() && r.of_this_version() && r.came_far_enough(self) && r.can_be_read_for(self);
+        let gives = |r: &CaseRun| r.whole() && r.of_this_version() && r.came_far_enough(self) && r.can_be_read_for(&self.case, self.report_context());
         let there = self.runs_of_study().iter().filter(|(r, ..)| gives(r)).count();
         Some(ReportsSince { added, changed, runs: count - there.min(count) })
     }

@@ -453,7 +453,7 @@ mod tests {
             b
         });
         let changed = changes::between(&a, &b, Default::default(), &[]);
-        let beside = |changed: &[Changed]| Beside { before: 8, changed: changed.to_vec(), goes_on: false, was: vec![], to_pick_one: None };
+        let beside = |changed: &[Changed]| Beside { before: 8, changed: changed.to_vec(), goes_on: false, was: vec![], others: vec![], to_pick_one: None };
         let settled = found(Some(Trend::Settled));
         let (one, none) = (beside(&changed), beside(&[]));
         let said = Said { answer: Some(&settled), beside: Some(&one), ..Said::default() };

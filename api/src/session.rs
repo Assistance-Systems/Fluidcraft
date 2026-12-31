@@ -89,7 +89,7 @@ pub struct Session {
     pub(crate) variant: Option<String>,
     /// The case that has no study kept with it, when that was looked for ([`Session::find_study`]).
     pub(crate) no_study: Option<u64>,
-    pub(crate) runs_read: std::sync::Mutex<crate::runs::Read>,
+    pub(crate) runs_read: std::sync::Arc<std::sync::Mutex<crate::runs::Read>>,
 }
 
 impl Default for Session {

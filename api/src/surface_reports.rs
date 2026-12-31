@@ -153,7 +153,7 @@ pub(crate) fn worked_out_with(case: &Case, names: &[&str]) -> HashSet<(&'static 
 }
 
 /// Where a run's sample keeps what the solver gives for a report, by the key it has there.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Slot {
     /// A point probe ([`Sample::probes`]).
     Probe(u64),
@@ -621,6 +621,12 @@ impl Lacking {
         let (slots, specs): (Vec<Slot>, Vec<Spec>) = self.of.into_iter().unzip();
         let (values, _) = self.rec.values(&specs, &flow, Some(saved), &flow.on.loads);
         slots.into_iter().zip(values).zip(in_cells).map(|((slot, (_, v)), in_cells)| (slot, if kept || in_cells { v } else { f64::NAN })).collect()
+    }
+
+    /// What each of the values is of, in the order [`Lacking::from`] gives them: where it is kept, and a key for all that it is
+    /// worked out with.
+    pub fn wanted(&self) -> Vec<(Slot, u64)> {
+        self.of.iter().map(|(slot, s)| (*slot, s.what.content(&self.rec.parts, &self.rec.functions))).collect()
     }
 
     /// Whether the value kept at `slot` is one of them.

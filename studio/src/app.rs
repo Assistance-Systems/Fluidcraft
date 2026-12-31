@@ -953,6 +953,7 @@ impl Studio {
         self.mesh_checks = Default::default();
         self.mesh_status = Default::default();
         self.answers = Default::default();
+        self.runs = Default::default();
         self.study.reset();
         self.mesh_job = None;
         self.wind_comfort.another_case();

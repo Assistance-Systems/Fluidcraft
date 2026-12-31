@@ -187,9 +187,15 @@ that is from the run before it, and what was changed since. Click one to see mor
   against the first.
 * **Open its folder** opens its files.
 
+**Columns** picks the reports the table shows. At first they are those of the answer; tick any other
+report of the case to see it for every run. When you add a report after the runs, or move a point, the
+table says so, and a button beside it reads the report from the flow that each run ended with, without
+a new run. A dash stands where that flow does not tell: for a mean over the run, and in a run whose
+flow swings or goes in time.
+
 **Copy** takes the table to a spreadsheet. The runs of a case go with it when it is saved, and stay
-with it when its file is renamed or its folder is moved or copied. Agents have `results_list`, and
-`version_restore` with `run 3`.
+with it when its file is renamed or its folder is moved or copied. Agents have `results_list`, with
+`reports` for more than the answer, and `version_restore` with `run 3`.
 
 ### A parameter study
 

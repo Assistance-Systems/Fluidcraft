@@ -805,7 +805,7 @@ pub fn registry() -> &'static [CommandSpec] {
             cmd(
                 "results.list",
                 true,
-                "The runs in the case's output folder, newest last: number, solver, how each ended, steps and time reached, and how many saved states (the solution history) each has. Each run of this case also has its fidelity and cells, its answer (as in run.status), and how it stands beside the run before it: `compared_with_run`, what was `changed` since that one in plain words (\"Speed 20 → 25 m/s\"; empty when nothing was) and what the answer `was` then, with how far this one is from it. `to_pick_one` stands there when the part is another design and cells this large do not tell which of the two is better. A run a parameter study made has `variant`: what the study gave it in place of the case's own value. A run of another case that writes to the same folder has `of_case` instead. version.diff and version.restore take a run too (\"run 3\").",
+                "The runs in the case's output folder, newest last: number, solver, how each ended, steps and time reached, and how many saved states (the solution history) each has. Each run of this case also has its fidelity and cells, its answer (as in run.status), and how it stands beside the run before it: `compared_with_run`, what was `changed` since that one in plain words (\"Speed 20 → 25 m/s\"; empty when nothing was) and what the answer `was` then, with how far this one is from it. `to_pick_one` stands there when the part is another design and cells this large do not tell which of the two is better. A run a parameter study made has `variant`: what the study gave it in place of the case's own value. A run of another case that writes to the same folder has `of_case` instead. With `reports`, each run of this case has the value of those too, how it stands and how far it is from the run before; one that was made or changed after the run is read from the flow the run ended with, and is null where that does not tell (a mean over the run, a flow that swings or goes in time). version.diff and version.restore take a run too (\"run 3\").",
                 results_list,
             ),
             cmd(
@@ -6662,10 +6662,26 @@ fn version_delete(s: &mut Session, p: VersionRef) -> Result<Output, ApiError> {
 
 // ---------------------------------------------------------------- results
 
-fn results_list(s: &mut Session, _: NoParams) -> Result<Output, ApiError> {
+#[derive(Deserialize, JsonSchema, Default)]
+#[serde(deny_unknown_fields)]
+pub struct ResultsList {
+    /// Reports whose value each run of the case is to have, by name, besides its answer.
+    #[serde(default)]
+    pub reports: Vec<String>,
+}
+
+fn results_list(s: &mut Session, p: ResultsList) -> Result<Output, ApiError> {
     s.await_reports();
     let out = s.output_dir();
-    let (lines, _) = crate::runs::table(s, None, None);
+    let (mut lines, _) = crate::runs::table(s, None, None);
+    // (a run can have one that the case has no more)
+    if let Some(n) = p.reports.iter().find(|n| s.case.reports.by_name(n).is_none() && lines.iter().all(|l| l.of(n).is_none())) {
+        return Err(bad(format!("no report named \"{n}\"")));
+    }
+    if !p.reports.is_empty() {
+        s.read_reports_since(&p.reports);
+        (lines, _) = crate::runs::table(s, None, None);
+    }
     let runs: Vec<Value> = fluidcraft_case::results::list(&out)
         .into_iter()
         .filter_map(|(n, d)| {
@@ -6681,6 +6697,14 @@ fn results_list(s: &mut Session, _: NoParams) -> Result<Output, ApiError> {
                     r["answer"] = json!(l.answer);
                     if let Some(Value::Object(b)) = l.beside.as_ref().map(|b| json!(b)) {
                         r.as_object_mut().expect("an object").extend(b);
+                    }
+                    if !p.reports.is_empty() {
+                        let of = |n: &String| {
+                            let row = l.of(n)?;
+                            let change = l.was(n).and_then(|w| w.change.as_deref());
+                            Some(json!({"value": crate::runs::value(row)?, "unit": row.unit, "in_words": crate::report_table::trend_words(row), "change": change}))
+                        };
+                        r["reports"] = p.reports.iter().map(|n| (n.clone(), json!(of(n)))).collect::<Map<_, _>>().into();
                     }
                 }
                 // a run of another case that writes to this folder

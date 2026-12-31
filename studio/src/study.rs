@@ -606,7 +606,7 @@ impl StudyTab {
             }
         }
         if let Some(r) = &self.reports {
-            let (since, button, tip) = with_the_reports(r, p.variants.len());
+            let (since, button, tip) = with_the_reports(r, p.variants.len(), "these runs");
             ui.horizontal_wrapped(|ui| {
                 ui.label(since);
                 if ui.add_enabled(!s.running(), egui::Button::new(button)).on_hover_text(tip).clicked() {
@@ -876,12 +876,13 @@ fn was_changed(changed: &[Changed], running: bool) -> String {
     format!("Changed since these runs: {}. {next}", changes::line(changed, CHANGES))
 }
 
-/// What is told of the reports `r`, the button that has the study take them in, and what that means for its `count` runs.
-fn with_the_reports(r: &ReportsSince, count: usize) -> (String, String, &'static str) {
+/// What is told of the reports `r`, which came after `runs` ("these runs"), the button that has them taken in, and what that
+/// means for the `count` runs there are.
+pub fn with_the_reports(r: &ReportsSince, count: usize, runs: &str) -> (String, String, &'static str) {
     let it = if r.added.len() + r.changed.len() == 1 { "it" } else { "them" };
     let why = "What a run saves is the flow it ended with. That gives no mean over the run, and not the value of a flow that swings or goes in time.";
     let said = [("New", &r.added), ("Changed", &r.changed)].into_iter().filter(|x| !x.1.is_empty());
-    let since = said.map(|(what, names)| format!("{what} in the case since these runs: {}.", quoted(names))).collect::<Vec<_>>().join(" ");
+    let since = said.map(|(what, names)| format!("{what} in the case since {runs}: {}.", quoted(names))).collect::<Vec<_>>().join(" ");
     let (button, tip) = match r.runs {
         0 if r.changed.is_empty() => (format!("Add {it} to the table"), "Read from the flow that each run ended with. No run is made again."),
         0 => (format!("Read {it} again"), "Read from the flow that each run ended with, as the case has it now. No run is made again."),
@@ -1068,7 +1069,7 @@ mod tests {
     fn what_reports_that_were_added_or_changed_since_take() {
         let told = |added: &[&str], changed: &[&str], runs: usize| {
             let names = |list: &[&str]| list.iter().map(|r| r.to_string()).collect();
-            let (since, button, tip) = with_the_reports(&ReportsSince { added: names(added), changed: names(changed), runs }, 5);
+            let (since, button, tip) = with_the_reports(&ReportsSince { added: names(added), changed: names(changed), runs }, 5, "these runs");
             format!("{since} [{button}] {tip}")
         };
         let read = "Read from the flow that each run ended with";

@@ -159,7 +159,7 @@ pub(crate) fn judged(case: &Case, e: Estimate) -> Estimate {
 }
 
 /// "a, b and c".
-pub(crate) fn and(list: &[String]) -> String {
+pub fn and(list: &[String]) -> String {
     match list {
         [init @ .., last] if !init.is_empty() => format!("{} and {last}", init.join(", ")),
         _ => list.concat(),

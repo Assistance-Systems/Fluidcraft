@@ -255,11 +255,16 @@ pub fn table(s: &Session) -> Vec<Row> {
 /// The table of the session's case from a stored run `st` (its reports as they are now), "run 3"
 /// the source of its values.
 pub fn stored_rows(s: &Session, st: &crate::report::StoredRun) -> Vec<Row> {
-    let ctx = context_for(&s.case.reports, st.ctx, s.report_context());
-    let reports = s.case.as_run(&st.case).reports_with_parameters();
+    rows_for(&s.case, s.report_context(), st)
+}
+
+/// [`stored_rows`] for the reports of `case`. `now` has the values of those that need no run, where the run has not kept them.
+pub(crate) fn rows_for(case: &Case, now: Option<ReportContext>, st: &crate::report::StoredRun) -> Vec<Row> {
+    let ctx = context_for(&case.reports, st.ctx, now);
+    let reports = case.as_run(&st.case).reports_with_parameters();
     let mut v = rows(&reports, &st.samples, ctx.as_ref(), &format!("run {}", st.manifest.run), End::of_stored(&st.case, &st.manifest));
     if let Some(last) = st.samples.last().filter(|_| v.iter().any(|r| r.latest.is_none())) {
-        let (slots, lacking) = (crate::surface_reports::slots(&reports), st.lacking(&s.case));
+        let (slots, lacking) = (crate::surface_reports::slots(&reports), st.lacking(case));
         for (row, slot) in v.iter_mut().zip(&slots).filter(|(row, _)| row.latest.is_none()) {
             let Some(slot) = slot.filter(|x| x.held(last).is_none()) else { continue };
             row.pending = Some(if lacking.as_ref().is_some_and(|(l, _)| l.has(slot)) { FROM_SOLUTION } else { ANOTHER_RUN });

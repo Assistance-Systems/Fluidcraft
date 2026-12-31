@@ -302,6 +302,7 @@ Studio's buttons and menus run, so an agent can do what a person can do in the a
 * **Check:** the advisor (`advice_list`, `advice_rules`), the case check, undo, redo and the
   history of every change, a journal of every command that can be saved and run again.
 * **Compare:** what was changed from one run to the next, and what the answer was then (`results_list`, `run_status`),
+  the value of any report in every run (`results_list` with `reports`, also of one added after the runs),
   and back to the set-up of an earlier run (`version_restore` with `run 3`).
 * **Read results:** report values and their history, plots and scenes as pictures (the agent
   can look at them), probes along lines and on surfaces, HTML reports.
