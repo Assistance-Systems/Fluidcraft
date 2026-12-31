@@ -19,6 +19,9 @@ lattice Boltzmann solver runs the flow around parts only.
 
 ## Setting it up
 
+[Tutorial 3](../tutorials/03-pipe-bend.md) does it step by step with a pipe bend, from the first run to how far
+the cells decide the answer.
+
 **In Studio.** Pick **Flow inside a part** under **File > New case** or on the start page, give it the
 part, the speed at the inlet and the fluid, and press **Create**. The case opens on its region, *Fluid
 volume*, which lists the openings and says which one is the inlet. In a case you have already, import

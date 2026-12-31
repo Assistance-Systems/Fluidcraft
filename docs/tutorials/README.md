@@ -12,9 +12,10 @@ the order in which to use them.
 | 0 | [Your first run in 10 minutes](00-first-run.md) | Open a ready-made example (nothing to prepare), run it, look at the flow, read the drag, change the fidelity, read the advisor's colours |
 | 1 | [A car in the wind tunnel: drag on each part](01-car-drag-per-part.md) (bring your own model: a car STL) | Import an STL, split it into parts, set up the tunnel and a moving ground, read the drag on the body, wheels and mirrors |
 | 2 | [A wing section in 2D (NACA 0012)](02-wing-section-2d.md) | Make a 2D mesh around an airfoil, run it at Reynolds number 6 million, read the drag coefficient of the section and try it at several angles |
+| 3 | [Water through a pipe bend](03-pipe-bend.md) | Run the flow inside a ready-made part, read the pressure it takes and check it by hand, try several speeds in one go, and see how far the cells decide the answer |
 
-Start with tutorial 0. More are planned: a ship hull in a towing tank (the KCS case), flow in a pipe, a heated room,
-and setting a case up with an AI agent. Tell us which you want first by opening an issue.
+Start with tutorial 0. More are planned: a ship hull in a towing tank (the KCS case), a heated room, and setting a case up
+with an AI agent. Tell us which you want first by opening an issue.
 
 The tutorials are inside Studio too, as text without the pictures: **Help > Tutorials**, or **Learn** on the
 start page.

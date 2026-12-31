@@ -38,10 +38,11 @@ impl Tutorial {
 
 /// The tutorials, in the order of their numbers (the number in a tutorial's title is its place
 /// in the list).
-pub const TUTORIALS: [Tutorial; 3] = [
+pub const TUTORIALS: [Tutorial; 4] = [
     Tutorial { file: "00-first-run.md", text: include_str!("../../docs/tutorials/00-first-run.md") },
     Tutorial { file: "01-car-drag-per-part.md", text: include_str!("../../docs/tutorials/01-car-drag-per-part.md") },
     Tutorial { file: "02-wing-section-2d.md", text: include_str!("../../docs/tutorials/02-wing-section-2d.md") },
+    Tutorial { file: "03-pipe-bend.md", text: include_str!("../../docs/tutorials/03-pipe-bend.md") },
 ];
 
 /// The words seen in this pass: what F1 can explain.
