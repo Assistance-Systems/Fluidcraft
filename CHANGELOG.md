@@ -148,6 +148,7 @@ From one answer to a choice: runs side by side, studies of any number in the cas
 - **Runs on a car with a prism stack pinched shut no longer diverge, as they did in 0.14.0 (DrivAer, simplified, 293 k cells: it 42; 0.13.x ran 150).** The rule for the centres of thin cells (0.14.0) moved the centre of a cell with only three faces a sixth of its size, and that one cell sent the run to 1e6 m/s. Cells with fewer than four faces keep the pyramids' centroid again.
 - **An LES counts the thin cells at walls for its Courant number.** The largest Courant number a run in time shows, its advice afterwards and adaptive time steps left out the cells at walls (those closer than their own longest edge). That is right for RANS, where the flow goes along thin wall cells, but a wall-resolved LES has its eddies there, and a mesh with finer streamwise cells at the wall than away from it could run above Courant 1 there unnoticed. The automatic LES time step already used every cell; now the reported and adaptive Courant number does too. DES keeps the rule (its attached layers are RANS).
 - **The box above the tree says why a run failed, not only where.** An error that begins with the name of a boundary, a part or a file was cut at that name, so the box and the table of a study read "boundary Inlet" alone. They have what is wrong with it now.
+- What was changed between two runs has its unit for the heat of a solid as well: "Heat source of solid "Chip" 20 → 30 W". It had the numbers alone.
 
 ## [0.14.0] – 2026-12-29
 

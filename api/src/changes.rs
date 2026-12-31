@@ -20,6 +20,7 @@ use fluidcraft::parts::{LengthUnit, Part, PartSource};
 use fluidcraft::preflight::{level_of, set_level, Level};
 use fluidcraft_case::scene::DerivedPart;
 use fluidcraft_case::setup::{Phases, SetupKind};
+use fluidcraft_case::solid::HeatSource;
 pub(crate) use fluidcraft_case::units::shown;
 use fluidcraft_case::units::Dim;
 use fluidcraft_case::ObjectList;
@@ -488,10 +489,18 @@ impl Telling {
     fn unit(&self, d: &Differs) -> String {
         let name = setting(&d.path);
         let made_from = d.path.get(1).filter(|_| d.path[0] == "derived_parts" && matches!(name, "value" | "min" | "max"));
-        match made_from.and_then(|n| self.b.derived_parts.by_name(n)).and_then(DerivedPart::field) {
-            Some(f) => field_unit(&self.b, &f.name, None),
-            None => unit_of(name),
+        if let Some(f) = made_from.and_then(|n| self.b.derived_parts.by_name(n)).and_then(DerivedPart::field) {
+            return field_unit(&self.b, &f.name, None);
         }
+        // the heat of a solid is that of all of it or of each m³
+        if d.path.iter().any(|k| k == "heat_source") {
+            let heat = |c: &Case| match c.setup.solids.iter().find(|x| d.path.contains(&x.name))?.heat_source? {
+                HeatSource::Total { .. } => Some(Dim::POWER),
+                HeatSource::PerVolume { .. } => Some(Dim::POWER_DENSITY),
+            };
+            return heat(&self.a).filter(|dim| heat(&self.b) == Some(*dim)).map(fluidcraft_case::params::unit_of).unwrap_or_default();
+        }
+        unit_of(name)
     }
 
     /// Whether a difference bears on the answer, and was not told or made by another. `read` is what the values that are
@@ -796,8 +805,8 @@ fn told(whose: &str, field: &[String], d: &Differs, unit: &str) -> Changed {
     if let ("enabled", Some(Value::Bool(on))) = (last.as_str(), &d.to) {
         return Changed::said(format!("{} switched {}", upper_first(whose), if *on { "on" } else { "off" }));
     }
-    // (the group of numbers a setting is kept in says nothing here)
-    let said = field.iter().map(String::as_str).filter(|k| !matches!(*k, "numerics" | "controls" | "shape"));
+    // (the group of numbers a setting is kept in says nothing here, nor that a heat source has a value)
+    let said = field.iter().map(String::as_str).filter(|k| !matches!(*k, "numerics" | "controls" | "shape") && !(*k == "value" && field.len() > 1));
     let said: Vec<&str> = said
         .map(|k| match k {
             "at" => "place",
@@ -1105,6 +1114,27 @@ mod tests {
         let (steady, gusty) = (with(Value::Null), with(json!({})));
         assert_eq!(told_of(&steady, &gusty, Shape::Same), ["Wind gusts of boundary \"Inlet\" switched on"]);
         assert_eq!(told_of(&gusty, &steady, Shape::Same), ["Wind gusts of boundary \"Inlet\" switched off"]);
+    }
+
+    /// The heat of a solid is in watts, or in watts for each m³, and without a unit where it went from one to the other.
+    #[test]
+    fn the_heat_of_a_solid_has_its_unit() {
+        let mut s = tunnel();
+        ok(&mut s, "energy.set", json!({"physics": "Fluid", "energy": {"initial_temperature": 293.15}}));
+        let mut heat = |id: &str, kind: &str, value: f64| {
+            let heat = json!({"type": kind, "value": value});
+            let p = match id {
+                "solid.add" => json!({"solid": {"name": "Chip", "shape": {"type": "part", "part": "bracket"}, "material": "Copper", "heat_source": heat}}),
+                _ => json!({"name": "Chip", "heat_source": heat}),
+            };
+            ok(&mut s, id, p);
+            s.case.clone()
+        };
+        let (five, eight) = (heat("solid.add", "total", 5.0), heat("solid.heat_source", "total", 8.0));
+        let (each, more) = (heat("solid.heat_source", "per_volume", 8.0), heat("solid.heat_source", "per_volume", 9e6));
+        assert_eq!(told_of(&five, &eight, Shape::Same), ["Heat source of solid \"Chip\" 5 → 8 W"]);
+        assert_eq!(told_of(&each, &more, Shape::Same), ["Heat source of solid \"Chip\" 8 → 9e6 W/m³"]);
+        assert_eq!(told_of(&five, &each, Shape::Same), ["Heat source of solid \"Chip\" 5 → 8", "Heat source type of solid \"Chip\" total → per volume"]);
     }
 
     /// How the lattice Boltzmann solver starts is told where that solver runs, a share of the wind in per cent.
