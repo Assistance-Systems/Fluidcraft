@@ -340,7 +340,7 @@ fn ground(c: &mut Case, site: &Site) -> Result<(), String> {
         c.setup.apply(SetupEdit::SplitBoundary { region: region.clone(), name })?;
         name = floor(c).ok_or(none)?.1;
     }
-    c.setup.apply(SetupEdit::SetBoundaryType { region: region.clone(), name: name.clone(), to: BoundaryType::Wall, case_speed: None })?;
+    c.setup.apply(SetupEdit::SetBoundaryType { region: region.clone(), name: name.clone(), to: BoundaryType::Wall, case_speed: None, brings: None })?;
     c.setup.apply(SetupEdit::SetBoundaryRoughness { region, name, roughness: Some(WallRoughness::RoughnessLength { length: site.roughness_length }) })?;
     Ok(())
 }

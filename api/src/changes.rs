@@ -345,7 +345,8 @@ impl Telling {
         if was == now {
             return;
         }
-        if self.b.is_tunnel_region() || !self.b.solver.method.is_fv() {
+        // (a flow rate that makes the speed is told itself)
+        if (self.b.is_tunnel_region() || !self.b.solver.method.is_fv()) && self.b.speed_by_flow().is_none() {
             let (from, to) = numbers(was, now, "m/s");
             self.tell("Speed", from, to);
         }
@@ -614,7 +615,7 @@ pub(crate) fn part_value(key: &str) -> (String, &'static str) {
 }
 
 /// A number in `unit` as [`shown`], with its unit: "72 km/h".
-pub(crate) fn with_unit(v: f64, unit: &str) -> String {
+pub fn with_unit(v: f64, unit: &str) -> String {
     let (v, unit) = shown(v, unit);
     format!("{} {unit}", num(v))
 }

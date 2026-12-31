@@ -13,10 +13,11 @@ use crate::setuptree::{boundary, boundary_type, choice_label, new_launch, phase_
 use crate::tree::{Command, NodeId};
 use eframe::egui::{self, Color32, RichText};
 use fluidcraft::case::Case;
+use fluidcraft_api::changes::with_unit;
 use fluidcraft_api::values::field_dim;
 use fluidcraft_case::rheology::{label_of, NonNewtonian, ViscosityLaw};
 use fluidcraft_case::fsi::{Acceleration, BeamSpec, CouplingScheme, Structure, Transport};
-use fluidcraft_case::setup::{part_length, BoundaryKind, Domain, DomainUnit, FluidSide, Initial, InletGiven, InletTurbulence, Phases, Setup, AXIS_SIDES, STANDARD_GRAVITY};
+use fluidcraft_case::setup::{part_length, BoundaryKind, Domain, DomainUnit, FluidSide, Inflow, Initial, InletGiven, InletTurbulence, Phases, Setup, AXIS_SIDES, STANDARD_GRAVITY};
 use crate::quantity::{shown_unit, sig6, with_fx, Num, Out, Range, Typed};
 use fluidcraft_case::units::{parse_unit, written, Dim, In};
 use serde_json::{json, Value};
@@ -2884,7 +2885,7 @@ impl Panel<'_> {
             me.name(ui);
             me.pick(ui, "type", "Boundary type", t.key, &types);
             if let Some((speed, direction, given)) = inlet {
-                me.inlet(ui, speed, direction, given);
+                me.inlet(ui, b, speed, direction, given);
                 // the direction's axes: the global ones (Lab) or a frame of the case
                 if given != InletGiven::Normal && (b.direction_frame.is_some() || !s.frames.is_empty()) {
                     let mut frames = vec![(String::new(), "Lab (global X, Y, Z)".to_string(), None)];
@@ -2893,7 +2894,7 @@ impl Panel<'_> {
                 }
             }
             if flow_inlet {
-                me.flow_inlet(ui, &b.kind);
+                me.flow_inlet(ui, b);
             }
             // the settings of this type; a setting a type gains later shows up here too
             for k in keys {
@@ -2966,7 +2967,7 @@ impl Panel<'_> {
     /// A velocity inlet's velocity as it is given: its speed and the direction it flows in (with
     /// a button for each way along an axis, and the angles that write it), its X, Y and Z
     /// components, or its speed into the domain normal to the boundary.
-    fn inlet(&mut self, ui: &mut egui::Ui, speed: f64, direction: [f64; 3], given: InletGiven) {
+    fn inlet(&mut self, ui: &mut egui::Ui, b: &fluidcraft_case::setup::Boundary, speed: f64, direction: [f64; 3], given: InletGiven) {
         let modes: Vec<(String, String, Option<String>)> = [("speed_and_direction", "Speed and direction"), ("components", "Components"), ("normal", "Normal to the boundary")]
             .iter()
             .map(|(k, l)| (k.to_string(), l.to_string(), None))
@@ -2985,9 +2986,7 @@ impl Panel<'_> {
             }
             InletGiven::Normal => {
                 self.num(ui, "kind.speed", "Velocity", speed, "m/s", Dim::VELOCITY);
-                ui.label("");
-                ui.weak("into the domain, normal to each face of the boundary");
-                ui.end_row();
+                self.straight_in(ui, b, |f| format!("{}, {}", with_unit(f.volume, "m³/s"), with_unit(f.mass, "kg/s")));
             }
             InletGiven::SpeedAndDirection => {
                 self.num(ui, "kind.speed", "Velocity", speed, "m/s", Dim::VELOCITY);
@@ -3044,11 +3043,24 @@ impl Panel<'_> {
         }
     }
 
+    /// That the flow comes in normal to the faces of inlet `b`, and `what` that comes to where it is known
+    /// ([`Case::inflow`]): under a speed the flow, and under a flow the speed.
+    fn straight_in(&mut self, ui: &mut egui::Ui, b: &fluidcraft_case::setup::Boundary, what: impl Fn(Inflow) -> String) {
+        ui.label("");
+        ui.vertical(|ui| {
+            ui.weak("into the domain, normal to each face of the boundary");
+            if let Some(f) = self.c.inflow(b) {
+                ui.weak(format!("{} through {}", what(f), with_unit(f.area, "m²")));
+            }
+        });
+        ui.end_row();
+    }
+
     /// The rows of a mass-flow, volume-flow or total-pressure inlet: the flow rate or the total
     /// pressure, the way the flow comes in (normal to the boundary, or along a direction) and, for
     /// the total-pressure inlet, the total temperature.
-    fn flow_inlet(&mut self, ui: &mut egui::Ui, kind: &BoundaryKind) {
-        let (direction, temperature) = match *kind {
+    fn flow_inlet(&mut self, ui: &mut egui::Ui, b: &fluidcraft_case::setup::Boundary) {
+        let (direction, temperature) = match b.kind {
             BoundaryKind::MassFlowInlet { mass_flow_rate, direction } => {
                 self.num(ui, "kind.mass_flow_rate", "Mass flow rate", mass_flow_rate, "kg/s", Dim::MASS_FLOW);
                 (direction, None)
@@ -3066,11 +3078,7 @@ impl Panel<'_> {
         self.check(ui, "kind.direction_on", "Flow along a direction", direction.is_some(), None);
         match direction {
             Some(d) => self.vec3(ui, "kind.direction", "Direction", d, "", Dim::NONE),
-            None => {
-                ui.label("");
-                ui.weak("into the domain, normal to each face of the boundary");
-                ui.end_row();
-            }
+            None => self.straight_in(ui, b, |f| format!("{} on average,", with_unit(f.speed, "m/s"))),
         }
         if let Some(t) = temperature {
             self.check(ui, "kind.temperature_on", "Total temperature given", t.is_some(), None);
@@ -4521,6 +4529,48 @@ mod tests {
         let inlet = tunnel.case.tunnel_inlet().map(|(r, b)| SetupNode::Boundary(r.to_string(), b.to_string())).unwrap();
         let text = panel_text(&tunnel.case, &inlet);
         assert!(["Angle of attack", "Yaw angle", "+Z"].iter().all(|t| text.iter().any(|x| x == t)), "{text:?}");
+    }
+
+    /// An inlet into a part says what comes in the other way too: under a speed the flow, and under a flow the speed.
+    #[test]
+    fn an_inlet_into_a_part_says_its_flow_and_its_speed() {
+        use fluidcraft_case::units::{preferring, Preferred};
+        let dir = std::env::temp_dir().join(format!("fluidcraft-panel-of-a-pipe-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // a pipe with a bore of 100 × 100 mm, 1 m long
+        let at = |r: f64, k: usize, x: f64| [x, r * [1.0, -1.0, -1.0, 1.0][k % 4], r * [1.0, 1.0, -1.0, -1.0][k % 4]];
+        let (o, b) = (0.06, 0.05);
+        let side = |[p, q, r, s]: [[f64; 3]; 4]| [[p, q, r], [p, r, s]];
+        let of = |k: usize| {
+            [
+                [at(o, k, 0.0), at(o, k + 1, 0.0), at(o, k + 1, 1.0), at(o, k, 1.0)],
+                [at(b, k, 1.0), at(b, k + 1, 1.0), at(b, k + 1, 0.0), at(b, k, 0.0)],
+                [at(b, k, 0.0), at(b, k + 1, 0.0), at(o, k + 1, 0.0), at(o, k, 0.0)],
+                [at(o, k, 1.0), at(o, k + 1, 1.0), at(b, k + 1, 1.0), at(b, k, 1.0)],
+            ]
+        };
+        let tris: Vec<[[f64; 3]; 3]> = (0..4).flat_map(of).flat_map(side).collect();
+        let stl = dir.join("pipe.stl");
+        fluidcraft::stl::write_stl(&stl, &tris).unwrap();
+        let mut s = fluidcraft_api::Session::default();
+        fluidcraft_api::execute(&mut s, "template.apply", json!({"inputs": {"template": "internal_flow", "part": stl, "scale": 1.0, "speed": 2.0}})).unwrap();
+        let inlet = SetupNode::Boundary("Fluid volume".into(), "Inlet".into());
+        let says = |c: &Case, words: &str| {
+            let text = panel_text(c, &inlet);
+            assert!(text.iter().any(|t| t == words), "{words}: {text:?}");
+            nothing_is_cut_off(c);
+        };
+        says(&s.case, "0.02 m³/s, 19.96 kg/s through 0.01 m²");
+        let (id, p) = edit_for(&s.case.setup, &inlet, "type", json!("volume_flow_inlet")).unwrap();
+        fluidcraft_api::execute(&mut s, id, p).unwrap();
+        says(&s.case, "2 m/s on average, through 0.01 m²");
+        // in the units you prefer
+        let mut litres = Preferred::preset("SI (mm, km/h, °C, kN)").unwrap();
+        litres.set("volume flow", "L/min").unwrap();
+        let (id, p) = edit_for(&s.case.setup, &inlet, "type", json!("inlet")).unwrap();
+        fluidcraft_api::execute(&mut s, id, p).unwrap();
+        preferring(litres, || says(&s.case, "1200 L/min, 19.96 kg/s through 0.01 m²"));
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     /// The surfaces a boundary can take are those of the mesh the solver runs on: the sides of the region on one made

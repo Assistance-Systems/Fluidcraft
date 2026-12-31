@@ -1767,7 +1767,7 @@ pub fn boundary_type(b: &Boundary) -> &'static BoundaryType {
 /// `boundary.type` takes them for a boundary changed to that type.
 pub fn boundary_kind(key: &str, s: &Setup, region: &str) -> Option<Value> {
     let ty = fluidcraft_case::setup::BoundaryType::from_id(key)?;
-    let (k, _) = s.starting_kind(region, None, ty, None).ok()?;
+    let (k, _) = s.starting_kind(region, None, ty, None, None).ok()?;
     serde_json::to_value(k).ok()
 }
 

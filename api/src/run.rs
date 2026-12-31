@@ -45,7 +45,7 @@ pub fn timing(case: &fluidcraft::case::Case, size: Option<[f64; 3]>) -> Option<(
         RunKind::Transient => {
             let region = case.setup.regions.get(0)?;
             let dt = case.setup.physics.by_name(&region.physics).map(|p| p.time_step.value).filter(|d| *d > 0.0).unwrap_or(1e-3);
-            let speed = case.setup.inflow_speed(region).unwrap_or(case.tunnel.speed);
+            let speed = case.inflow_speed().unwrap_or(case.tunnel.speed);
             Some((dt, fluidcraft::case::fv_flow_through_time(size, speed)))
         }
         RunKind::Steady => None,

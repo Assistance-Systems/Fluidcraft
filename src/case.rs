@@ -1377,7 +1377,7 @@ impl Case {
         let all_count = p.turbulence == fluidcraft_case::setup::Turbulence::Les;
         let free = kept("free_cell_size").filter(|_| !all_count);
         let h = free.or_else(|| kept("min_volume").map(f64::cbrt)).filter(|h| *h > 0.0 && h.is_finite())?;
-        let speed = self.setup.inflow_speed(region).unwrap_or(self.tunnel.speed);
+        let speed = self.inflow_speed().unwrap_or(self.tunnel.speed);
         let co = speed * dt / h;
         let limit = if p.turbulence.is_scale_resolving() { 1.0 } else { 5.0 };
         if co.is_nan() || co <= limit {

@@ -120,8 +120,9 @@ press **Create**.
   To close an opening, make it a wall.
 * **Several ways out.** Each outlet has a report of the flow through it, and the box says how the flow
   divides: "5 % leaves through Opening 2 and 95 % through Opening 3".
-* **A flow rate instead of a speed.** Select the inlet and pick *Mass flow inlet* or *Volume flow inlet* as its
-  **Boundary type**.
+* **A flow instead of a speed.** Type it where the speed goes when you make the case: `120 L/min`, or `2 kg/s`.
+  In a case you have, select the inlet and pick *Volume flow inlet* or *Mass flow inlet* as its **Boundary
+  type**: it starts with the flow that the speed brought. *Settings > Units* has L/min and m³/h for flows.
 * **A body in the flow**, such as the disc of a valve, is a part of its own beside the housing: **Parts >
   Import part**.
 

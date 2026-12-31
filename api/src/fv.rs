@@ -72,7 +72,7 @@ pub(crate) fn context(case: &Case, part_box: Option<([f64; 3], [f64; 3])>) -> Re
         })
         .map(|m| m.density)
         .unwrap_or(case.tunnel.rho);
-    let speed = region.and_then(|r| setup.inflow_speed(r)).unwrap_or(case.tunnel.speed);
+    let speed = case.inflow_speed().unwrap_or(case.tunnel.speed);
     // a compressible region's coefficients take the free stream's density
     let rho = region.and_then(|r| setup.free_stream(r)).map_or(rho, |f| f.density);
     // the part's frontal area along X and reference length, the rule every solver's coefficients
@@ -875,7 +875,7 @@ pub fn automated_plan(case: &Case) -> Result<fluidcraft_fv::auto_mesh::MeshPlan,
     };
     let plan = |faces: &[(String, Vec<[[f64; 3]; 3]>)], domain, base, layers, flow| plan_with(faces, domain, base, layers, &controls, flow).map(settled);
     let phys = case.setup.physics.by_name(&region.physics);
-    let inlet = case.setup.inflow_speed(region);
+    let inlet = case.inflow_speed();
     let initial = phys.and_then(|p| match p.initial {
         Initial::Uniform { velocity } => Some(velocity.iter().map(|v| v * v).sum::<f64>().sqrt()),
         _ => None,

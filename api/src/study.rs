@@ -204,6 +204,10 @@ fn no_such_setting(case: &Case, key: &str) -> Option<String> {
             let instead = if takes_level(case) { "vary `fidelity` instead (Draft, Standard, Final)" } else { "its mesh has the cells it was given" };
             Some(format!("`cells` is the resolution of the lattice solver, and this case runs on a mesh: {instead}"))
         }
+        "speed" if !has_speed(case) => Some(match comes_in(case) {
+            Some(key) => format!("`speed` changes nothing in this case, whose flow comes in by another number: vary `{key}` instead"),
+            None => "`speed` changes nothing in this case: no inlet of it has a speed".into(),
+        }),
         WIND_FROM => case.wind_stays().map(|why| format!("`{WIND_FROM}`: {why}")),
         ANGLE_OF_ATTACK => case.angle_stays().map(|why| format!("`{ANGLE_OF_ATTACK}`: {why}")),
         "flow_throughs" if steady => Some("`flow_throughs` is how long a run in time lasts; this case's flow is steady, and its run ends when the answer has settled".into()),
@@ -404,9 +408,8 @@ pub fn inputs(case: &Case, size: Option<f64>) -> Vec<Input> {
     let lattice = !case.solver.method.is_fv();
     // (a wind's bearing and a section's angle before the speed: that more wind gives more force is known)
     let mut keys: Vec<String> = vec![WIND_FROM.into(), ANGLE_OF_ATTACK.into()];
-    if has_speed(case) {
-        keys.push("speed".into());
-    }
+    let other = (!has_speed(case)).then(|| comes_in(case)).flatten();
+    keys.push(other.clone().unwrap_or_else(|| "speed".into()));
     keys.push(FIDELITY.into());
     // (the one part that the fluid is inside takes it along wherever it stands, and only gravity knows how it is turned)
     let names = part_names(case);
@@ -442,6 +445,8 @@ pub fn inputs(case: &Case, size: Option<f64>) -> Vec<Input> {
     let heat = case.start_temperature().is_some();
     let boils = setup.physics.iter().any(|p| p.cavitation.is_some() || p.evaporation.is_some());
     let steady = case.solver.method.run_kind() == fluidcraft::case::RunKind::Steady;
+    // (a mass flow makes the speed of its inlet)
+    let by_mass = |n: &str| setup.regions.iter().any(|r| r.boundaries.iter().any(|b| b.mass_flow.is_some() && n == format!("regions/{}/{}", r.name, b.name)));
     let idle = |n: &str, f: &str| match n.split_once('/') {
         Some(("materials", _)) => !heat && (f.starts_with("thermal.") || f.starts_with("sutherland.")) || !boils && f == "vapour_pressure",
         Some(("physics", p)) => {
@@ -449,7 +454,7 @@ pub fn inputs(case: &Case, size: Option<f64>) -> Vec<Input> {
             steady && started || f == "reference_pressure" && setup.physics.by_name(p).is_some_and(only_differences)
         }
         // (an imported mesh is as large as it is)
-        Some(("regions", _)) => setup.file_mesh && f.starts_with("domain."),
+        Some(("regions", _)) => setup.file_mesh && f.starts_with("domain.") || f == "speed" && by_mass(n),
         _ => false,
     };
     let mut seen: Vec<String> = vec![];
@@ -458,13 +463,15 @@ pub fn inputs(case: &Case, size: Option<f64>) -> Vec<Input> {
             // (a direction is not a number to vary one component of)
             let inlet = has_speed(case) && is_main_inlet(case, &n);
             let fields = case.node_numbers(&n).into_iter().filter(|f| !f.starts_with("direction") && !(inlet && f == "speed") && !idle(&n, f));
-            keys.extend(fields.map(|f| format!("{n}/{f}")));
+            keys.extend(fields.map(|f| format!("{n}/{f}")).filter(|k| Some(k) != other.as_ref()));
             seen.push(n);
         }
     }
     // the mesh's sizes from one plan of it, which reads the parts
     let sizes = sizes.iter().flatten().filter_map(|row| mesh_input(case, &mesh, row).ok());
-    keys.iter().filter_map(|k| input(case, k, size).ok()).chain(sizes).collect()
+    // (what the study is mostly of stands by itself, not among the numbers of its object)
+    let of_the_case = |i: Input| if Some(&i.key) == other.as_ref() { Input { group: String::new(), ..i } } else { i };
+    keys.iter().filter_map(|k| input(case, k, size).ok()).map(of_the_case).chain(sizes).collect()
 }
 
 /// Whether a flow of physics `p` knows its pressure only as differences: one fluid of one density, so the pressure it is
@@ -515,9 +522,28 @@ pub fn first_of_part(case: &Case, part: &str) -> Option<String> {
     input(case, &key, None).is_ok().then_some(key)
 }
 
-/// Whether the case has one speed of its own, its free stream's (`speed`).
+/// Whether the case has one speed of its own, its free stream's or its inlet's (`speed`): not where a flow rate or a
+/// pressure says how much comes in.
 fn has_speed(case: &Case) -> bool {
-    !case.solver.method.is_fv() || case.is_tunnel_region()
+    !case.solver.method.is_fv() || case.is_tunnel_region() && case.tunnel_inlet().is_some() && case.speed_by_flow().is_none()
+}
+
+/// The number that says how much comes in, where the case has no speed of its own ([`has_speed`]): the first inlet's flow
+/// rate, total pressure or speed.
+fn comes_in(case: &Case) -> Option<String> {
+    use fluidcraft_case::setup::BoundaryKind::*;
+    let r = case.setup.regions.get(0)?;
+    r.boundaries.iter().filter(|b| case.on_mesh(b)).find_map(|b| {
+        let field = match b.kind {
+            Inlet { .. } if b.mass_flow.is_some() => "mass_flow",
+            Inlet { .. } => "speed",
+            MassFlowInlet { .. } => "mass_flow_rate",
+            VolumeFlowInlet { .. } => "volume_flow_rate",
+            TotalPressureInlet { .. } => "total_pressure",
+            _ => return None,
+        };
+        Some(format!("regions/{}/{}/{field}", r.name, b.name))
+    })
 }
 
 /// Whether node `node` is the wind tunnel's inlet, whose speed is `speed`.

@@ -286,9 +286,12 @@ fn setup_commands() -> Vec<CommandSpec> {
             let follow = crate::given::split(s, id, &mut v)?;
             let mut e: SetupEdit = serde_json::from_value(v).map_err(|e| bad(format!("{id}: {}", misread(&e))))?;
             crate::given::check(s, &mut e)?;
-            // an inlet with nothing else to take its speed from takes a wind tunnel's
-            if let SetupEdit::SetBoundaryType { case_speed, .. } = &mut e {
+            // an inlet with nothing else to take its speed from takes a wind tunnel's, and one that is to give
+            // its flow another way what it brings now
+            if let SetupEdit::SetBoundaryType { region, name, case_speed, brings, .. } = &mut e {
                 *case_speed = (!crate::setupedit::is_setup_case(&s.case.setup)).then_some(s.case.tunnel.speed);
+                let first = s.case.setup.regions.get(0).filter(|r| r.name == *region);
+                *brings = first.and_then(|r| r.boundaries.by_name(name)).and_then(|b| s.case.inflow(b));
             }
             // a profile file given relative is taken from the case file's folder (a case file
             // writes it relative again when it lies beside it)
@@ -2497,9 +2500,12 @@ fn template_apply(s: &mut Session, p: TemplateApply) -> Result<Output, ApiError>
         r["notes"] = json!(notes);
         return Ok(r.into());
     }
-    // the flow inside a part starts as that part in a tunnel; then the fluid goes inside it
+    // the flow inside a part starts as that part in a tunnel; then the fluid goes inside it, and its inlet
+    // gives a flow where one was asked for
     let inside = matches!(inputs, TemplateInputs::InternalFlow(_));
+    let mut flow = None;
     if let TemplateInputs::InternalFlow(i) = &inputs {
+        flow = crate::inside::flow_asked_for(i)?;
         inputs = TemplateInputs::WindTunnel(i.tunnel());
     }
     // so do the buildings of a study of the wind round them; then the tunnel is made ready for them
@@ -2558,16 +2564,19 @@ fn template_apply(s: &mut Session, p: TemplateApply) -> Result<Output, ApiError>
         }
     }
     if inside {
+        // (where the fluid does not go inside yet, neither does the flow that was asked for)
+        let then = flow.as_ref().map_or(String::new(), |kind| format!(", and then boundary.set with kind {kind} gives its inlet the flow"));
         match (&not_read, s.case.setup.regions.get(0).map(|r| r.name.clone())) {
             (None, Some(region)) => match run_inside(s, "region.set", json!({"name": region, "domain": {"fluid": "inside"}})) {
                 Ok(r) => {
                     notes.extend(r.json["notes"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string));
                     // it is a tunnel no longer
                     crate::setupedit::rename_in_case(&mut s.case, fluidcraft_case::setup::SetupKind::Region, &region, None, "Fluid volume").map_err(bad)?;
+                    notes.extend(flow.and_then(|kind| crate::inside::bring(s, kind)));
                 }
                 Err(e) => notes.push(format!("the fluid could not be put inside the part: {e}")),
             },
-            _ => notes.push("the fluid is still around the part: when the part is imported, region.set with domain {\"fluid\": \"inside\"} puts it inside".into()),
+            _ => notes.push(format!("the fluid is still around the part: when the part is imported, region.set with domain {{\"fluid\": \"inside\"}} puts it inside{then}")),
         }
     }
     if let Some(w) = &buildings {
@@ -3191,6 +3200,12 @@ fn case_set(s: &mut Session, p: CaseSet) -> Result<Output, ApiError> {
     }
     within("scale", p.scale, 1e-9, 1e9)?;
     within("speed", p.speed, 1e-6, 1e4)?;
+    if let Some((b, _)) = p.speed.and_then(|_| s.case.speed_by_flow()) {
+        return Err(bad(format!(
+            "speed: \"{}\" gives how much comes in, and that makes the speed. Change its flow (boundary.set), or have it give a speed first (boundary.type with type \"inlet\")",
+            b.name
+        )));
+    }
     within("wind_from", p.wind_from, -360.0, 360.0)?;
     if let Some(why) = p.wind_from.and_then(|_| s.case.wind_stays()) {
         return Err(bad(format!("wind_from: {why}")));

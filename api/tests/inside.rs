@@ -159,6 +159,86 @@ fn a_new_case_starts_with_the_fluid_inside_its_part() {
     let _ = std::fs::remove_dir_all(&d);
 }
 
+/// How much comes in takes the place of the speed: as a volume or a mass each second, which is what a data sheet has. The
+/// flow makes the case's speed, a study varies the flow, and the inlet brings as much when it is to give its speed.
+#[test]
+fn a_flow_inside_a_part_can_be_given_as_how_much_comes_in() {
+    use fluidcraft_case::setup::{BoundaryKind, InletGiven};
+    let d = folder("flow");
+    // a bore of 50 mm, drawn in millimetres
+    let stl = pipe_stl(&d, "pipe.stl", 1000.0, 30.0, 25.0);
+    let area = 0.5 * N as f64 * (std::f64::consts::TAU / N as f64).sin() * 0.025f64.powi(2);
+    let mut s = Session::default();
+    let start = |s: &mut Session, how: Value| {
+        let mut i = json!({"template": "internal_flow", "part": stl});
+        i.as_object_mut().unwrap().extend(how.as_object().unwrap().clone());
+        execute(s, "template.apply", json!({ "inputs": i })).map(|o| o.json)
+    };
+    let kind = |s: &Session| s.case.setup.regions.get(0).unwrap().boundaries.by_name("Inlet").unwrap().kind.clone();
+    let close = |a: f64, b: f64| (a / b - 1.0).abs() < 1e-3;
+    // 2 L/s of water: the inlet has it, and what it comes to is told
+    let out = start(&mut s, json!({"flow": 0.002})).unwrap();
+    assert_eq!(kind(&s), BoundaryKind::VolumeFlowInlet { volume_flow_rate: 0.002, direction: None });
+    let notes = out["notes"].to_string();
+    assert!(notes.contains("the flow comes in at 1.025 m/s on average, through 0.001951 m²"), "{notes}");
+    assert!(close(s.case.tunnel.speed, 0.002 / area) && close(s.advice_facts().passage.unwrap().speed, 0.002 / area), "{}", s.case.tunnel.speed);
+    let i = &run(&mut s, "region.inside", json!({}))["inlets"];
+    assert_eq!((i.as_array().unwrap().len(), &i[0]["boundary"], &i[0]["volume_flow_m3_s"]), (1, &json!("Inlet"), &json!(0.002)), "{i}");
+    assert!(close(i[0]["mass_flow_kg_s"].as_f64().unwrap(), 1.9964) && close(i[0]["area_m2"].as_f64().unwrap(), area), "{i}");
+    let ready = run(&mut s, "run.preflight", json!({}));
+    assert_eq!(ready["can_run"], true, "{ready}");
+    // the layers at the wall are made for that speed
+    let first_layer = |s: &Session| fluidcraft_api::fv::automated_plan(&s.case).unwrap().first_layer.value;
+    let layer = first_layer(&s);
+    // a study is of the flow: the speed would change nothing
+    let inputs = run(&mut s, "study.inputs", json!({}))["inputs"].clone();
+    let (key, first) = ("regions/Fluid volume/Inlet/volume_flow_rate", &inputs[0]);
+    assert_eq!((&first["key"], &first["unit"], first["group"].as_str().unwrap_or("")), (&json!(key), &json!("m³/s"), ""), "{first}");
+    assert_eq!(inputs.as_array().unwrap().iter().filter(|i| i["key"] == key || i["key"] == "speed").count(), 1);
+    let plan = |s: &mut Session, key: &str| execute(s, "study.plan", json!({"parameters": [{"key": key, "values": [0.001, 0.002, 0.004]}]})).map(|o| o.json);
+    let made = plan(&mut s, key).unwrap();
+    assert!(made["variants"].as_array().unwrap().iter().all(|v| v.get("error").is_none()) && made["count"] == 3, "{made}");
+    let e = plan(&mut s, "speed").unwrap_err().message;
+    assert!(e.contains(key), "{e}");
+    // nor can the case be given another, but by its flow
+    let e = execute(&mut s, "case.set", json!({"speed": 2.0})).unwrap_err().message;
+    assert!(e.contains("\"Inlet\"") && e.contains("boundary.set") && s.case.tunnel.speed != 2.0, "{e}");
+    let before = s.case.clone();
+    run(&mut s, "boundary.set", json!({"region": "Fluid volume", "name": "Inlet", "kind": {"type": "volume_flow_inlet", "volume_flow_rate": 0.004}}));
+    assert!(close(s.case.tunnel.speed, 0.004 / area) && first_layer(&s) < layer, "{} {layer} {}", s.case.tunnel.speed, first_layer(&s));
+    let told: Vec<String> = fluidcraft_api::changes::between(&before, &s.case, Default::default(), &[]).iter().map(|c| c.text()).collect();
+    assert_eq!(told, ["Volume flow rate of boundary \"Inlet\" 0.002 → 0.004 m³/s"]);
+    // the file says so too, whatever speed is in it
+    let text = s.case.to_toml().unwrap();
+    let mut back = fluidcraft::case::Case::from_toml(&text).unwrap();
+    back.sync_setup();
+    assert_eq!(back.tunnel.speed, s.case.tunnel.speed);
+    // the same flow as a mass, and as a speed; then the speed is the case's again
+    let to = |s: &mut Session, t: &str| run(s, "boundary.type", json!({"region": "Fluid volume", "name": "Inlet", "type": t}))["changes"][0].clone();
+    let c = to(&mut s, "mass_flow_inlet");
+    assert_eq!((kind(&s), &c["reason"]), (BoundaryKind::MassFlowInlet { mass_flow_rate: 3.993, direction: None }, &json!("what the inlet brought before")), "{c}");
+    to(&mut s, "inlet");
+    let BoundaryKind::Inlet { speed, given: InletGiven::Normal, .. } = kind(&s) else { panic!("{:?}", kind(&s)) };
+    assert!(close(speed, 0.004 / area) && s.case.tunnel.speed == speed, "{speed}");
+    assert_eq!(run(&mut s, "study.inputs", json!({}))["inputs"][0]["key"], "speed");
+    run(&mut s, "case.set", json!({"speed": 2.0}));
+    assert_eq!(kind(&s), BoundaryKind::Inlet { speed: 2.0, direction: [1.0, 0.0, 0.0], given: InletGiven::Normal });
+    // a mass from the start, in a pipe drawn at another scale
+    start(&mut s, json!({"mass_flow": 0.5, "scale": 0.0005})).unwrap();
+    assert_eq!(kind(&s), BoundaryKind::MassFlowInlet { mass_flow_rate: 0.5, direction: None });
+    assert!(close(s.case.tunnel.speed, 0.5 / 998.2 / (0.25 * area)), "{}", s.case.tunnel.speed);
+    // one of them, and more than nothing; and the case is as it was
+    let kept = s.case.clone();
+    for (how, why) in [(json!({"flow": 0.002, "speed": 1.0}), "one of speed, flow and mass_flow"), (json!({"flow": 0.0}), "flow"), (json!({"mass_flow": -1.0}), "mass_flow")] {
+        let e = start(&mut s, how).unwrap_err().message;
+        assert!(e.contains(why) && s.case == kept, "{e}");
+    }
+    // without its part it is told what gives the flow then
+    let out = run(&mut s, "template.apply", json!({"inputs": {"template": "internal_flow", "part": d.join("gone.stl"), "flow": 0.002}}));
+    assert!(out["notes"].to_string().contains("volume_flow_inlet"), "{}", out["notes"]);
+    let _ = std::fs::remove_dir_all(&d);
+}
+
 /// A block 100 mm long with a bore 20 mm square along x and a branch of the same up from its middle.
 fn tee_stl(dir: &Path) -> PathBuf {
     std::fs::create_dir_all(dir).unwrap();

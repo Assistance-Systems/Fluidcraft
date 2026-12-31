@@ -1547,7 +1547,10 @@ pub fn field_dim(node: &str, field: &str) -> Option<Dim> {
         ("stopping", "passes" | "steps" | "tolerance") => Dim::NONE,
         (_, "speed" | "velocity" | "initial_velocity") => Dim::VELOCITY,
         (_, "direction" | "mach" | "friction" | "intensity" | "viscosity_ratio") => Dim::NONE,
-        (_, "pressure" | "initial_pressure") => Dim::PRESSURE,
+        (_, "pressure" | "initial_pressure" | "total_pressure") => Dim::PRESSURE,
+        // an inlet's flow, and what an outlet is to let out
+        (_, "volume_flow_rate") => Dim::VOLUME_FLOW,
+        (_, "mass_flow_rate" | "mass_flow" | "target_mass_flow") => Dim::MASS_FLOW,
         (_, "temperature") => Dim::TEMPERATURE,
         (_, "gravity") => Dim::ACCELERATION,
         (_, "time_step" | "dt") => Dim::TIME,

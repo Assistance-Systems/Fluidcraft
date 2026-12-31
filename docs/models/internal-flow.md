@@ -22,11 +22,13 @@ lattice Boltzmann solver runs the flow around parts only.
 [Tutorial 3](../tutorials/03-pipe-bend.md) does it step by step with a pipe bend, from the first run to how far
 the cells decide the answer.
 
-**In Studio.** Pick **Flow inside a part** under **File > New case** or on the start page, give it the
-part, the speed at the inlet and the fluid, and press **Create**. The case opens on its region, *Fluid
-volume*, which lists the openings and says which one is the inlet. In a case you have already, import
-the part, select its region and set **Where the fluid is** to *Inside the parts* (or right-click the
-region > *Where the fluid is*). Either way, in one undo step this
+**In Studio.** Pick **Flow inside a part** under **File > New case** or on the start page, give it
+the part, the speed at the inlet and the fluid, and press **Create**. A flow goes in the box of the
+speed too: `120 L/min`, `7.2 m³/h` or `2 kg/s`. The inlet then brings that much, and the Output says
+what speed it makes. The case opens on its region, *Fluid volume*, which lists the openings and says
+which one is the inlet. In a case you have already, import the part, select its region and set
+**Where the fluid is** to *Inside the parts* (or right-click the region > *Where the fluid is*).
+Either way, in one undo step this
 
 * puts a lid on every opening of the part, each a surface of its own (`Pipe/Opening 1`, …),
 * makes one opening the velocity inlet, normal to it (the first from low to high x, unless a surface
@@ -41,25 +43,29 @@ region > *Where the fluid is*). Either way, in one undo step this
 The Output says what was done. The region's panel then lists the openings with their boundaries, the
 volume of the fluid, its wall area and its mean hydraulic diameter, and the geometry scene shows the
 fluid: its walls see-through, a blue arrow into each inlet and an orange one out of each outlet.
-Change an opening as any boundary: give it a mass flow, swap inlet and outlet (*Type*), or make it a
-wall to close it. *Around the parts* takes you back; the lids stay until you take them off
-(right-click the part > *Take the lids off*).
+Change an opening as any boundary: swap inlet and outlet (*Type*), make it a wall to close it, or have
+the inlet give a flow (*Volume flow inlet*, *Mass flow inlet*): it starts with what the speed brought.
+*Around the parts* takes you back; the lids stay until you take them off (right-click the part > *Take
+the lids off*).
 
 **With commands** (the API and the MCP server take the same):
 
 ```json
 {"command": "template.apply", "inputs": {"template": "internal_flow", "part": "elbow.stl", "scale": 0.001, "speed": 2.0, "fluid": "Water"}}
+{"command": "template.apply", "inputs": {"template": "internal_flow", "part": "elbow.stl", "scale": 0.001, "flow": 0.002, "fluid": "Water"}}
 {"command": "region.set", "name": "Tunnel", "domain": {"fluid": "inside"}}
 {"command": "region.inside"}
 {"command": "part.surface.close_openings", "part": "Pipe"}
 {"command": "part.surface.close_openings", "part": "Pipe", "remove": true}
 ```
 
-`template.apply` starts a new case, whose run ends when the pressure drop stands still. `region.set`
-moves the fluid of the case you have, and with `{"fluid": "around"}` back again. `region.inside`
-lists the openings (surface, boundary, middle, normal, area, hydraulic diameter) and the size of the
-fluid. **In the case file** the region has `domain = { fluid = "inside" }`, and the
-part's lids are one of its `surface_ops`: `{ op = "close_openings", name = "Opening" }`.
+`template.apply` starts a new case, whose run ends when the pressure drop stands still. In place of
+`speed` (m/s) it takes `flow` (m³/s; 0.002 is 120 L/min) or `mass_flow` (kg/s). `region.set` moves
+the fluid of the case you have, and with `{"fluid": "around"}` back again. `region.inside` lists the
+openings (surface, boundary, middle, normal, area, hydraulic diameter), what comes in through each
+inlet (its speed, and the volume and the mass each second) and the size of the fluid. **In the case
+file** the region has `domain = { fluid = "inside" }`, and the part's lids are one of its
+`surface_ops`: `{ op = "close_openings", name = "Opening" }`.
 
 ## What counts as fluid
 

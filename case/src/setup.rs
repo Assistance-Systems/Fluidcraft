@@ -1739,6 +1739,47 @@ fn upper_first(t: &str) -> String {
     c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default()
 }
 
+/// What comes in through the openings of an inlet, in each of the ways that an inlet can give it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Inflow {
+    /// The area of the openings, m².
+    pub area: f64,
+    /// The mean speed straight into them, m/s.
+    pub speed: f64,
+    /// m³/s.
+    pub volume: f64,
+    /// kg/s.
+    pub mass: f64,
+}
+
+impl Inflow {
+    /// The inlet of type `ty` that brings this flow, with the name of its number and the number in words; what else
+    /// `before` says, the values the inlet last had as that type, stays. None for a type that does not say how much comes
+    /// in, and where `before` brings as much.
+    fn said_as(self, ty: BoundaryType, before: Option<&BoundaryKind>) -> Option<(BoundaryKind, &'static str, String)> {
+        let mut kind = match (before, ty) {
+            (Some(k), _) => k.clone(),
+            (None, BoundaryType::Inlet) => BoundaryKind::Inlet { speed: f64::NAN, direction: [1.0, 0.0, 0.0], given: InletGiven::Normal },
+            (None, BoundaryType::MassFlowInlet) => BoundaryKind::MassFlowInlet { mass_flow_rate: f64::NAN, direction: None },
+            (None, BoundaryType::VolumeFlowInlet) => BoundaryKind::VolumeFlowInlet { volume_flow_rate: f64::NAN, direction: None },
+            _ => return None,
+        };
+        let (number, now, name, unit) = match &mut kind {
+            BoundaryKind::Inlet { speed, .. } => (speed, self.speed, "Inlet velocity", "m/s"),
+            BoundaryKind::MassFlowInlet { mass_flow_rate, .. } => (mass_flow_rate, self.mass, "Mass flow rate", "kg/s"),
+            BoundaryKind::VolumeFlowInlet { volume_flow_rate, .. } => (volume_flow_rate, self.volume, "Volume flow rate", "m\u{b3}/s"),
+            _ => return None,
+        };
+        if (*number - now).abs() <= 1e-3 * now.abs() {
+            return None;
+        }
+        // (four digits: nobody gives a flow more closely)
+        *number = format!("{now:.3e}").parse().unwrap_or(now);
+        let words = In(*number, unit).to_string();
+        Some((kind, name, words))
+    }
+}
+
 /// How a velocity inlet's velocity is given ("Velocity specification").
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -2196,6 +2237,17 @@ impl Boundary {
     /// The values it last had as type `ty` ([`Boundary::earlier`]).
     pub fn earlier_kind(&self, ty: BoundaryType) -> Option<&BoundaryKind> {
         self.earlier.iter().find(|k| k.type_of() == ty)
+    }
+
+    /// Whether the boundary, were it of kind `kind`, brings what one number says: a flow rate, or a speed straight into
+    /// its openings that is alike all over them. Not where the liquid comes in below a water level.
+    pub fn brings_one_flow(&self, kind: &BoundaryKind) -> bool {
+        let one_speed = || self.profile.is_none() && self.wind.is_none() && self.tables.speed.is_none() && self.functions.iter().all(|f| f.field != "speed");
+        match kind {
+            BoundaryKind::Inlet { given, .. } => self.water_level.is_none() && (self.mass_flow.is_some() || *given == InletGiven::Normal && one_speed()),
+            BoundaryKind::MassFlowInlet { .. } | BoundaryKind::VolumeFlowInlet { .. } => true,
+            _ => false,
+        }
     }
 
     /// The unit direction an inlet's flow comes in along on `surface`: the direction given, or
@@ -4407,7 +4459,18 @@ impl Setup {
     /// boundary covers is turned to come in normal to it. An outlet starts at 0 Pa, a calm sea at
     /// the physics' water level, a free stream at the region's free stream (else Mach 2 in
     /// standard air).
-    pub fn starting_kind(&self, region: &str, boundary: Option<&str>, ty: BoundaryType, case_speed: Option<f64>) -> Result<(BoundaryKind, Option<Change>), String> {
+    ///
+    /// An inlet that is to give its flow another way, as a speed, a volume or a mass, brings as much as it does now where
+    /// that is known (`brings`): it takes the values it last had as that type when they do, and else another number. Where
+    /// it is not known, a flow rate starts at a number of no meaning.
+    pub fn starting_kind(
+        &self,
+        region: &str,
+        boundary: Option<&str>,
+        ty: BoundaryType,
+        case_speed: Option<f64>,
+        brings: Option<Inflow>,
+    ) -> Result<(BoundaryKind, Option<Change>), String> {
         let r = self.regions.by_name(region).ok_or_else(|| format!("no region named \"{region}\""))?;
         let b = match boundary {
             Some(n) => Some(r.boundaries.by_name(n).ok_or_else(|| format!("no boundary named \"{n}\""))?),
@@ -4415,8 +4478,14 @@ impl Setup {
         };
         let phys = self.physics.by_name(&r.physics);
         let note = |field: &str, value: String, reason: String| Some(Change { field: field.into(), value, reason });
+        let earlier = b.and_then(|b| b.earlier_kind(ty));
+        // the same flow, said another way
+        let one_flow = earlier.is_none_or(|k| b.is_some_and(|b| b.brings_one_flow(k)));
+        if let Some((kind, field, value)) = brings.filter(|_| one_flow).and_then(|f| f.said_as(ty, earlier)) {
+            return Ok((kind, note(field, value, "what the inlet brought before".into())));
+        }
         // the values it had the last time it was of this type
-        if let Some(k) = b.and_then(|b| b.earlier_kind(ty)) {
+        if let Some(k) = earlier {
             let value = match *k {
                 BoundaryKind::Inlet { speed, direction, given } => inlet_words(speed, direction, given),
                 BoundaryKind::Outlet { pressure } => In(pressure, "Pa").to_string(),
@@ -6122,6 +6191,9 @@ pub enum SetupEdit {
         /// the command layer fills it in.
         #[serde(skip)]
         case_speed: Option<f64>,
+        /// What the boundary brings now, where that is known; the command layer fills it in.
+        #[serde(skip)]
+        brings: Option<Inflow>,
     },
     #[serde(rename = "body.add")]
     AddBody { body: Body },
@@ -7573,8 +7645,8 @@ impl Setup {
                 b.provenance.touch();
                 NodePath::new(&["regions", &region, &name])
             }
-            SetupEdit::SetBoundaryType { region, name, to, case_speed } => {
-                let (kind, note) = self.starting_kind(&region, Some(&name), to, case_speed)?;
+            SetupEdit::SetBoundaryType { region, name, to, case_speed, brings } => {
+                let (kind, note) = self.starting_kind(&region, Some(&name), to, case_speed, brings)?;
                 let r = find(&mut self.regions, &region, "region")?;
                 let b = find(&mut r.boundaries, &name, "boundary")?;
                 if b.kind.type_of() != to {
@@ -8883,7 +8955,7 @@ mod tests {
     #[test]
     fn a_boundary_changed_to_another_type_starts_from_values_that_suit() {
         let mut s = wind_tunnel("part.stl".into(), 1.0, 40.0, material("Air").unwrap());
-        let ty = |name: &str, to: BoundaryType, case_speed: Option<f64>| SetupEdit::SetBoundaryType { region: "Tunnel".into(), name: name.into(), to, case_speed };
+        let ty = |name: &str, to: BoundaryType, case_speed: Option<f64>| SetupEdit::SetBoundaryType { region: "Tunnel".into(), name: name.into(), to, case_speed, brings: None };
         let b = |s: &Setup, name: &str| s.regions.get(0).unwrap().boundaries.by_name(name).unwrap().clone();
         // the outlet made an inlet: the region's inlet's 40 m/s, coming in through its +X side
         let d = s.apply(ty("Outlet", BoundaryType::Inlet, None)).unwrap();
@@ -8949,6 +9021,46 @@ mod tests {
         assert_eq!(serde_json::from_value::<Boundary>(j).unwrap(), b(&s, "Outlet"));
         assert!(serde_json::to_value(Boundary::default_wall("Ball/surface")).unwrap().get("earlier").is_none(), "left out when empty");
         assert!(s.apply(ty("Nope", BoundaryType::Inlet, None)).unwrap_err().contains("Nope"));
+    }
+
+    /// An inlet that is to give its flow another way brings as much as before, where it is known how much that is.
+    #[test]
+    fn an_inlet_keeps_its_flow_when_it_gives_it_another_way() {
+        let mut s = wind_tunnel("part.stl".into(), 1.0, 40.0, material("Water").unwrap());
+        // openings of 20 cm², and water of 1000 kg/m³
+        let at = |speed: f64| Some(Inflow { area: 0.002, speed, volume: 0.002 * speed, mass: 2.0 * speed });
+        let to = |s: &mut Setup, to: BoundaryType, brings: Option<Inflow>| {
+            let d = s.apply(SetupEdit::SetBoundaryType { region: "Tunnel".into(), name: "Inlet".into(), to, case_speed: None, brings }).unwrap();
+            let kind = s.regions.get(0).unwrap().boundaries.by_name("Inlet").unwrap().kind.clone();
+            (kind, d.changes[0].value.clone(), d.changes[0].reason.clone())
+        };
+        let give = |s: &mut Setup, kind: BoundaryKind| {
+            s.apply(SetupEdit::SetBoundary { region: "Tunnel".into(), name: "Inlet".into(), kind: Some(kind), surfaces: None, damping: None }).unwrap();
+        };
+        let normal = |speed: f64| BoundaryKind::Inlet { speed, direction: [1.0, 0.0, 0.0], given: InletGiven::Normal };
+        let volume = |volume_flow_rate: f64, direction| BoundaryKind::VolumeFlowInlet { volume_flow_rate, direction };
+        let mass = |mass_flow_rate: f64| BoundaryKind::MassFlowInlet { mass_flow_rate, direction: None };
+        let (before, own) = ("what the inlet brought before", "the boundary's own last inlet values");
+        give(&mut s, normal(3.00001));
+        assert_eq!(to(&mut s, BoundaryType::VolumeFlowInlet, at(3.00001)), (volume(0.006, None), "0.006 m³/s".into(), before.into()));
+        // and back it has the values it had, to the last digit: they bring as much
+        assert_eq!(to(&mut s, BoundaryType::Inlet, at(3.0)), (normal(3.00001), "3.00001 m/s normal to the boundary".into(), own.into()));
+        assert_eq!(to(&mut s, BoundaryType::MassFlowInlet, at(3.00001)), (mass(6.0), "6 kg/s".into(), before.into()));
+        // another flow since then is another speed
+        give(&mut s, mass(10.0));
+        assert_eq!(to(&mut s, BoundaryType::Inlet, at(5.0)), (normal(5.0), "5 m/s".into(), before.into()));
+        // the way a flow comes in stays
+        give(&mut s, volume(0.004, Some([0.0, 1.0, 0.0])));
+        to(&mut s, BoundaryType::MassFlowInlet, at(2.0));
+        give(&mut s, mass(12.0));
+        assert_eq!(to(&mut s, BoundaryType::VolumeFlowInlet, at(6.0)).0, volume(0.012, Some([0.0, 1.0, 0.0])));
+        // an inlet with a direction, whose flow is not known, gets its own values back
+        let askew = BoundaryKind::inlet(33.0, [1.0, 0.1, 0.0]);
+        give(&mut s, askew.clone());
+        assert_eq!(to(&mut s, BoundaryType::VolumeFlowInlet, None).0, volume(0.012, Some([0.0, 1.0, 0.0])));
+        assert_eq!(to(&mut s, BoundaryType::Inlet, at(6.0)), (askew, "33 m/s along (1, 0.1, 0)".into(), own.into()));
+        // and the other types have nothing to do with how much came in
+        assert_eq!(to(&mut s, BoundaryType::TotalPressureInlet, at(3.0)).0, BoundaryKind::TotalPressureInlet { total_pressure: 100.0, direction: None, temperature: None });
     }
 
     fn boat() -> Lifeboat {

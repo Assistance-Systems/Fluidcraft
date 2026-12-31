@@ -18,7 +18,7 @@ use fluidcraft_case::issue::NodePath;
 use fluidcraft_case::provenance::Provenance;
 use fluidcraft_case::setup::templates::{self, Lifeboat};
 use fluidcraft_case::rotation::WallMotion;
-use fluidcraft_case::setup::{Boundary, BoundaryKind, Choice, Continuum, Domain, Initial, InletGiven, Material, Part as SetupPart, Phases, Region, Setup, DOMAIN_SURFACES};
+use fluidcraft_case::setup::{Boundary, BoundaryKind, Choice, Continuum, Domain, Inflow, Initial, InletGiven, Material, Part as SetupPart, Phases, Region, Setup, DOMAIN_SURFACES};
 use fluidcraft_case::units::Quantity;
 use fluidcraft_case::wind::Land;
 use serde::{Deserialize, Serialize};
@@ -222,9 +222,15 @@ pub struct InternalFlow {
     /// larger than 20 units is taken to be in millimetres.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scale: Option<f64>,
-    /// Speed at the inlet, m/s ([`InternalFlow::SPEED`] when left out).
+    /// Speed at the inlet, m/s ([`InternalFlow::SPEED`] when neither it nor a flow is given).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub speed: Option<f64>,
+    /// How much comes in at the inlet, m³/s, instead of its speed: 0.002 for 120 litres a minute.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flow: Option<f64>,
+    /// How much comes in at the inlet, kg/s, instead of its speed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mass_flow: Option<f64>,
     /// The fluid, a material of the library: "Water" (when left out), "Sea water" or "Air".
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fluid: Option<String>,
@@ -1039,12 +1045,14 @@ impl Case {
     /// ([`Case::set_free_stream_speed`], [`Case::sync_setup`]).
     /// Only a change counts: an inlet whose speed is as it was at the last sync stays as it is,
     /// also when it differs from the tunnel's (a case that says so as a conflict).
+    /// Where a flow rate makes the speed ([`Case::speed_by_flow`]) there is none to differ in: the tunnel's is always that.
     fn tunnel_follows_inlet(&mut self) {
-        if self.tunnel.speed != self.template_inputs.speed || !self.is_tunnel_region() {
+        let by_flow = self.speed_by_flow().is_some();
+        if self.tunnel.speed != self.template_inputs.speed && !by_flow || !self.is_tunnel_region() {
             return;
         }
         let Some(speed) = self.main_inlet_speed() else { return };
-        if self.inlet_synced.0 == Some(speed) {
+        if self.inlet_synced.0 == Some(speed) && !by_flow {
             return;
         }
         if speed.is_finite() && speed > 0.0 && speed != self.tunnel.speed {
@@ -1109,12 +1117,61 @@ impl Case {
         }
     }
 
-    /// The speed of the wind tunnel's main inlet ([`main_inlet`]), if it has one.
+    /// The speed of the wind tunnel's main inlet ([`main_inlet`]), if it has one, or what a flow rate makes of it
+    /// ([`Case::speed_by_flow`]).
     pub(crate) fn main_inlet_speed(&self) -> Option<f64> {
         if !self.is_tunnel_region() {
             return None;
         }
-        self.setup.regions.get(0).and_then(main_inlet).and_then(inlet_velocity).map(|(s, _)| s)
+        let by_flow = self.speed_by_flow().map(|(_, f)| f.speed);
+        by_flow.or_else(|| self.setup.regions.get(0).and_then(main_inlet).and_then(inlet_velocity).map(|(s, _)| s))
+    }
+
+    /// The speed of the flow into the case's region, m/s: what a flow rate makes of it ([`Case::speed_by_flow`]), else what
+    /// the setup says ([`Setup::inflow_speed`](fluidcraft_case::setup::Setup::inflow_speed)).
+    pub fn inflow_speed(&self) -> Option<f64> {
+        let by_flow = self.speed_by_flow().map(|(_, f)| f.speed);
+        by_flow.or_else(|| self.setup.inflow_speed(self.setup.regions.get(0)?))
+    }
+
+    /// The inlet whose flow rate makes the wind tunnel's speed, with what it brings ([`Case::inflow`]): the main inlet
+    /// ([`main_inlet`]) when it has a mass flow, and without a velocity inlet the first that gives a flow rate. None where
+    /// the speed is given itself.
+    pub fn speed_by_flow(&self) -> Option<(&Boundary, Inflow)> {
+        let r = self.setup.regions.get(0).filter(|_| self.is_tunnel_region())?;
+        match main_inlet(r) {
+            Some(b) => b.mass_flow.and_then(|_| Some((b, self.inflow(b)?))),
+            None => r.boundaries.iter().find_map(|b| Some((b, self.inflow(b)?))),
+        }
+    }
+
+    /// What comes in through inlet `b` of the first region, where its fluid is inside the parts, which tells how large the
+    /// openings are. None where that is not known before the run: where no one number says it
+    /// ([`Boundary::brings_one_flow`]), and for a gas that is compressed.
+    pub fn inflow(&self, b: &Boundary) -> Option<Inflow> {
+        let r = self.setup.regions.get(0).filter(|r| r.boundaries.by_name(&b.name) == Some(b))?;
+        // (asked before the parts are read)
+        let p = self.setup.physics.by_name(&r.physics).filter(|p| b.brings_one_flow(&b.kind) && p.equation_of_state.is_constant_density())?;
+        let material = match &p.phases {
+            Phases::Single { material } => material,
+            // (whose solver goes by the speed of a velocity inlet, also of one with a mass flow)
+            Phases::FreeSurface { liquid, .. } => Some(liquid).filter(|_| b.mass_flow.is_none())?,
+        };
+        let density = self.setup.material(material)?.density;
+        let made = self.inside()?.ok()?;
+        let area: f64 = made.pieces.iter().filter(|p| r.boundary_for(&p.name).is_some_and(|x| x.name == b.name)).map(|p| p.area).sum();
+        if !(area > 0.0 && density > 0.0) {
+            return None;
+        }
+        let volume = match b.kind {
+            BoundaryKind::MassFlowInlet { mass_flow_rate, .. } => mass_flow_rate / density,
+            BoundaryKind::VolumeFlowInlet { volume_flow_rate, .. } => volume_flow_rate,
+            BoundaryKind::Inlet { speed, .. } => b.mass_flow.map_or(speed * area, |m| m / density),
+            _ => return None,
+        };
+        // (six digits: the area is a sum over many small triangles)
+        let speed = format!("{:.5e}", volume / area).parse().unwrap_or(volume / area);
+        Some(Inflow { area, speed, volume, mass: volume * density })
     }
 
     /// Set the wind tunnel's free-stream speed: the tunnel's and its main inlet's, also when you
@@ -2093,6 +2150,51 @@ mod tests {
         assert_eq!(boundaries(&c), boundaries(&around));
         assert_eq!(c.setup.physics, around.setup.physics);
         assert_eq!(c.setup.regions.get(0).unwrap().boundaries, around.setup.regions.get(0).unwrap().boundaries);
+    }
+
+    /// How much an inlet brings is told each of the three ways once the openings are known, and an inlet that gives a flow
+    /// makes the case's speed.
+    #[test]
+    fn a_flow_makes_the_speed_inside_the_parts() {
+        let d = crate::inside::tests::folder("model_flow_rate");
+        let water = fluidcraft_case::setup::material("Water").unwrap();
+        let rho = water.density;
+        let mut c = Case::starting(TunnelOpts { speed: 2.0, parts: vec![closed_pipe(&d, "Pipe", 0.0)], nu: water.nu(), rho, ..TunnelOpts::default() });
+        c.sync_setup_parts();
+        let inflow = |c: &Case| c.inflow(c.setup.regions.get(0).unwrap().boundaries.by_name("Inlet").unwrap());
+        assert_eq!(inflow(&c), None, "around the parts it is not known");
+        put_fluid(&mut c, Domain::inside());
+        let give = |c: &mut Case, kind: BoundaryKind| {
+            c.setup.apply(SetupEdit::SetBoundary { region: "Tunnel".into(), name: "Inlet".into(), kind: Some(kind), surfaces: None, damping: None }).unwrap();
+            c.sync_setup();
+        };
+        let f = inflow(&c).unwrap();
+        let rho = c.tunnel_material().unwrap().density;
+        assert!((f.area / (std::f64::consts::PI * 0.05 * 0.05) - 1.0).abs() < 0.01, "{f:?}");
+        assert!(near(f.speed, 2.0) && near(f.volume, 2.0 * f.area) && near(f.mass, rho * f.volume), "{f:?}");
+        assert!(c.speed_by_flow().is_none(), "the inlet gives its speed itself");
+        // a volume, and a mass
+        give(&mut c, BoundaryKind::VolumeFlowInlet { volume_flow_rate: 3.0 * f.area, direction: None });
+        assert_eq!((c.tunnel.speed, c.speed_by_flow().map(|(b, _)| b.name.as_str())), (3.0, Some("Inlet")));
+        give(&mut c, BoundaryKind::MassFlowInlet { mass_flow_rate: 4.0 * f.area * rho, direction: Some([1.0, 0.0, 0.0]) });
+        assert_eq!(c.tunnel.speed, 4.0);
+        assert!(near(inflow(&c).unwrap().volume, 4.0 * f.area));
+        // one that was set beside it does not stay, as in a file of a version that kept the two apart
+        c.tunnel.speed = 1.0;
+        c.sync_setup();
+        assert_eq!(c.tunnel.speed, 4.0);
+        // the mass that a velocity inlet is given makes its speed
+        give(&mut c, BoundaryKind::Inlet { speed: 2.0, direction: [1.0, 0.0, 0.0], given: InletGiven::Normal });
+        assert_eq!((c.tunnel.speed, c.speed_by_flow()), (2.0, None));
+        c.setup.regions.0[0].boundaries.0[0].mass_flow = Some(5.0 * f.area * rho);
+        c.sync_setup();
+        assert_eq!((c.tunnel.speed, c.speed_by_flow().map(|(_, f)| (1e6 * f.speed).round())), (5.0, Some(5e6)));
+        c.setup.regions.0[0].boundaries.0[0].mass_flow = None;
+        // what no number says is not told: a direction of its own, a pressure
+        give(&mut c, BoundaryKind::inlet(2.0, [1.0, 0.1, 0.0]));
+        assert_eq!((inflow(&c), c.tunnel.speed), (None, 2.0));
+        give(&mut c, BoundaryKind::TotalPressureInlet { total_pressure: 100.0, direction: None, temperature: None });
+        assert_eq!((inflow(&c), c.speed_by_flow(), c.tunnel.speed), (None, None, 2.0));
     }
 
     /// A region and a physics under names of your own follow the parts, the speed and the side the

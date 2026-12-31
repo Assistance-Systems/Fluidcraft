@@ -134,6 +134,9 @@ fn unit_of(field: &str) -> (&'static str, Dim) {
             Some(d) if d == Dim::AREA => ("m²", d),
             Some(d) if d == Dim::TIME => ("s", d),
             Some(d) if d == Dim::VELOCITY => ("m/s", d),
+            Some(d) if d == Dim::VOLUME_FLOW => ("m³/s", d),
+            Some(d) if d == Dim::MASS_FLOW => ("kg/s", d),
+            Some(d) if d == Dim::PRESSURE => ("Pa", d),
             _ => ("", Dim::NONE),
         },
     }
@@ -364,6 +367,7 @@ mod tests {
         assert_eq!(varies(&speed), "varies (2 values: 10.0, 20.0)");
         assert_eq!(unit_of("speed"), ("m/s", Dim::VELOCITY));
         assert_eq!(unit_of("reference_length").0, "m");
+        assert_eq!([unit_of("volume_flow_rate"), unit_of("mass_flow_rate")], [("m³/s", Dim::VOLUME_FLOW), ("kg/s", Dim::MASS_FLOW)]);
         assert_eq!(unit_of("anything").1, Dim::NONE);
         let steps = Field { key: "/steps".into(), field: "steps".into(), component: None, values: vec![json!(100), json!(200)] };
         assert_eq!(typed_value(&steps, 150.4), json!(150));

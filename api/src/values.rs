@@ -51,6 +51,10 @@ pub fn field_dim(field: &str) -> Option<Dim> {
         "ramp_angle" => Dim::ANGLE,
         "time_step" | "dt" => Dim::TIME,
         "speed" => Dim::VELOCITY,
+        // what an inlet brings, and what an outlet is to let out
+        "volume_flow_rate" => Dim::VOLUME_FLOW,
+        "mass_flow_rate" | "mass_flow" | "target_mass_flow" => Dim::MASS_FLOW,
+        "total_pressure" => Dim::PRESSURE,
         // far-field noise
         "panel_size" => Dim::LENGTH,
         "speed_of_sound" => Dim::VELOCITY,
