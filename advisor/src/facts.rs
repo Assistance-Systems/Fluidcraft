@@ -578,6 +578,25 @@ pub struct SolidFacts {
     /// Set where its fins stand across the stream and a quarter turn would let the stream in between them.
     #[serde(default)]
     pub across: Option<AcrossStream>,
+    /// Set for a part that makes heat in a gas: it radiates some of it, and a run does not take that from a solid yet.
+    #[serde(default)]
+    pub radiating: Option<RadiatingSolid>,
+}
+
+/// What it takes to tell how much cooler a part would be if its run took away the heat it radiates.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct RadiatingSolid {
+    /// The temperature of the gas it stands in, K.
+    pub gas: f64,
+    /// The heat that all solid parts make over the surface they have together, W/m².
+    pub flux: f64,
+    /// The share of that surface that sees past the parts, 0 to 1: fins mostly see each other.
+    pub open: f64,
+    /// It is the only solid part.
+    pub alone: bool,
+    /// The report that says how hot it gets.
+    pub report: Option<String>,
 }
 
 /// A part whose fins stand across the stream, one behind another.

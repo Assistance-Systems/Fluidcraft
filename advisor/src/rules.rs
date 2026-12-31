@@ -1199,6 +1199,13 @@ pub const CATALOG: &[RuleInfo] = &[
         source: ERCOFTAC,
     },
     RuleInfo {
+        id: "bp.cht.radiation_left_out",
+        category: Category::Physics,
+        title: "A hot part whose radiation is not in the run",
+        why: "A part gives off its heat to the gas round it, and by radiation to whatever it sees. At room temperature a black surface radiates about 6 W/(m²·K), as much as still air takes; at 400 °C it is five times that. FluidCraft's solids give their heat to the gas only, so a hot part comes out too hot, most of all in slow air. How much depends on its surface: paint, most plastics, oxidised steel and anodised aluminium radiate 80 to 95 % of what a black surface does, polished metal 3 to 20 %. Surfaces that see each other, such as those between fins, keep most of it.",
+        source: "Incropera & DeWitt, Fundamentals of Heat and Mass Transfer, §1.2.3 (radiation beside convection) and Table A.11 (emissivities)",
+    },
+    RuleInfo {
         id: "bp.cht.material_values",
         category: Category::Physics,
         title: "Solid properties outside the range of real solids",
@@ -3335,6 +3342,9 @@ fn cht(f: &Facts, v: &mut Vec<Issue>) {
                 None => i,
             });
         }
+        if let Some((severity, text)) = radiation_left_out(f, s) {
+            v.push(Issue::new(severity, node.clone(), text).rule("bp.cht.radiation_left_out"));
+        }
         // a part that stays at one temperature
         if let (false, Some(l), Some(h)) = (s.thin_wall, s.length, s.h) {
             let bi = h * l / s.conductivity.max(1e-300);
@@ -3436,6 +3446,44 @@ fn cht(f: &Facts, v: &mut Vec<Issue>) {
 }
 
 /// A duration in the unit that reads best.
+/// How much cooler a part that makes heat would be if it radiated as a black surface, where that is 5 K or more and a tenth of how
+/// far it is over the gas.
+fn radiation_left_out(f: &Facts, s: &SolidFacts) -> Option<(Severity, String)> {
+    let r = s.radiating.as_ref()?;
+    // how hot a steady run has it, and what the gas takes of its surface: by the run where it is one part at one temperature
+    // (a small Biot number), else as a flow along a plate of its length does
+    let ran = f.run.as_ref().filter(|x| x.finished && x.steady).and_then(|x| x.settled.iter().find(|q| Some(&q.report) == r.report.as_ref())).map(|q| q.mean);
+    let ran = ran.filter(|t| *t > r.gas);
+    let by_the_run = ran.filter(|_| r.alone).map(|t| r.flux / (t - r.gas)).filter(|h| s.length.is_some_and(|l| h * l < 0.1 * s.conductivity));
+    let h = by_the_run.or(s.h).filter(|h| *h > 0.0)?;
+    let surface = r.gas + r.flux / h;
+    let cooler = surface - if_it_radiated(surface, r.gas, h, r.open);
+    // (among several parts the one that makes the heat is hotter than the surface they have together)
+    let hot = ran.or(Some(surface).filter(|_| r.alone))?;
+    let share = cooler / (hot - r.gas);
+    (cooler >= 5.0 && share >= 0.1).then(|| {
+        let has = if ran.is_some() { format!("the run has solid \"{}\" at {:.0}", s.name, In(hot, "K")) } else { format!("the flow alone would leave solid \"{}\" at about {:.0}", s.name, In(hot, "K")) };
+        let text = format!(
+            "{has}, but it also radiates, and a run does not take that heat from a solid yet: with a black surface it would be at about {:.0}. Paint, most plastics and anodised aluminium are nearly black; bare metal radiates little and stays near the {}",
+            In(hot - cooler, "K"),
+            if ran.is_some() { "run's temperature" } else { "first temperature" }
+        );
+        (if share >= 0.25 { Severity::Warning } else { Severity::Info }, text)
+    })
+}
+
+/// The temperature, K, of a surface that the gas alone leaves at `hot`, when it radiates as a black one to surroundings as warm as
+/// the gas: its heat h (hot − gas) is then h (T − gas) + open σ (T⁴ − gas⁴).
+fn if_it_radiated(hot: f64, gas: f64, h: f64, open: f64) -> f64 {
+    let (mut lo, mut hi) = (gas, hot);
+    for _ in 0..50 {
+        let t = 0.5 * (lo + hi);
+        let away = h * (t - gas) + open * fluidcraft_case::radiation::STEFAN_BOLTZMANN * (t.powi(4) - gas.powi(4));
+        *(if away < h * (hot - gas) { &mut lo } else { &mut hi }) = t;
+    }
+    lo
+}
+
 fn duration(t: f64) -> String {
     if t < 120.0 {
         format!("{} s", short(t))

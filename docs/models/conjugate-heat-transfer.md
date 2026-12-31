@@ -267,7 +267,7 @@ other half of the wall, with the heat it stores (ρ c_p t per m²) and makes (q'
 
 ## Best-practice advice
 
-The advisor checks six things about solids:
+The advisor checks these things about solids:
 
 * `bp.cht.perfect_contact`: two solids that lie against each other with no contact given pass
   heat as if they were one piece. Fine for a solder joint; a dry or bolted joint, or one with
@@ -285,6 +285,12 @@ The advisor checks six things about solids:
   Verstraete & Scholl 2016).
 * `bp.cht.temperature_report`: a solid makes heat, and no report says how hot it gets. The fix
   adds one.
+* `bp.cht.radiation_left_out`: a solid that makes heat in a gas also radiates, and a run does not
+  take that heat from it (see [Limitations](#limitations)). The advice says how hot the part would
+  be with a black surface: the temperature T where h (T − T₀) + φ σ (T⁴ − T₀⁴) is the heat it gives
+  off per area, with h from the run, or before it from the flow, T₀ the gas's temperature and φ the
+  share of the surface that sees past the part, at most the box round it (Incropera & DeWitt,
+  §1.2.3 and Table A.11).
 * `bp.cht.material_values`: densities, specific heats or conductivities outside the range of
   real solids, most likely in another unit (Incropera & DeWitt, Appendix A).
 
@@ -301,7 +307,10 @@ The advisor checks six things about solids:
 * With thermal radiation on (*Physics > Heat and scalars > Radiation*), the surfaces a solid
   shares with the fluid radiate at the interface temperature, but the radiative heat they
   absorb or give off is not passed on into the solid yet: only the heat conducted from the
-  fluid crosses the interface. Heat does not radiate inside a solid.
+  fluid crosses the interface. Heat does not radiate inside a solid. So a part that makes heat
+  comes out too hot, by more the hotter it is and the slower the gas: an aluminium block of 20 ×
+  20 × 4 mm with 20 W in air at 3 m/s is at 405 °C in its run, and would be at about 290 °C if it
+  were painted black. `bp.cht.radiation_left_out` says so.
 * A thin wall conducts through its thickness, not along it.
 * In a transient run the solids take the fluid's time step; they can take far longer than the
   flow to settle (see `bp.cht.time_scales`).

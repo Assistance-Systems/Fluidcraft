@@ -1633,7 +1633,52 @@ fn time_steps_that_all_run_out_of_inner_iterations_are_flagged() {
 }
 
 fn conducting(name: &str, density: f64, k: f64, length: Option<f64>, h: Option<f64>) -> SolidFacts {
-    SolidFacts { name: name.into(), thin_wall: false, density, specific_heat: 900.0, conductivity: k, length, h, coupled: true, unwatched: false, across: None }
+    SolidFacts { name: name.into(), thin_wall: false, density, specific_heat: 900.0, conductivity: k, length, h, coupled: true, unwatched: false, across: None, radiating: None }
+}
+
+/// An aluminium block of 20 × 20 × 4 mm that gives 20 W to air at 3 m/s and 20 °C is at 405 °C in its run. A black one radiates
+/// so much that it would be at 290 °C: 46.3 W/(m²·K) of the air and σ (T⁴ − T₀⁴) make its 17 837 W/m² there. The run knows nothing
+/// of that, so the advice says it.
+#[test]
+fn the_heat_a_hot_part_radiates_is_told() {
+    let rule = "bp.cht.radiation_left_out";
+    let told = |f: &Facts| advise(f).into_iter().find(|i| i.rule == rule).map(|i| (i.severity, i.message));
+    let mut f = fv(Turbulence::KOmegaSst, 3.0);
+    f.solids = vec![SolidFacts {
+        radiating: Some(RadiatingSolid { gas: 293.15, flux: 17_837.0, open: 1.0, alone: true, report: Some("Highest temperature of Block".into()) }),
+        ..conducting("Block", 2700.0, 237.0, Some(1.43e-3), Some(48.0))
+    }];
+    // before the run: by the air's 48 W/(m²·K) along a plate
+    let (severity, says) = told(&f).expect("before the run");
+    assert!(severity == Severity::Warning && says.contains("the flow alone would leave solid \"Block\" at about 665 K") && says.contains("at about 559 K"), "{says}");
+    // after it: by what the run found
+    let mut run = RunFacts { finished: true, steady: true, ..Default::default() };
+    run.settled = vec![Settling {
+        report: "Highest temperature of Block".into(),
+        mean: 678.4,
+        spread: 0.001,
+        drift: 0.001,
+        scale: None,
+        of_largest: None,
+        change: Some(385.2),
+        over: None,
+        rest: None,
+    }];
+    f.run = Some(run);
+    let (severity, says) = told(&f).expect("after the run");
+    assert!(severity == Severity::Warning && says.contains("the run has solid \"Block\" at 678 K") && says.contains("at about 564 K"), "{says}");
+    let says = in_everyday_units(|| told(&f)).unwrap().1;
+    assert!(says.contains("at 405 °C") && says.contains("at about 291 °C"), "{says}");
+    // half the surface sees only the rest of the part: it loses less
+    f.solids[0].radiating.as_mut().unwrap().open = 0.5;
+    assert!(told(&f).unwrap().1.contains("at about 602 K"), "{:?}", told(&f));
+    // a fast stream takes the heat before the part gets hot enough to radiate
+    f.run.as_mut().unwrap().settled[0].mean = 325.0;
+    assert_eq!(told(&f), None);
+    // one of several parts: nobody knows how hot it gets before the run
+    f.solids[0].radiating.as_mut().unwrap().alone = false;
+    f.run = None;
+    assert_eq!(told(&f), None);
 }
 
 #[test]

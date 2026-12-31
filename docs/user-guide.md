@@ -297,11 +297,14 @@ with, so a part 30 °C above the air is within 0.3 °C at Draft.
   10.5 °C the other.
 * The heat is spread evenly over the part. When a chip sits on a heat sink, import both, give the chip
   its heat under *Solids*, and add the heat sink there as a solid without any.
-* Air that rises because it is warm is left out, and so is the heat that the part radiates. Both count
-  where the air is almost still, and both would make the part a little cooler than the answer.
 * How much air the part needs, or how much heat it can take: a [parameter study](#a-parameter-study)
   varies the speed of the air and the heat that the part makes, and its chart shows where the part
   gets too hot.
+* The heat that the part radiates is left out, so the answer is too high. The advice says by how much
+  once that is worth knowing: a small block with 20 W in air at 3 m/s was at 405 °C, and painted black it
+  would have been at about 290 °C. Bare metal radiates little.
+* Air that rises because it is warm is left out too. That counts where the air is almost still, and
+  would make the part a little cooler than the answer.
 
 ### The simulation tree
 

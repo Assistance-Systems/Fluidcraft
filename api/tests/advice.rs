@@ -597,6 +597,47 @@ fn a_solid_that_makes_heat_gets_a_report_of_how_hot_it_gets() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A block of 20 × 20 × 4 mm that gives 20 W to air at 3 m/s gets to some 665 K by a flow along a plate, and is said to radiate a lot
+/// of that. How much is known from the case: its heat over its surface, and how much of that sees past it.
+#[test]
+fn a_hot_solid_is_told_what_its_run_leaves_out() {
+    let dir = std::env::temp_dir().join(format!("fluidcraft-advice-glow-{}", std::process::id()));
+    let rule = "bp.cht.radiation_left_out";
+    let hot = |boxes: &[[[f64; 3]; 2]], watts: f64| {
+        let mut s = ball(&dir, 3.0);
+        solid_of_boxes(&mut s, &dir, boxes);
+        execute(&mut s, "solid.heat_source", json!({"name": "Sink", "heat_source": {"type": "total", "value": watts}})).unwrap();
+        s
+    };
+    let block = [[[0.0; 3], [0.02, 0.02, 0.004]]];
+    let mut s = hot(&block, 20.0);
+    let of = |s: &mut Session| s.advice_facts().solids[0].radiating.clone();
+    let r = of(&mut s).expect("it makes heat in air");
+    assert!((r.flux - 20.0 / 1.12e-3).abs() < 1.0 && (r.open - 1.0).abs() < 1e-9 && r.alone && r.gas == 293.15 && r.report.is_none(), "{r:?}");
+    let i = find(&advice(&mut s), rule).expect("a black one would be far cooler").clone();
+    let says = i["message"].as_str().unwrap();
+    assert!(i["severity"] == "warning" && i["node"] == "solids/Sink" && says.contains("the flow alone would leave solid \"Sink\" at about 6"), "{i}");
+    // the report that says how hot it gets is the one its run is judged by
+    let fix = find(&advice(&mut s), "bp.cht.temperature_report").unwrap()["fix"].clone();
+    execute(&mut s, fix["command"].as_str().unwrap(), fix["params"].clone()).unwrap();
+    assert_eq!(of(&mut s).unwrap().report.as_deref(), Some("Highest temperature of Sink"));
+    // nothing to tell of a part that stays cool, of one that gives its heat off another way too, and of one in water
+    execute(&mut s, "solid.heat_source", json!({"name": "Sink", "heat_source": {"type": "total", "value": 0.5}})).unwrap();
+    assert!(find(&advice(&mut s), rule).is_none());
+    let mut s = hot(&block, 20.0);
+    execute(&mut s, "solid.outside", json!({"name": "Sink", "condition": {"type": "temperature", "value": 293.15}})).unwrap();
+    assert_eq!(of(&mut s), None);
+    let mut s = hot(&block, 20.0);
+    execute(&mut s, "physics.set", json!({"name": "Fluid", "phases": {"type": "single", "material": "Water"}})).unwrap();
+    assert_eq!(of(&mut s), None);
+    // fins see each other: what gets away from them is no more than from the box round them
+    let mut s = hot(&fins(0.002), 100.0);
+    let r = of(&mut s).unwrap();
+    let round = 2.0 * (0.1 * 0.042 + 0.042 * 0.1 + 0.1 * 0.1);
+    assert!((r.open - round / 0.104).abs() < 0.01, "{r:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// The wind near the ground brings turbulence of its own, so the flow over a building is turbulent
 /// from its edges on. FluidCraft's choice of model goes by that, and so does the advice on yours: a
 /// transition model is for the same building in a smooth stream.

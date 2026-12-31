@@ -24,6 +24,7 @@ mod phase_change;
 mod fire;
 mod mixture;
 mod porous;
+mod radiating;
 mod reactions;
 mod roughness;
 mod thin;
@@ -1037,21 +1038,33 @@ fn radiation_facts(
     })
 }
 
-/// The volume of `part` over its surface, m. A heat sink's fins have an eighth of what its box has, so its box will not do.
+/// A part whose surface closes: its volume, m³, its surface, m², and the corners of the box round it.
+struct Body {
+    volume: f64,
+    surface: f64,
+    lo: [f64; 3],
+    hi: [f64; 3],
+}
+
+/// `part` as a body. A heat sink's fins have an eighth of the volume over the surface that its box has, so its box will not do.
 /// None where its surface closes nothing.
-fn volume_over_surface(g: &fluidcraft::reference::PartGeometry, part: &str) -> Option<f64> {
+fn body(g: &fluidcraft::reference::PartGeometry, part: &str) -> Option<Body> {
     use fluidcraft_mesh::geom::{cross, dot, norm, sub};
     let own: Vec<bool> = g.groups.iter().map(|n| n.strip_prefix(part).is_some_and(|r| r.starts_with('/'))).collect();
     let middle = [0, 1, 2].map(|a| 0.5 * (g.lo[a] + g.hi[a]));
     let (mut volume, mut surface, mut sum) = (0.0, 0.0, [0.0; 3]);
+    let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
     for (t, _) in g.tris.iter().zip(&g.tri_group).filter(|(_, k)| own.get(**k as usize) == Some(&true)) {
         let n = cross(sub(t[1], t[0]), sub(t[2], t[0])).map(|x| 0.5 * x);
         volume += dot(sub(t[0], middle), n) / 3.0;
         surface += norm(n);
         (0..3).for_each(|a| sum[a] += n[a]);
+        for p in t {
+            (lo, hi) = ([0, 1, 2].map(|a| lo[a].min(p[a])), [0, 1, 2].map(|a| hi[a].max(p[a])));
+        }
     }
     // what closes a space faces as much one way as the other
-    (surface > 0.0 && norm(sum) < 1e-6 * surface).then(|| volume.abs() / surface)
+    (surface > 0.0 && norm(sum) < 1e-6 * surface).then(|| Body { volume: volume.abs(), surface, lo, hi })
 }
 
 /// What the advisor needs about the solids that conduct heat: their properties, a conduction
@@ -1081,14 +1094,17 @@ fn solid_facts(c: &Case, p: Option<&fluidcraft_case::setup::Continuum>, flow: Op
     let only_part = (s.parts.len() == 1).then(|| s.parts.get(0).map(|p| p.name.clone())).flatten();
     let temperatures = c.reports.iter().any(|r| fluidcraft::reports::gives_temperatures(&c.reports.0, r));
     let geometry = crate::session::case_part_geometry(c);
+    let bodies: Vec<Option<Body>> = s.solids.iter().map(|x| body(geometry.as_ref()?, x.part_name()?)).collect();
+    let radiating = p.and_then(|p| radiating::Solids::new(c, p, &bodies));
     s.solids
         .iter()
-        .map(|x| {
+        .zip(&bodies)
+        .map(|(x, body)| {
             let props = x.properties.value;
             let (thin_wall, length) = match &x.shape {
                 SolidShape::Part { part: name } => {
                     let of_its_box = || part.filter(|_| only_part.as_deref() == Some(name.as_str())).map(|[a, b, c]| a * b * c / (2.0 * (a * b + b * c + c * a)).max(1e-300));
-                    (false, geometry.as_ref().and_then(|g| volume_over_surface(g, name)).or_else(of_its_box))
+                    (false, body.as_ref().map(|b| b.volume / b.surface).or_else(of_its_box))
                 }
                 SolidShape::ThinWall { thickness, .. } => (true, Some(*thickness)),
             };
@@ -1104,6 +1120,7 @@ fn solid_facts(c: &Case, p: Option<&fluidcraft_case::setup::Continuum>, flow: Op
                 coupled,
                 unwatched: !thin_wall && x.makes_heat() && !temperatures,
                 across: x.part_name().filter(|_| coupled).and_then(|part| fins::across(c, geometry.as_ref()?, part)),
+                radiating: radiating.as_ref().filter(|_| coupled).and_then(|r| r.of(c, x)),
             }
         })
         .collect()
