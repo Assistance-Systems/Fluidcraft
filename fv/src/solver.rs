@@ -140,6 +140,8 @@ pub struct FvSolver {
     own_numerics: Option<OwnNumerics>,
     /// The cells that limit a time step ([`crate::scale_resolving::away_from_walls`]), once asked for.
     limiting: std::sync::OnceLock<Vec<bool>>,
+    /// An LES resolves the eddies in the thin cells at walls too: they count for its Courant number.
+    les: bool,
     /// The physics' fires, if it has any ([`crate::fire`]).
     fire: Option<crate::fire::FireRun>,
     /// The reactions of the gas mixture, if it has any ([`crate::combustion`]).
@@ -1557,6 +1559,7 @@ impl FvSolver {
             time_scheme: crate::ops::TimeScheme::Bdf2,
             own_numerics: None,
             limiting: Default::default(),
+            les: matches!(model, Some(crate::turbulence::Model::Les(_))),
             fire,
             reactions,
             ventilation,
@@ -2626,7 +2629,7 @@ impl Solver for FvSolver {
         crate::sanity::excess(&self.flow).filter(|_| self.steps > 0)
     }
     fn limiting_courant(&self, dt: f64) -> Option<fluidcraft_case::solver::LimitingCourant> {
-        let away = || self.limiting.get_or_init(|| crate::scale_resolving::away_from_walls(&self.flow.m.mesh, &self.flow.wall_faces()));
+        let away = || self.limiting.get_or_init(|| crate::scale_resolving::limiting_cells(&self.flow.m.mesh, &self.flow.wall_faces(), self.les));
         self.transient.then(|| crate::scale_resolving::limiting_courant(&self.flow.m, &self.flow.flux, dt, away())).flatten()
     }
     fn courant_spot(&self, dt: f64) -> Option<fluidcraft_case::solver::CourantSpot> {

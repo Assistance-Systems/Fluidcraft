@@ -65,8 +65,9 @@ The cuts and names are kept on the part and replayed if you import the file agai
 1. In the tree open **Solvers** and click **Flow solver**. A new case has *Flow solver (finite
    volume, RANS)* with **Time** on *Steady*, which is what the value on each surface needs.
 2. Set **Turbulence** to *k-ω SST*. FluidCraft may have chosen *k-ω SST + γ transition* ("Chosen
-   by: FluidCraft (automatic)"). The transition model needs the first cell next to the wall to be
-   very thin, which the automatic mesh does not make by default, so for a car pick plain k-ω SST.
+   by: FluidCraft (automatic)"). The automatic mesh then makes its first cell thin enough for it
+   (y+ about 1, with up to 20 prism layers), which costs cells, and a car is a blunt body whose
+   drag is set by separation, so plain k-ω SST is the cheaper and usual choice for it.
    "Chosen by" then reads *you (locked)*.
 
 In a case on the lattice solver, the box above the tree says so once step 6 asks for a value for

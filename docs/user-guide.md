@@ -437,7 +437,7 @@ physics panel, marked *Auto*, and hovering it (or `value.explain`) gives the cel
 and the Courant number (or the frequency) it came from. **Time stepping** is *Fixed* (the same step all through) or *Adaptive
 (Courant)*: after each step the time step is scaled so that the largest Courant number comes to
 its target (2) and the mean one to its own (0.5), growing at most 1.2 times a step, within a
-smallest and largest time step you may set (the thin cells along walls do not count here either).
+smallest and largest time step you may set (the thin cells along walls do not count here either, except in an LES, which counts every cell).
 A free surface steps adaptively by itself. While a
 run goes, `run.status` gives the time step, the largest and mean Courant number (a free surface also the one at the surface, `interface_courant`) and the inner
 iterations of the latest step. `courant_away_from_walls`, which the status bar shows, is the largest
