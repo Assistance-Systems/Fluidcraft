@@ -258,7 +258,7 @@ fn regular_waves_cross_the_tank_and_are_absorbed() {
     );
     let _ = k.wave.wave.crest();
     assert!(k.s.mass_error().abs() < 1e-9, "volume balance {}", k.s.mass_error());
-    // 50 cells per λ, 8 per H: −6.5 %, Kr 2.3 %, RMS 3.5 % (80 and 12: −3.3 %, 1.8 %, 1.7 %).
+    // 50 cells per λ, 8 per H: −3.0 %, Kr 0.8 %, RMS 2.3 % (80 and 12: −1.4 %, 0.6 %, 1.2 %).
     assert!((hmean / h - 1.0).abs() < 0.10, "wave height {hmean} vs {h}");
     assert!(kr < 0.05, "reflection {kr}");
     assert!(rms < 0.06, "surface error {rms}");

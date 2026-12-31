@@ -12,12 +12,12 @@ the middle of the working section.
 
 | Cells per λ / per H | Courant | Time | Gravity term | Wave height | Reflection | RMS of η − η_exact |
 |---|---|---|---|---|---|---|
-| **50 / 8** (test) | 0.5 | BDF2 | water level in its cell | **−3.1 %** | 0.8 % | 2.3 % of H |
-| 50 / 8 | 0.15 | BDF2 | water level in its cell | −1.6 % | 0.5 % | 1.6 % |
-| 80 / 12 | 0.5 | BDF2 | water level in its cell | −1.4 % | 0.7 % | 1.1 % |
-| 50 / 8 | 0.5 | Euler | water level in its cell | −3.8 % | 0.9 % | 2.3 % |
-| 50 / 8 | 0.5 | BDF2 | water spread over its cell | −2.6 % | 0.8 % | 1.8 % |
-| 50 / 8, up to 0.14.0 | 0.5 | BDF2 | level of a cell with its neighbours above and below | −6.2 % | 2.2 % | 3.4 % |
+| **50 / 8** (test) | 0.5 | BDF2 | water level in its cell | **−3.0 %** | 0.8 % | 2.3 % of H |
+| 50 / 8 | 0.15 | BDF2 | water level in its cell | −1.5 % | 0.5 % | 1.6 % |
+| 80 / 12 | 0.5 | BDF2 | water level in its cell | −1.4 % | 0.6 % | 1.2 % |
+| 50 / 8 | 0.5 | Euler | water level in its cell | −3.5 % | 0.9 % | 2.2 % |
+| 50 / 8 | 0.5 | BDF2 | water spread over its cell | −2.8 % | 1.0 % | 1.9 % |
+| 50 / 8, up to 0.14.0 | 0.5 | BDF2 | level of a cell with its neighbours above and below | −6.5 % | 2.3 % | 3.5 % |
 
 The height loss falls with smaller cells and time steps, as numerical damping should.
 
@@ -25,8 +25,8 @@ Three findings on the way:
 
 * **The face between water and air.** Up to 0.14.0 the pressure's coefficient on a face between a full and an empty cell took
   all of the way between their centres for air, and the pressure in the water was that of a surface half a cell off. The waves lost twice as
-  much height (−6.2 % instead of −3.1 %, −4.6 % instead of −1.6 % with short steps) and came back
-  from the far end two to five times as high. See "The face between water and air" in VALIDATION.md.
+  much height (−6.5 % instead of −3.0 %, −4.4 % instead of −1.5 % with short steps) and came back
+  from the far end three to five times as high. See "The face between water and air" in VALIDATION.md.
 * **Local level.** The gravity term that keeps still water at
   rest on cells at an angle to gravity (the default) first took the local surface level of a cut cell from
   the cell and all its face neighbours. On a wave's flank the side neighbours hold the surface

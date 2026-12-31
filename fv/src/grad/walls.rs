@@ -14,10 +14,18 @@
 //!
 //! In such cells ([`LeaningCells`]) what the cells around foretell for the wall is held against the wall's own speed, along the
 //! wall. Where they say the same, the layer is resolved and the slope stays as it is: a linear velocity is exact, and one that
-//! bends is taken to the faces to the same order. Where the wall falls short of what they foretell by a factor r < 1, its
-//! change of the velocity counts with r². (The mean of van Leer's limiter, 2r/(1 + r), and r itself let through enough for the
-//! tetrahedra of a duct to run away; r² and r⁴ hold, and give the same flow.) What goes through the wall, nothing, always
-//! counts: it is as true at the sides of the cell as on the wall.
+//! bends is taken to the faces to the same order. Where the change on the way to the wall is more than they foretell, which is r < 1 times as much,
+//! it counts for less.
+//!
+//! * In a cell without a top it counts with r². (The mean of van Leer's limiter, 2r/(1 + r), and r itself let through enough for
+//!   the tetrahedra of a duct to run away; r² and r⁴ hold, and give the same flow.)
+//! * In a cell with one it counts in full down to r = 1/3, and with 3r below. The slope is then at most twice that to the cell above, and among
+//!   even cells takes the velocity no further on the way to the top than what that cell has. A friction layer that is one cell thick has an r of
+//!   0.2 to 0.4, and needs about that slope. The force on the floor of a channel with a bump, 9 cells high and with a Reynolds number of 100, is
+//!   0.1 % off with this and was 6 % off with r². The drag of a ridge in a turbulent wind is 4 % off on 24 × 9 cells, 15 % without a rule
+//!   and 30 % with r². The box of water keeps its 0.0001 m/s.
+//!
+//! What goes through the wall, nothing, always counts: it is as true at the sides of the cell as on the wall.
 //!
 //! A scheme that weighs the slope of the cell against its neighbour's ([`crate::ops::Convection::LimitedLinear`]) does not go past either, and
 //! takes the mean of the two where the slope is steep. There the rule holds in the cells without a top alone: a smaller slope in the others would
@@ -63,6 +71,10 @@ pub(crate) fn leaning_cells(m: &FvMesh, sides: &[Side], tops: bool) -> Arc<Leani
     found
 }
 
+/// The change of the velocity on the way to the wall counts in full in a cell with a top as long as it is no more than this many times what the
+/// cells around foretell.
+const STEEP: f64 = 3.0;
+
 /// The cells on no-slip walls without a top ([`TOP`]), whose sides lean over the wall, or all cells on such walls, and what is needed of
 /// their walls. It goes by the mesh alone.
 #[derive(Clone, Debug, Default)]
@@ -87,6 +99,19 @@ struct Wall {
     /// How much of a unit of change on the wall its own slope takes to it: `share · way`, with the shares of the cell's other faces
     /// on the same plane.
     own: f64,
+    /// Whether the cell leans over a wall of its.
+    leans: bool,
+}
+
+impl Wall {
+    /// How much of the change on the way to the wall counts, where the cells around foretell `r` times as much.
+    fn counts(&self, r: f64) -> f64 {
+        if self.leans {
+            r * r
+        } else {
+            (STEEP * r).min(1.0)
+        }
+    }
 }
 
 /// Two wall faces of a cell are on one plane, and change the velocity alike, when the cosine between their normals is above this.
@@ -102,15 +127,15 @@ impl LeaningCells {
         let mut fac = None;
         for walls in faces.chunk_by(|a, b| a.0 == b.0) {
             let c = walls[0].0;
-            if !tops && walls.iter().all(|&(_, w)| has_a_top(m, c, w)) {
+            let leans = !walls.iter().all(|&(_, w)| has_a_top(m, c, w));
+            if !tops && !leans {
                 continue;
             }
             let fac = fac.get_or_insert_with(|| factors_of(m, sides.iter().map(|s| *s == Side::Empty).collect()));
             let begin = found.walls.len();
             for &(_, w) in walls {
-                let share = fit_with(m, fac, c, |f, _| if f == w { 1.0 } else { 0.0 });
                 let a = norm(sf[w]);
-                found.walls.push(Wall { b: w - ni, share, way: m.delta[w], normal: sf[w].map(|x| x / a), own: 0.0 });
+                found.walls.push(Wall { b: w - ni, share: fit_with(m, fac, c, |f, _| if f == w { 1.0 } else { 0.0 }), way: m.delta[w], normal: sf[w].map(|x| x / a), own: 0.0, leans });
             }
             let of_cell = &mut found.walls[begin..];
             for k in 0..of_cell.len() {
@@ -133,14 +158,14 @@ impl LeaningCells {
         self.cells.len()
     }
 
-    /// For the graphics card: the cells, where the walls of each begin (one more) and the walls' boundary faces in one list, and ten
-    /// planes of the walls: the share, the way, the normal and `own`.
+    /// For the graphics card: the cells, where the walls of each begin (one more) and the walls' boundary faces in one list, and eleven
+    /// planes of the walls: the share, the way, the normal, `own`, and 1 where the cell leans.
     #[cfg(feature = "gpu")]
     pub fn tables(&self) -> (Vec<u32>, Vec<f64>) {
         let index = self.cells.iter().chain(&self.first).copied().chain(self.walls.iter().map(|w| w.b)).map(|i| i as u32).collect();
         let vectors = [|w: &Wall| w.share, |w: &Wall| w.way, |w: &Wall| w.normal];
         let mut planes: Vec<f64> = vectors.iter().flat_map(|of| (0..3).flat_map(move |i| self.walls.iter().map(move |w| of(w)[i]))).collect();
-        planes.extend(self.walls.iter().map(|w| w.own));
+        planes.extend(self.walls.iter().map(|w| w.own).chain(self.walls.iter().map(|w| f64::from(u8::from(w.leans)))));
         (index, planes)
     }
 
@@ -172,7 +197,7 @@ impl LeaningCells {
                 // by the wall's own part of it (Sherman and Morrison 1950, Ann. Math. Stat. 21, 124–127).
                 let foretold = (0..3).map(|i| dot(bare[i], w.way) * d[i]).sum::<f64>() / (1.0 - w.own);
                 let r = (foretold / size).clamp(0.0, 1.0);
-                add(&mut slope, w, d, r * r);
+                add(&mut slope, w, d, w.counts(r));
             }
             slope
         });
@@ -298,11 +323,12 @@ mod tests {
         }
     }
 
-    /// Between the two the floor's change of the velocity counts with r², r how far short it falls of what the cells above
-    /// foretell: under a stream that rises evenly from `slip` at the floor they foretell h where the change is h + slip.
+    /// Between the two the floor's change of the velocity counts by how much of it the cells above foretell, r: with r² without a
+    /// top, and with one in full down to a third. Under a stream that rises evenly from `slip` at the floor they foretell h where the change is
+    /// h + slip.
     #[test]
     fn the_floor_counts_by_how_well_the_cells_above_foretell_it() {
-        for (shape, slip) in EITHER.iter().flat_map(|s| [0.0, 0.05, 0.5, 8.0].map(|slip| (*s, slip))) {
+        for (shape, slip) in EITHER.iter().flat_map(|s| [0.0, 0.05, 0.15, 0.5, 8.0].map(|slip| (*s, slip))) {
             let (m, sides) = over_a_floor(shape);
             let found = leaning_cells(&m, &sides, true);
             let (u, full) = flow(&m, &sides, |x| [x[2] + slip, 0.0, 0.0], [0.0; 3]);
@@ -318,7 +344,8 @@ mod tests {
                 let h = m.mesh.cell_centres()[c][2];
                 let share = (g[0][c][2] - without[c][2]) / (full[0][c][2] - without[c][2]);
                 let r = h / (h + slip);
-                assert!((share - r * r).abs() < 1e-9, "{shape:?}: slip {slip}, cell {c} at {h}: {share}, not {}", r * r);
+                let counts = if shape == CellShape::Tet { r * r } else { (3.0 * r).min(1.0) };
+                assert!((share - counts).abs() < 1e-9, "{shape:?}: slip {slip}, cell {c} at {h}: {share}, not {counts}");
             }
         }
     }

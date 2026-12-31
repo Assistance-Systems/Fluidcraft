@@ -38,7 +38,7 @@ velocity is zero. No uncertainty; reference.csv lists the jump and the curvature
 
 ## Results
 From the smoke test on 40 × 40 cells (`-- --nocapture` prints them): Δp = 3.94 Pa (equal
-densities) and 3.94 Pa (ratio 1000) against 4 Pa, both 1.6 % low; the mean curvature 0.9 %
+densities) and 3.93 Pa (ratio 1000) against 4 Pa, both 1.6 % low; the mean curvature 0.9 %
 and 1.1 % low; the spurious currents at a capillary number of about 5·10⁻⁴; the drop's volume
 kept to 10⁻⁶.
 
@@ -46,10 +46,10 @@ The grid study, at the density ratio of 1000 after 0.2 s:
 
 | Cells across the radius | Δp, Pa | from σ/R = 4 Pa | spurious currents, μU/σ |
 |---|---|---|---|
-| 5 | 4.052 | +1.3 % | 0.35·10⁻⁴ |
-| 10 | 3.935 | −1.6 % | 0.8·10⁻⁴ |
-| 20 | 3.910 | −2.3 % | 1.9·10⁻⁴ |
-| 40 | 3.903 | −2.4 % | 2.5·10⁻⁴ |
+| 5 | 4.051 | +1.3 % | 0.35·10⁻⁴ |
+| 10 | 3.934 | −1.6 % | 0.8·10⁻⁴ |
+| 20 | 3.909 | −2.3 % | 2.0·10⁻⁴ |
+| 40 | 3.903 | −2.4 % | 3.3·10⁻⁴ |
 
 The jump does not converge to σ/R: the steps between the grids get smaller, but towards a value
 about 2.5 % low. The likely reason, not looked into, is the smoothing of the volume fraction

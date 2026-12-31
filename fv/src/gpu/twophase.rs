@@ -105,6 +105,7 @@
 #![allow(clippy::needless_range_loop)]
 
 mod friction;
+mod halves;
 mod walls;
 
 use super::alpha::{GpuAlpha, GpuMixture};
@@ -120,14 +121,16 @@ use crate::field::Bc;
 use crate::FvMesh;
 use crate::ops::{Convection, TimeScheme};
 use crate::solve::{Controls, SolveInfo};
+use crate::vof::inter::edges::SharpEdges;
 use crate::vof::inter::walls::{LENGTHWISE, ONE_WALL, TOO_THIN};
 use crate::vof::inter::{up_axis, GradientLimiter, PreviousLevel, Settings, StepReport, TwoPhase, LEAN_ON_FIT};
 use fluidcraft_mesh::geom::{dot, norm};
 use fluidcraft_mesh::{PatchKind, V3};
 use friction::Friction;
+use halves::HowFacesCount;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
-use walls::BesideWalls;
+use walls::{too_thin, BesideWalls};
 
 /// The level gravity of a free surface on the device ([`Settings::level_gravity`]): the weight between the cells as a flux
 /// through every face, with the water lying still at the bottom of the cells it shares with air, made by a module of the
@@ -241,27 +244,30 @@ fn push(plan: &mut Plan, op: Result<Op, String>) -> Result<(), String> {
 enum OnFaces {
     /// Interpolated, by the distance to the face.
     Linear,
-    /// As the pressure's coefficient (`on_the_faces`).
+    /// As the pressure's coefficient (`on_the_faces`), by how heavy the halves of the way between the centres are.
     Coefficient,
     /// As `Linear`, but between a crushed cell and a much larger one by their shares of the way.
     ByTheWay,
+    /// As `Coefficient`, with halves that are all as heavy as their cells.
+    EvenCoefficient,
 }
 
 /// Append `out`, on the faces what the components of the velocity have in the cells: `by` is one array for all of them, or
-/// one each, which count by how much of a face they go through (`through_faces` of the CPU).
-fn through_faces(dev: &FvDevice, plan: &mut Plan, by: &[GpuArray], how: OnFaces, out: &GpuArray) -> Result<(), String> {
+/// one each, which count by how much of a face they go through (`through_faces` of the CPU). `faces` has how heavy the halves of the way are.
+fn through_faces(dev: &FvDevice, plan: &mut Plan, by: &[GpuArray], how: OnFaces, faces: &HowFacesCount, out: &GpuArray) -> Result<(), String> {
     match (by, how) {
         ([one], OnFaces::Linear) => dev.interpolate(plan, one, out),
+        ([one], OnFaces::ByTheWay) => push(plan, dev.op("k_tp_byway", &[Own, Nbr, Wt], &[(Ia, &one.buf), (Oa, &out.buf)], &[], &[], dev.n_faces())),
         ([one], _) => {
-            let kernel = if matches!(how, OnFaces::Coefficient) { "k_tp_behind" } else { "k_tp_byway" };
-            push(plan, dev.op(kernel, &[Own, Nbr, Wt], &[(Ia, &one.buf), (Oa, &out.buf)], &[], &[], dev.n_faces()))
+            let weigh = matches!(how, OnFaces::Coefficient) as u32;
+            push(plan, dev.op("k_tp_behind", &[Own, Nbr, Wt], &[(Ia, &one.buf), (Ih, &faces.0.buf), (Oa, &out.buf)], &[], &[weigh], dev.n_faces()))
         }
         _ => push(
             plan,
             dev.op(
                 "k_tp_through",
                 &[Own, Nbr, Wt, Sf],
-                &[(Ia, &by[0].buf), (Ib, &by[1].buf), (Ic, &by[by.len() - 1].buf), (Oa, &out.buf)],
+                &[(Ia, &by[0].buf), (Ib, &by[1].buf), (Ic, &by[by.len() - 1].buf), (Ih, &faces.0.buf), (Oa, &out.buf)],
                 &[],
                 &[how as u32, by.len() as u32],
                 dev.n_faces(),
@@ -297,8 +303,9 @@ struct Gain {
 }
 
 impl Gain {
-    /// Append it for the forces' fluxes `applied`, made with the coefficients `r_f`, and the pressure `p`.
-    fn steps(&self, dev: &FvDevice, plan: &mut Plan, applied: &GpuArray, r_f: &GpuArray, p: &GpuField) -> Result<(), String> {
+    /// Append it for the forces' fluxes `applied`, made with the coefficients `r_f`, and the pressure `p`; in the cells by how heavy what each
+    /// line moves there is, if there are `halves`.
+    fn steps(&self, dev: &FvDevice, plan: &mut Plan, applied: &GpuArray, r_f: &GpuArray, p: &GpuField, (faces, halves): (&HowFacesCount, bool)) -> Result<(), String> {
         push(
             plan,
             dev.op(
@@ -310,33 +317,45 @@ impl Gain {
                 dev.n_faces(),
             ),
         )?;
-        push(plan, dev.op("k_tp_net", &[Cst, Cfc, Fpat, Sf, Dlt], &[(Ia, &self.along.buf), (Ic, &p.bc_table), (Oa, &self.cells.buf)], &[], &[], dev.n_cells()))
+        let buffers = [(Ia, &self.along.buf), (Ic, &p.bc_table), (Ih, &faces.0.buf), (Oa, &self.cells.buf)];
+        push(plan, dev.op("k_tp_net", &[Own, Cst, Cfc, Fpat, Sf, Dlt], &buffers, &[], &[halves as u32], dev.n_cells()))
     }
 }
 
+/// What the step needs where the lines between the centres stand askew on the faces (`TwoPhase::askew_gain`).
+struct Slant {
+    /// What the faces' fluxes gain beside the lines.
+    askew: GpuArray,
+    /// How much of what a face moves is its owner's.
+    shares: GpuArray,
+    gain: Gain,
+}
+
 /// How what the velocities in the cells gain comes from the fluxes through their faces (`TwoPhase::in_the_cells`): the 3 x 3
-/// matrix of a cell's fit is the geometry's, so its inverse and the faces' areas are made once (unless [`FvDevice::lsq_kept`] is
-/// off or the arrays do not fit a binding); the rough cells of a poor mesh, which has slanted cells, lean on the gain of [`Gain`].
+/// matrix of a cell's fit is the geometry's where the halves of the way are all as heavy, so its inverse is made once (unless
+/// [`FvDevice::lsq_kept`] is off or the array does not fit a binding); the rough cells of a poor mesh, which has slanted cells, lean on the
+/// gain of [`Gain`].
 struct InTheCells {
-    /// The areas and the inverse matrices.
-    kept: Option<(GpuArray, GpuArray)>,
+    /// The inverse matrices.
+    kept: Option<GpuArray>,
     /// 1 in the rough cells, of a poor mesh.
     rough: GpuArray,
     /// The gain of [`Gain`] in the cells, on a mesh with slanted ones.
     fit: GpuArray,
+    faces: HowFacesCount,
 }
 
 impl InTheCells {
-    /// Append `out`, what the velocities in the cells gain by the fluxes `applied` less `p_flux`.
-    fn steps(&self, dev: &FvDevice, plan: &mut Plan, [applied, p_flux]: [&GpuArray; 2], out: &GpuArray) -> Result<(), String> {
-        let (n, flags) = (dev.n_cells(), [dev.geom.poor as u32]);
-        let (a, b) = ((Ia, &applied.buf), (Ib, &p_flux.buf));
-        match &self.kept {
-            Some((area, inverse)) => {
-                push(plan, dev.op("k_tp_recon_i", &[Cst, Cfc, Sf], &[a, b, (Id, &area.buf), (Ie, &inverse.buf), (Ig, &self.fit.buf), (Oa, &out.buf)], &[], &flags, n))
-            }
-            None => push(plan, dev.op("k_tp_recon", &[Cst, Cfc, Sf], &[a, b, (Id, &self.rough.buf), (Ie, &self.fit.buf), (Oa, &out.buf)], &[LEAN_ON_FIT], &flags, n)),
-        }
+    /// Append `out`, what the velocities in the cells gain by the fluxes `applied` less `p_flux`, each face by how heavy its half of the way is
+    /// (`weigh`) or all alike.
+    fn steps(&self, dev: &FvDevice, plan: &mut Plan, [applied, p_flux]: [&GpuArray; 2], weigh: bool, out: &GpuArray) -> Result<(), String> {
+        let (kernel, by) = match &self.kept {
+            Some(inverse) => ("k_tp_recon_i", [(Ie, &inverse.buf), (Ig, &self.fit.buf)]),
+            None => ("k_tp_recon", [(Id, &self.rough.buf), (Ie, &self.fit.buf)]),
+        };
+        let mut buffers = vec![(Ia, &applied.buf), (Ib, &p_flux.buf), (Ih, &self.faces.0.buf), (Oa, &out.buf)];
+        buffers.extend(by);
+        push(plan, dev.op(kernel, &[Own, Cst, Cfc, Sf], &buffers, &[LEAN_ON_FIT, too_thin(dev)], &[dev.geom.poor as u32, weigh as u32], dev.n_cells()))
     }
 }
 
@@ -508,7 +527,7 @@ struct Plans {
     /// The same for the end of a step with turbulence: the force's velocity gradients are the model's, made in the same
     /// submission just before.
     outputs_after_turbulence: [Plan; 2],
-    /// What the solver keeps of the mesh's geometry beyond the operators' (the areas and the inverse matrices of the force
+    /// What the solver keeps of the mesh's geometry beyond the operators' (the inverse matrices of the force
     /// reconstruction), made again by [`GpuTwoPhase::refresh_geometry`].
     geometry: Plan,
 }
@@ -605,6 +624,7 @@ pub struct GpuTwoPhase {
     src_base: GpuArray,
     net_gain: Option<Gain>,
     in_the_cells: InTheCells,
+    faces: HowFacesCount,
     beside_walls: BesideWalls,
     /// What the velocities in the cells gain by the forces on the faces.
     gained: GpuArray,
@@ -810,7 +830,8 @@ impl GpuTwoPhase {
         // Where the cells of the mesh slant: what the velocities gain with the latest pressure, along the lines between the centres
         // and in the cells, and the flux the lines miss of the forces.
         let (slanted, poor) = (s.slanted(), s.m.poor);
-        let slant = if slanted { Some((face("flux-askew")?, Gain { along: face("gain-along")?, cells: dev.cell_vector("gain-fitted")? })) } else { None };
+        let gain = |along| Ok::<_, String>(Gain { along, cells: dev.cell_vector("gain-fitted")? });
+        let slant = if slanted { Some(Slant { askew: face("flux-askew")?, shares: face("owners-shares")?, gain: gain(face("gain-along")?)? }) } else { None };
 
         // the momentum matrices
         let mut momentum = Plan::new();
@@ -852,11 +873,11 @@ impl GpuTwoPhase {
             dev.put_walls_back(plan, i, &gu)?;
             // (friction's part of the first diagonal, for the end of this plan, in arrays that the report uses)
             let (without, drag) = (&divc, &speed);
-            if slanted && i == 0 {
+            if i == 0 {
                 dev.copy(plan, &a[i].diag, without)?;
             }
             dev.laplacian(plan, &a[i], &mixture.mu_face, &u[i], Some(&gu))?;
-            if slanted && i == 0 {
+            if i == 0 {
                 push(plan, dev.op("k_tp_diff", &[], &[(Ia, &a[i].diag.buf), (Ib, &without.buf), (Oa, &drag.buf)], &[], &[], n))?;
             }
             push(
@@ -871,7 +892,11 @@ impl GpuTwoPhase {
                 ),
             )?;
         }
-        let beside_walls = BesideWalls::new(&dev, s, [&flux, &flux_old], &u, &p_rgh.bc_table)?;
+        // where in the cells the water lies (the gradients of the velocity are done with)
+        let sharp = s.behind_sharp_edges();
+        let faces = HowFacesCount::new(&dev, s, &sharp)?;
+        faces.halves(&dev, &mut momentum, &alpha.alpha, [&mixture.rho, &a[0].diag, &speed, &rho_flux], [ph.rho_water, ph.rho_air], &gu)?;
+        let beside_walls = BesideWalls::new(&dev, &sharp, &faces, [&flux, &flux_old], &u, &p_rgh.bc_table)?;
         if slanted {
             beside_walls.say_of_the_fluxes(&dev, &mut momentum, [&mixture.mu_face, &a[0].diag, &speed, &bfix])?;
         }
@@ -892,10 +917,13 @@ impl GpuTwoPhase {
                 ),
             )?;
         }
-        through_faces(&dev, &mut rau0, &r_a, OnFaces::Coefficient, &r_auf)?;
+        through_faces(&dev, &mut rau0, &r_a, OnFaces::Coefficient, &faces, &r_auf)?;
+        if let Some(Slant { shares, .. }) = &slant {
+            faces.shares_of_the_way(&dev, &mut rau0, &r_a, shares)?;
+        }
         // the share of an old level, whose velocities, flux and coefficients (on the faces and in the cells) these are
         let old_level = |plan: &mut Plan, k: u32, x: [&GpuArray; 3], flux: &GpuArray, on_faces: &GpuArray, by: &[GpuArray]| -> Result<(), String> {
-            through_faces(&dev, plan, by, OnFaces::Linear, on_faces)?;
+            through_faces(&dev, plan, by, OnFaces::Linear, &faces, on_faces)?;
             let c = [0, 1, 2].map(|i| &by[i.min(each - 1)].buf);
             push(
                 plan,
@@ -915,18 +943,18 @@ impl GpuTwoPhase {
 
         // the two steps of the gain in slanted cells
         let mut net = Plan::new();
-        if let Some((_, gain)) = &slant {
-            gain.steps(&dev, &mut net, &phig, &r_auf, &p_rgh)?;
+        if let Some(Slant { gain, .. }) = &slant {
+            gain.steps(&dev, &mut net, &phig, &r_auf, &p_rgh, (&faces, true))?;
         }
         // the flux the lines miss, from the gain as it is
         let askew = |plan: &mut Plan| -> Result<(), String> {
-            let Some((flux, gain)) = &slant else { return Ok(()) };
+            let Some(Slant { askew, shares, gain }) = &slant else { return Ok(()) };
             push(
                 plan,
                 dev.op(
                     "k_tp_askew",
-                    &[Own, Nbr, Fpat, Wt, Sf, Dlt],
-                    &[(Ia, &gain.cells.buf), (Ic, &p_rgh.bc_table), (Id, &gain.along.buf), (Oa, &flux.buf)],
+                    &[Own, Nbr, Fpat, Sf, Dlt],
+                    &[(Ia, &gain.cells.buf), (Ic, &p_rgh.bc_table), (Id, &gain.along.buf), (Ie, &shares.buf), (Oa, &askew.buf)],
                     &[],
                     &[poor as u32],
                     nf,
@@ -941,29 +969,20 @@ impl GpuTwoPhase {
         if poor {
             rough.upload(&s.m.rough.iter().map(|&r| if r { 1.0 } else { 0.0 }).collect::<Vec<f64>>())?;
         }
-        let kept = if dev.lsq_kept {
-            Some((GpuArray::new(&ctx, prec, "reconstruction-areas", nf, 1), GpuArray::new(&ctx, prec, "reconstruction-inverse", n, if poor { 7 } else { 6 })))
-        } else {
-            None
-        };
-        let kept = match kept {
-            Some((Ok(area), Ok(inv))) => {
-                push(&mut geometry, dev.op("k_tp_area", &[Sf], &[(Oa, &area.buf)], &[], &[], nf))?;
-                push(&mut geometry, dev.op("k_tp_recon_inv", &[Cst, Cfc, Sf], &[(Ia, &area.buf), (Ib, &rough.buf), (Oa, &inv.buf)], &[LEAN_ON_FIT], &[poor as u32], n))?;
-                dev.run(&geometry);
-                dev.wait();
-                Some((area, inv))
-            }
-            _ => None,
-        };
-        let in_the_cells = InTheCells { kept, rough, fit: slant.as_ref().map_or(none, |(_, gain)| gain.cells.clone()) };
-        let recon = |plan: &mut Plan| in_the_cells.steps(&dev, plan, [&phig, &p_flux], &gained);
+        let kept = if dev.lsq_kept { GpuArray::new(&ctx, prec, "reconstruction-inverse", n, if poor { 7 } else { 6 }).ok() } else { None };
+        if let Some(inv) = &kept {
+            push(&mut geometry, dev.op("k_tp_recon_inv", &[Cst, Cfc, Sf], &[(Ib, &rough.buf), (Oa, &inv.buf)], &[LEAN_ON_FIT], &[poor as u32], n))?;
+            dev.run(&geometry);
+            dev.wait();
+        }
+        let in_the_cells = InTheCells { kept, rough, fit: slant.as_ref().map_or(none, |s| s.gain.cells.clone()), faces: faces.clone() };
+        let recon = |plan: &mut Plan| in_the_cells.steps(&dev, plan, [&phig, &p_flux], true, &gained);
 
         // the pressure's flux as it is, with what the lines between the centres miss of the forces
         let pressure_flux = |plan: &mut Plan| -> Result<(), String> {
             dev.laplacian_flux(plan, &p_flux, &r_auf, &p_rgh, None)?;
             match &slant {
-                Some((flux, _)) => push(plan, dev.op("k_tp_add", &[], &[(Ia, &flux.buf), (Oa, &p_flux.buf)], &[], &[], nf)),
+                Some(s) => push(plan, dev.op("k_tp_add", &[], &[(Ia, &s.askew.buf), (Oa, &p_flux.buf)], &[], &[], nf)),
                 None => Ok(()),
             }
         };
@@ -1041,15 +1060,15 @@ impl GpuTwoPhase {
         let mut matrix = Plan::new();
         let h = [0, 1, 2].map(|i| &hbya[i]);
         // (`net` made the gain just before, without the push)
-        let push_of_the_walls = |plan: &mut Plan| slant.as_ref().map_or(Ok(()), |(_, gain)| beside_walls.push(&dev, plan, h, &gain.cells));
+        let push_of_the_walls = |plan: &mut Plan| slant.as_ref().map_or(Ok(()), |s| beside_walls.push(&dev, plan, h, &s.gain.cells));
         if slanted {
             beside_walls.over_the_edges(&dev, &mut matrix)?;
         }
         push_of_the_walls(&mut matrix)?;
         askew(&mut matrix)?;
         match &slant {
-            Some((flux, _)) => {
-                push(&mut matrix, dev.op("k_tp_psrc", &[Own, Cst, Cfc], &[(Ia, &flux.buf), (Ib, &div.buf), (Ic, &src_base.buf), (Oa, &ap.source.buf)], &[], &[], n))?
+            Some(s) => {
+                push(&mut matrix, dev.op("k_tp_psrc", &[Own, Cst, Cfc], &[(Ia, &s.askew.buf), (Ib, &div.buf), (Ic, &src_base.buf), (Oa, &ap.source.buf)], &[], &[], n))?
             }
             None => push(&mut matrix, dev.op("k_tp_diff", &[], &[(Ia, &src_base.buf), (Ib, &div.buf), (Oa, &ap.source.buf)], &[], &[], n))?,
         }
@@ -1161,7 +1180,8 @@ impl GpuTwoPhase {
             }
             None => outputs.clone(),
         };
-        let spans: Vec<PatchSpan> = s.m.mesh.patches().iter().map(|p| PatchSpan { name: p.name.clone(), wall: p.kind == PatchKind::Wall, first: p.start - ni, count: p.len }).collect();
+        let spans: Vec<PatchSpan> =
+            s.m.mesh.patches().iter().map(|p| PatchSpan { name: p.name.clone(), wall: p.kind == PatchKind::Wall, first: p.start - ni, count: p.len }).collect();
 
         let correct = Ends::new(correct, &report, &outputs);
         let plans = Plans {
@@ -1231,7 +1251,8 @@ impl GpuTwoPhase {
             p_flux,
             p_ref,
             src_base,
-            net_gain: slant.map(|(_, gain)| gain),
+            net_gain: slant.map(|s| s.gain),
+            faces,
             beside_walls,
             in_the_cells,
             gained,

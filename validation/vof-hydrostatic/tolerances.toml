@@ -1,6 +1,6 @@
 [regular_and_polygon_meshes]
-max_speed = 1e-6          # m/s; measured 2e-12 to 7e-9
+max_speed = 1e-6          # m/s; measured 1e-12 to 1.5e-9
 volume_change = 1e-12
 pressure_error = 0.03     # relative to rho g h, outside cut cells
 [distorted_meshes]
-max_speed = 0.01          # m/s; measured 9e-4 to 5.4e-3
+max_speed = 0.01          # m/s; measured 1.0e-3 to 5.4e-3

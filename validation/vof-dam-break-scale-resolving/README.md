@@ -22,8 +22,8 @@ comparison above; the second is checked in the same run: the eddy viscosity in t
 
 It does **not** show that the models represent the turbulence of a free-surface flow well. The front of a dam break is carried by
 gravity and inertia, and the eddy viscosities the models give here (27 to 61 times that of water, 3e-5 to 6e-5 m²/s, at the largest
-cell and instant) act over a time (a²/ν_t, about a minute) that is far longer than the flow's (T = 3.4 is 0.18 s), so the front moves by 0.8
-to 1.1 percentage points between the laminar run and any model. The mesh is one cell thick (2D), where a large-eddy simulation has
+cell and instant) act over a time (a²/ν_t, about a minute) that is far longer than the flow's (T = 3.4 is 0.18 s), so the front moves by 0.9
+to 1.2 percentage points between the laminar run and any model. The mesh is one cell thick (2D), where a large-eddy simulation has
 no third direction to resolve. So this is a check of the coupling of the models with the interface, the wall treatment and the
 time stepping against a measurement, not a test of three-dimensional turbulence (that is the single-phase channel and the isotropic
 decay, which have no free surface) nor of what the models do at a breaking or air-entraining surface (a hydraulic jump, a plunging
@@ -54,20 +54,20 @@ one of Egorov (2004), with B = 10 (the usual value, the standing-wave case's) an
 
 | Run | Largest front error | Time shift | Column height, largest deviation | Largest ν_t / ν in the water | Steps |
 |---|---|---|---|---|---|
-| no model (VAL-05c) | 2.40 % | 0.295 | 0.018 | 0 | 283 |
-| SST-DES | 3.26 % | 0.292 | 0.017 | 42.2 | 280 |
-| SST-DDES | 3.26 % | 0.292 | 0.017 | 51.2 | 280 |
-| SST-IDDES | 3.24 % | 0.292 | 0.017 | 42.0 | 280 |
-| LES, WALE | 3.25 % | 0.294 | 0.016 | 35.8 | 284 |
-| LES, Smagorinsky | 3.54 % | 0.294 | 0.020 | 60.6 | 282 |
-| SST-SAS | 3.40 % | 0.294 | 0.017 | 39.3 | 280 |
-| SST-IDDES with interface damping, B = 10 | 3.17 % | 0.293 | 0.016 | 26.7 | 282 |
-| SST-IDDES with interface damping, B = 10000 | 3.16 % | 0.293 | 0.016 | 26.7 | 282 |
+| no model (VAL-05c) | 2.36 % | 0.297 | 0.018 | 0 | 283 |
+| SST-DES | 3.31 % | 0.294 | 0.018 | 43.9 | 280 |
+| SST-DDES | 3.31 % | 0.294 | 0.018 | 51.6 | 280 |
+| SST-IDDES | 3.29 % | 0.294 | 0.018 | 41.2 | 281 |
+| LES, WALE | 3.30 % | 0.296 | 0.017 | 33.5 | 284 |
+| LES, Smagorinsky | 3.52 % | 0.295 | 0.019 | 61.0 | 282 |
+| SST-SAS | 3.42 % | 0.296 | 0.018 | 39.2 | 281 |
+| SST-IDDES with interface damping, B = 10 | 3.23 % | 0.295 | 0.017 | 26.7 | 282 |
+| SST-IDDES with interface damping, B = 10000 | 3.23 % | 0.295 | 0.016 | 26.7 | 282 |
 
-The water volume changes by 8e-15 to 1.3e-14 in every run. Every model gives a front 0.8 to 1.1 points further from the record than the
+The water volume changes by about 1e-14 in every run. Every model gives a front 0.9 to 1.2 points further from the record than the
 laminar run does (3.2 to 3.5 % against 2.4 %); the three DES variants and both damping factors agree to 0.1 point. The column's height is within
-0.016 to 0.020 of the record with every model (the laminar run 0.018). The damping lowers the largest eddy viscosity in
-the water from 42 ν (SST-IDDES) to 26.7 ν and changes nothing else that shows at this resolution. Why the models move the front
+0.016 to 0.019 of the record with every model (the laminar run 0.018). The damping lowers the largest eddy viscosity in
+the water from 41 ν (SST-IDDES) to 26.7 ν and changes nothing else that shows at this resolution. Why the models move the front
 the way they do was not looked into.
 
 ## Known limitations

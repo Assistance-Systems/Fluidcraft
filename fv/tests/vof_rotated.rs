@@ -126,7 +126,7 @@ fn standing_wave_keeps_its_period() {
     let (tl, cl) = standing_wave(true);
     println!("standing wave: period theory {theory:.3} s, computed {tl:.3} s, with the water spread over its cell {tm:.3} s");
     println!("  crests {cl:.4?}, spread {cm:.4?}");
-    // −0.4 % and +1.1 % on these cells
+    // −0.6 % and +0.4 % on these cells
     assert!((tl / theory - 1.0).abs() < 0.015, "period {tl} s");
     assert!((tm / theory - 1.0).abs() < 0.02, "period {tm} s with the mixture's weight");
     let last = *cl.last().unwrap();

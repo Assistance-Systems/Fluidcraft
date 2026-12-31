@@ -245,7 +245,7 @@ depend on has changed since. The full history is `results/validation_runs.jsonl`
 | vof-rising-bubble-hysing | rising-bubble-hysing | finite volume, free surface (VOF) | not validated | STALE | PASS | quick | 0.14.0 | 2026-12-30 21:48:06 | 81085e68+ | vm |
 | vof-rotated | rotated | finite volume, free surface (VOF) | verified | STALE | PASS | quick | 0.14.0 | 2026-12-30 21:48:06 | 81085e68+ | vm |
 | vof-rotating-tank-paraboloid | rotating-tank-paraboloid | finite volume, free surface (VOF) | verified | STALE | PASS | quick | 0.14.0 | 2026-12-30 21:48:06 | 81085e68+ | vm |
-| vof-standing-wave-viscous-decay | standing-wave-viscous-decay | finite volume, free surface (VOF) | partial | STALE | PASS | quick | 0.14.0 | 2026-12-30 21:48:06 | 81085e68+ | vm |
+| vof-standing-wave-viscous-decay | standing-wave-viscous-decay | finite volume, free surface (VOF) | verified | STALE | PASS | quick | 0.14.0 | 2026-12-30 21:48:06 | 81085e68+ | vm |
 | vof-stefan-evaporation | vof-stefan-evaporation | finite volume | verified | STALE | PASS | quick | 0.14.0 | 2026-12-30 21:48:06 | 81085e68+ | vm |
 | vof-stirred-tank-vortex | stirred-tank-vortex | finite volume, free surface (VOF) | partial | STALE | PASS | full | 0.14.0 | 2026-12-30 21:48:04 | 81085e68+ | vm |
 | vof-sucking-interface | vof-sucking-interface | finite volume | not validated | STALE | PASS | quick | 0.14.0 | 2026-12-30 21:48:06 | 81085e68+ | vm |

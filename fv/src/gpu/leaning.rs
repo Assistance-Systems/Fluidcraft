@@ -13,6 +13,9 @@ use super::geom::pack;
 use super::{FvDevice, GpuField, Plan, Precision, Step};
 use crate::grad::walls::LeaningCells;
 
+/// How many numbers there are of every wall.
+const PLANES: usize = 11;
+
 /// The leaning cells of a mesh on the device.
 pub(super) struct GpuLeaning {
     /// How many cells and wall faces there are.
@@ -22,7 +25,7 @@ pub(super) struct GpuLeaning {
     table: wgpu::Buffer,
     /// The cells once more, as the kernels of the gradient take a list.
     list: wgpu::Buffer,
-    /// Of every wall what [`LeaningCells::tables`] says, in ten planes.
+    /// Of every wall what [`LeaningCells::tables`] says ([`PLANES`]).
     geometry: GpuArray,
     /// The slopes of the three components in the cells, in nine planes.
     slopes: GpuArray,
@@ -38,9 +41,9 @@ impl FvDevice {
             return Ok(());
         }
         let (index, planes) = found.tables();
-        let (n, walls) = (found.len(), planes.len() / 10);
+        let (n, walls) = (found.len(), planes.len() / PLANES);
         let cells: Vec<f64> = index[..n].iter().map(|&c| c as f64).collect();
-        let geometry = GpuArray::new(&self.ctx, self.prec, "leaning-walls", walls, 10)?;
+        let geometry = GpuArray::new(&self.ctx, self.prec, "leaning-walls", walls, PLANES)?;
         geometry.upload(&planes)?;
         self.leaning = Some(GpuLeaning {
             n,

@@ -27,24 +27,30 @@
 //!
 //! > Σ_f ± (μ_f − μ_c) T_f,
 //!
-//! over its internal faces (+ for the owner, − for the neighbour), with the Laplacian's own face
+//! over its faces (+ for the owner, − for the neighbour), with the Laplacian's own face
 //! viscosities μ_f (arithmetic) and μ_c, the cell's own where it is full of one fluid: a uniform
 //! viscosity gives exactly zero, and so does a velocity field without strain (a rigid rotation, whose
 //! gradient is antisymmetric: the term cancels the Laplacian's spurious part exactly as the frozen
 //! rotor's cell-centred form does, [`TwoPhase::transpose_stress`], which this form replaces when both
-//! would apply). Faces of the boundary add nothing: the wall conditions already set the wall's shear.
+//! would apply).
 //!
 //! Taking μ_c off is free as long as Σ_f ± T_f, which is ∇(∇·u), is nothing. Across the surface it is not:
 //! the two fluids slip past each other there, and the gradient of a cell on the surface takes that slip for a
 //! shear. So a cell that holds both fluids takes for μ_c the viscosity of the thinner one, that is, it feels the
 //! stress of its faces as it is ([`TwoPhase::held_against`]). With the mixture's viscosity there the standing wave died
-//! out 14, 11 and 9 % too slowly on 32, 64 and 128 cells to a wavelength. Now it is within 1.5 % on all of them, and on 16.
+//! out 14, 11 and 9 % too slowly on 32, 64 and 128 cells to a wavelength. Now it is within 1.7 % on all of them, and on 16.
+//!
+//! The sum then has to go all the way round the cell, over the faces of the boundary too, with the cell's own viscosity as μ_f. In a cell
+//! full of one fluid they add nothing, since μ_c is taken off. In one with both, a wall that turns drives the fluid beside it by μ ∂_n u, also
+//! where the two turn as one body, and only the other half of the stress says that there is no strain. Without it the liquid in a tank that
+//! turned with its whole mesh went faster than the tank, by 3 to 4 % beside the wall in cells with a trace of air in them.
 //!
 //! The term is explicit (the velocity of the latest iteration), and the cell sums gather their
 //! faces in face order, so the result does not depend on the number of threads ([`crate::par`]).
 
 use super::gravity::cut;
 use super::TwoPhase;
+use crate::field::Bc;
 use crate::grad;
 use crate::{par, V3};
 
@@ -79,30 +85,37 @@ impl TwoPhase {
         let gu: Vec<Vec<V3>> = (0..3).map(|j| grad::least_squares(m, &self.u[j])).collect();
         let against = self.held_against(mu_cells);
         let even = |f: usize| {
+            if f >= ni {
+                return against[own[f]] == mu_cells[own[f]] || *self.u[0].bc_of(m, f) == Bc::Empty;
+            }
             let (mu, there) = (mu_cells[own[f]], [own[f], nb[f]]);
             there.iter().all(|&c| mu_cells[c] == mu && against[c] == mu)
         };
         // the transposed flux T_i = Σ_j ∂_i u_j S_j of every face with a jump of μ across it
-        let tf: Vec<V3> = par::map(ni, |f| {
+        let tf: Vec<V3> = par::map(m.mesh.n_faces(), |f| {
             if even(f) {
                 return [0.0; 3];
             }
-            let (p, q) = (own[f], nb[f]);
-            let w = m.weight[f];
+            let p = own[f];
             let d = m.delta[f];
             let dd = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
-            // the neighbour's velocity and gradient (g[i][j] = ∂_i u_j) in the owner's frame
-            let uq = m.from_neighbour(f, [self.u[0].cells[q], self.u[1].cells[q], self.u[2].cells[q]]);
+            // the velocity and the gradient (g[i][j] = ∂_i u_j) on the other side, in the owner's frame; a face of the boundary has the cell's gradient
             let mut gq = [[0.0; 3]; 3];
-            for j in 0..3 {
-                let gj = m.from_neighbour(f, gu[j][q]);
-                for i in 0..3 {
-                    gq[i][j] = gj[i];
+            let (w, uq) = if f < ni {
+                let q = nb[f];
+                for j in 0..3 {
+                    let gj = m.from_neighbour(f, gu[j][q]);
+                    for i in 0..3 {
+                        gq[i][j] = gj[i];
+                    }
                 }
-            }
-            for row in gq.iter_mut() {
-                *row = m.from_neighbour(f, *row);
-            }
+                for row in gq.iter_mut() {
+                    *row = m.from_neighbour(f, *row);
+                }
+                (m.weight[f], m.from_neighbour(f, [self.u[0].cells[q], self.u[1].cells[q], self.u[2].cells[q]]))
+            } else {
+                (1.0, [0, 1, 2].map(|i| self.u[i].boundary[f - ni]))
+            };
             // the face gradient: the cells' gradients interpolated, the derivative along d compact
             let mut g = [[0.0; 3]; 3];
             for i in 0..3 {
@@ -123,10 +136,12 @@ impl TwoPhase {
         let src: Vec<V3> = par::map(n, |c| {
             let mut a = [0.0; 3];
             for &f in m.mesh.cell_faces(c) {
-                if f >= ni || even(f) {
+                if even(f) {
                     continue;
                 }
-                let k = if own[f] == c { mu_f[f] - against[c] } else { against[c] - mu_f[f] };
+                // (on a wall whose friction a law of the wall gives, the face has another viscosity than the fluid)
+                let mu = if f < ni { mu_f[f] } else { mu_cells[c] };
+                let k = if own[f] == c { mu - against[c] } else { against[c] - mu };
                 for i in 0..3 {
                     a[i] += k * tf[f][i];
                 }

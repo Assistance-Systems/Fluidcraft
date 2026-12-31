@@ -1748,6 +1748,11 @@ and leaves at the other, with air above it:
   stream passes through it and the water stays. A pressure outlet has the same pressure from top to
   bottom, and the water that stands against it runs out: that suits an edge the water falls over, or
   the open air at the top.
+* A stream that runs into something standing on its bed (a flood wave against a house, a dam break
+  against a wall) wants a turbulence model and a few thin cells along the bed, the first of them at
+  y⁺ up to about 200. The bed slows down the lowest of the stream, and that makes the pool of slow
+  water in front of the house. Without the pool the stream turns up along the wall, and the pressure
+  on it falls off upwards about twice as fast as it should.
 
 Such a run starts with the stream in it. Wave damping zones hold the water level and let the stream
 pass. The check before the run warns when water comes in above the calm water, when an outlet drains

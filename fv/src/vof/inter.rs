@@ -59,16 +59,20 @@ use rayon::prelude::*;
 use std::borrow::Cow;
 use std::sync::Arc;
 
+pub(crate) mod edges;
 mod frame;
 pub(crate) mod filters;
 pub(crate) mod friction;
 mod gravity;
+pub(crate) mod halves;
 mod hand_over;
 mod projection;
 mod remesh;
 mod stress;
 pub(crate) mod walls;
 
+use edges::Crossed;
+use halves::Halves;
 use hand_over::HandOver;
 use projection::{Found, Projection};
 
@@ -383,6 +387,8 @@ pub struct TwoPhase {
     /// The patches whose walls stay where they are in the room while the mesh moves
     /// ([`TwoPhase::set_moving_walls`]).
     stays: Vec<bool>,
+    /// The sides of cells that a stream over a sharp edge of a wall crosses at one end ([`edges`]) in the step.
+    crossed: Crossed,
     /// Cavitation ([`super::cavitation`]): the phases are a liquid and its vapour, and liquid
     /// turns into vapour where the pressure falls below the vapour pressure. `None`: two
     /// immiscible fluids, nothing turns into the other.
@@ -603,6 +609,7 @@ impl TwoPhase {
             moves: false,
             turned: false,
             again: false,
+            crossed: Crossed::default(),
             potentials: Found::new(),
             stays,
             cavitation: None,
@@ -785,7 +792,7 @@ impl TwoPhase {
         // Weight 1/ρ: the light air is diverted around obstacles, the water hardly at all, as
         // an impulsive start of the real fluids would do.
         let inv_rho: Vec<f64> = self.rho.iter().map(|r| 1.0 / r).collect();
-        let ones = on_the_faces(m, &inv_rho);
+        let ones = on_the_faces(m, &inv_rho, |_, _| 1.0);
         let div = ops::divergence(m, &self.flux);
         let ctl = Controls {
             tolerance: 1e-13,
@@ -812,7 +819,7 @@ impl TwoPhase {
             self.flux[f] -= fl[f];
         }
         let straight = ops::laplacian_flux(m, &ones, &phi, None);
-        let corr = self.in_the_cells(&fl, || self.fit_faces(&straight));
+        let corr = self.in_the_cells(&fl, None, || self.fit_faces(&straight, None));
         for i in 0..self.dims {
             for c in 0..m.n_cells() {
                 self.u[i].cells[c] -= corr[c][i];
@@ -1670,25 +1677,34 @@ impl TwoPhase {
     }
 
     /// Cell vectors from face values F_f of (vector · S_f/|S_f|): least-squares inverse of
-    /// Σ S_f F_f/|S_f| = (Σ S_f S_fᵀ/|S_f|) v.
-    fn reconstruct(&self, face: &[f64]) -> Vec<V3> {
-        let m = &self.m;
-        let sf = m.mesh.face_areas();
-        par::map(m.n_cells(), |c| {
-            let (t, b) = face_sums(m, sf, face, c);
+    /// Σ S_f F_f/|S_f| = (Σ S_f S_fᵀ/|S_f|) v, each face by how heavy its half of the way is where there are `halves` (see [`face_sums`]).
+    fn reconstruct(&self, face: &[f64], halves: Option<&Halves>) -> Vec<V3> {
+        par::map(self.m.n_cells(), |c| {
+            let (t, b) = self.sums_in(face, c, halves);
             solve3(t, b)
         })
+    }
+
+    /// [`face_sums`] in cell `c`, with the momentum that the forces on the faces give it where there are `halves`.
+    #[inline(always)]
+    fn sums_in(&self, face: &[f64], c: usize, halves: Option<&Halves>) -> ([[f64; 3]; 3], V3) {
+        let m = &self.m;
+        match halves {
+            Some(h) => face_sums(m, m.mesh.face_areas(), face, c, h.of_gains(m, &self.crossed, c)),
+            None => face_sums(m, m.mesh.face_areas(), face, c, |_| [1.0; 2]),
+        }
     }
 
     /// Cell vectors from what the faces have of them along the lines between the centres, given as fluxes
     /// `straight` (the component along the line times |S|²/|d·S| · |d|, as the pressure's Laplacian makes them): the
     /// least-squares fit that gives a pressure its gradient. It looks at the neighbours round a cell and
     /// not at the areas of its faces. Through walls and all other faces whose flux is given nothing goes.
-    fn fit_faces(&self, straight: &[f64]) -> Vec<V3> {
+    fn fit_faces(&self, straight: &[f64], halves: Option<&Halves>) -> Vec<V3> {
         let m = &self.m;
         let geo = m.diffusion();
         let closed = self.p_rgh.bcs.iter().map(|b| *b != Bc::Fixed).collect();
-        grad::fit_lines(m, closed, |f| straight[f] * geo[f][1] / geo[f][0])
+        let counts = |c: usize, f: usize| halves.map_or([1.0; 2], |h| h.of_gains(m, &self.crossed, c)(f));
+        grad::fit_lines(m, closed, |c| halves.is_none_or(|h| h.even(c)), counts, |f| straight[f] * geo[f][1] / geo[f][0])
     }
 
     /// Cell vectors from the fluxes `face` of a force or a velocity: [`Self::reconstruct`], which in the mesh's
@@ -1702,16 +1718,15 @@ impl TwoPhase {
     /// went over a ridge at 1 m/s had 17 m/s in the layers at its top from the first step on. The tenth outweighs those
     /// small faces altogether. Across the cell the large ones keep their say: they know what the wall lets
     /// through, and the fit alone threw water at 400 m/s out of layers 10 µm thin.
-    fn in_the_cells(&self, face: &[f64], fitted: impl FnOnce() -> Vec<V3>) -> Vec<V3> {
-        let mut v = self.reconstruct(face);
+    fn in_the_cells(&self, face: &[f64], halves: Option<&Halves>, fitted: impl FnOnce() -> Vec<V3>) -> Vec<V3> {
+        let mut v = self.reconstruct(face, halves);
         if self.m.poor {
             let (m, fit) = (&self.m, fitted());
-            let sf = m.mesh.face_areas();
             par::update(&mut v, |c, v| {
                 if !m.rough[c] {
                     return v;
                 }
-                let (mut t, mut b) = face_sums(m, sf, face, c);
+                let (mut t, mut b) = self.sums_in(face, c, halves);
                 let lean = LEAN_ON_FIT * (t[0][0] + t[1][1] + t[2][2]);
                 for i in 0..3 {
                     t[i][i] += lean;
@@ -1741,10 +1756,10 @@ impl TwoPhase {
     /// What the velocities gain when gravity, the other forces on the faces (`applied`, as fluxes with the
     /// coefficients `r_auf`) and the latest pressure are taken together: along the lines between the
     /// centres, as [`Self::fit_faces`] wants it, and in the cells. Nothing in still water.
-    fn gain(&self, applied: &[f64], r_auf: &[f64]) -> Gain {
+    fn gain(&self, applied: &[f64], r_auf: &[f64], halves: &Halves) -> Gain {
         let p = ops::laplacian_flux(&self.m, r_auf, &self.p_rgh, None);
         let straight = par::map(p.len(), |f| applied[f] - p[f]);
-        let cells = self.fit_faces(&straight);
+        let cells = self.fit_faces(&straight, Some(halves));
         Gain { straight, cells }
     }
 
@@ -1755,10 +1770,12 @@ impl TwoPhase {
     /// after half a turn on cells 11° askew in the mean.
     ///
     /// The forces together and not the pressure alone: they nearly balance, so what is left is smooth, and nothing in
-    /// still water. The gain and not the force: beside a surface both fluids gain much the same, while the forces that it
-    /// takes differ as the densities do. `held` says which cells take their values from another mesh: across a face to
+    /// still water. Each cell counts by its `share` of what the face moves ([`Self::shares_of_the_way`]), and by the gain of its momentum: beside
+    /// a surface the air may speed up hundreds of times faster than the water, and given to a face with water behind it that gain took more force than
+    /// all that acts there. The pressure made up for it, the air went faster still, and so on until the calculation ended: beside the upright edges of
+    /// a box in a dam break, with layers of thin cells round it. `held` says which cells take their values from another mesh: across a face to
     /// one of them the other cell's gain counts alone.
-    fn askew_gain(&self, straight: &[f64], cells: &[V3], held: Option<&[bool]>) -> Vec<f64> {
+    fn askew_gain(&self, straight: &[f64], cells: &[V3], share: &[f64], held: Option<&[bool]>) -> Vec<f64> {
         let m = &self.m;
         let (own, nb) = (m.mesh.owner(), m.mesh.neighbour());
         let geo = m.diffusion();
@@ -1773,7 +1790,7 @@ impl TwoPhase {
                     (true, true) => return 0.0,
                     (true, false) => 0.0,
                     (false, true) => 1.0,
-                    (false, false) => ops::way_weight(m.weight[f]),
+                    (false, false) => share[f],
                 };
                 w * dot(k, cells[o]) + (1.0 - w) * dot(k, m.from_neighbour(f, cells[n]))
             } else if *self.p_rgh.bc_of(m, f) == Bc::Fixed {
@@ -2437,7 +2454,11 @@ impl TwoPhase {
         // symmetry planes hardly moved.)
         let each = self.diagonals();
         let r_a: Vec<Vec<f64>> = mats[..each].iter().map(|a| par::map(n, |c| vol[c] / a.diag[c])).collect();
-        let r_auf = through_faces(m, &r_a, |r| on_the_faces(m, r));
+        let sharp = self.behind_sharp_edges();
+        self.crossed = self.beyond_edges(&sharp, &rho_flux);
+        // where in the cells the water lies, for what their mass has a say in (friction holds a cell as a whole)
+        let halves = self.halves(|c| 1.0 - drag[c] / mats[0].diag[c]);
+        let r_auf = through_faces(m, &r_a, |r| on_the_faces(m, r, |c, f| halves.moved(m, &self.crossed, c, f)));
         // Transient Rhie–Chow: the part of HbyA that comes from the old time level uses the old
         // face flux instead of the interpolated old velocity.
         // Coefficient ρⁿ rAU / Δt per cell (close to 1), interpolated as a whole: interpolating
@@ -2498,7 +2519,8 @@ impl TwoPhase {
             let by = b.flux(m, &self.flux, &r_auf, |f| self.open(f));
             par::update(started.to_mut(), |f, x| x + by[f]);
         }
-        let mut net = slanted.then(|| self.gain(&started, &r_auf));
+        let mut net = slanted.then(|| self.gain(&started, &r_auf, &halves));
+        let shares = if slanted { self.shares_of_the_way(&r_a, &halves) } else { Vec::new() };
 
         // Momentum predictor: each velocity component from its own matrix, with the cell force
         // of the balanced face forces (gravity, the pressure of the last solve and the rest of
@@ -2506,11 +2528,11 @@ impl TwoPhase {
         if st.momentum_predictor {
             let gained = match &net {
                 Some(net) => {
-                    let mut on_faces = self.askew_gain(&net.straight, &net.cells, frozen.as_deref());
+                    let mut on_faces = self.askew_gain(&net.straight, &net.cells, &shares, frozen.as_deref());
                     par::update(&mut on_faces, |f, x| net.straight[f] + x);
-                    self.in_the_cells(&on_faces, || net.cells.clone())
+                    self.in_the_cells(&on_faces, Some(&halves), || net.cells.clone())
                 }
-                None => self.reconstruct(&self.gain(&started, &r_auf).straight),
+                None => self.reconstruct(&self.gain(&started, &r_auf, &halves).straight, Some(&halves)),
             };
             // the force that makes it, per unit volume
             let fc = par::map(n, |c| [0, 1, 2].map(|i| gained[c][i] / r_a[i.min(each - 1)][c]));
@@ -2562,7 +2584,7 @@ impl TwoPhase {
         let c0 = frozen.as_ref().and_then(|fr| fr.iter().position(|f| !f)).unwrap_or(0);
         let beside = self.beside_given_fluxes();
         let say = if slanted { self.say_of_the_fluxes(&beside, &mu_f, &|c| mats[0].diag[c] - drag[c]) } else { Vec::new() };
-        let behind = self.behind_edges(&rho_flux, &mu_f, dt);
+        let behind = self.behind_edges(sharp, &rho_flux, &mu_f, dt);
         for corr in 0..st.correctors {
             let mut hbya: [Vec<f64>; 3] = [vec![0.0; n], vec![0.0; n], vec![0.0; n]];
             for i in 0..self.dims {
@@ -2624,7 +2646,7 @@ impl TwoPhase {
             if let Some(c) = &phic {
                 par::update(&mut phi_hbya, |f, x| x + c[f]);
                 applied = Cow::Owned(par::map(nf, |f| phig[f] + c[f]));
-                net = net.map(|_| self.gain(&applied, &r_auf));
+                net = net.map(|_| self.gain(&applied, &r_auf, &halves));
             }
             // The fluxes that tell how hard the walls push (see `walls`): the last corrector's, and in the first one those of the last
             // step as they go on, with the speed that the walls have now. (With the fluxes as they were, water that speeds up
@@ -2655,8 +2677,8 @@ impl TwoPhase {
                 // what the lines between the centres miss of the forces, with the latest pressure
                 let mut askew = net.as_ref().map(|net| {
                     let flux = ahead.as_deref().unwrap_or(&self.flux);
-                    let cells = self.with_the_walls_push(&net.cells, flux, &hbya, &beside, &say, &self.over_the_edges(&behind, flux, &flux_old), frozen.as_deref());
-                    self.askew_gain(&net.straight, &cells, frozen.as_deref())
+                    let cells = self.with_the_walls_push(&net.cells, flux, &hbya, &beside, &say, &self.over_the_edges(&behind, flux, &flux_old, &halves), &halves, frozen.as_deref());
+                    self.askew_gain(&net.straight, &cells, &shares, frozen.as_deref())
                 });
                 if let (Some(x), Some(t)) = (&mut askew, &through) {
                     par::update(x, |f, x| x * t.yields[f]);
@@ -2725,9 +2747,9 @@ impl TwoPhase {
                         (Some(t), Some(x)) => {
                             let p = ops::laplacian_flux(m, &r_p, &self.p_rgh, None);
                             let straight = par::map(nf, |f| (driven[f] - p[f] + x[f]) - phi_hbya[f] + applied[f] - x[f] / t.yields[f]);
-                            Gain { cells: self.fit_faces(&straight), straight }
+                            Gain { cells: self.fit_faces(&straight, Some(&halves)), straight }
                         }
-                        _ => self.gain(&applied, &r_auf),
+                        _ => self.gain(&applied, &r_auf, &halves),
                     });
                 }
             }
@@ -2750,12 +2772,12 @@ impl TwoPhase {
             // The cells gain what their faces gain, so that nothing moves where the forces on the faces balance. (The
             // force on the faces over the cell's own density would leave the last cell of the water with half of what
             // speeds the surface up, and give the first one of the air half as much again.)
-            let over = self.over_the_edges(&behind, &self.flux, &flux_old);
+            let over = self.over_the_edges(&behind, &self.flux, &flux_old, &halves);
             let on_faces = match &through {
                 Some(_) => par::map(nf, |f| (driven[f] - p_flux[f]) - phi_hbya[f] + applied[f]),
                 None => par::map(nf, |f| applied[f] - p_flux[f]),
             };
-            let gained = self.in_the_cells(&on_faces, || net.as_ref().map_or_else(Vec::new, |net| self.with_the_walls_push(&net.cells, &self.flux, &hbya, &beside, &say, &over, frozen.as_deref())));
+            let gained = self.in_the_cells(&on_faces, Some(&halves), || net.as_ref().map_or_else(Vec::new, |net| self.with_the_walls_push(&net.cells, &self.flux, &hbya, &beside, &say, &over, &halves, frozen.as_deref())));
             for i in 0..self.dims {
                 // Held cells keep their values (interpolated ones are set again below).
                 par::update(&mut self.u[i].cells, |c, x| if frozen.as_ref().is_none_or(|fr| !fr[c]) { hbya[i][c] + gained[c][i] } else { x });
@@ -2778,7 +2800,7 @@ impl TwoPhase {
                     });
                 }
             }
-            for (c, u) in self.led_by_the_fluxes(&beside, &over, frozen.as_deref()) {
+            for (c, u) in self.led_by_the_fluxes(&beside, &over, &halves, frozen.as_deref()) {
                 for i in 0..self.dims {
                     self.u[i].cells[c] = u[i];
                     latest_force[c][i] = (u[i] - hbya[i][c]) / r_a[i.min(each - 1)][c];
@@ -2796,7 +2818,7 @@ impl TwoPhase {
                 }
                 par::update(&mut latest_force, |c, x| [0, 1, 2].map(|i| x[i] + b.hold(c) * self.u[i].cells[c]));
             }
-            let (more, hit) = self.finish_friction(&mats, each, &latest_force, &remembered, c0, frozen.as_deref(), &behind, &flux_old);
+            let (more, hit) = self.finish_friction(&mats, each, &latest_force, &remembered, c0, frozen.as_deref(), &behind, &flux_old, &halves);
             p_iters += more;
             p_hit_max |= hit;
             self.pressure_max_iter_hits += hit as u64;
@@ -2912,13 +2934,16 @@ fn through_faces(m: &FvMesh, by: &[Vec<f64>], to_faces: impl Fn(&[f64]) -> Vec<f
 ///
 /// The mean of the two `r` would be the air's alone where one cell is full of water. No pressure step then stands on such
 /// a face when the water beside it speeds up, and the pressure in the water is that of a surface half a cell off.
-fn on_the_faces(m: &FvMesh, r: &[f64]) -> Vec<f64> {
+///
+/// How `heavy` each half of the way is, over the mixture of its cell, depends on where in the cell each fluid lies ([`Halves::moved`]).
+fn on_the_faces(m: &FvMesh, r: &[f64], heavy: impl Fn(usize, usize) -> f64 + Sync) -> Vec<f64> {
     let (own, nb, ni) = (m.mesh.owner(), m.mesh.neighbour(), m.n_internal());
+    let r = |c: usize, f: usize| r[c] / heavy(c, f);
     par::map(m.mesh.n_faces(), |f| {
         if f < ni {
-            1.0 / ((1.0 - m.weight[f]) / r[own[f]] + m.weight[f] / r[nb[f]])
+            1.0 / ((1.0 - m.weight[f]) / r(own[f], f) + m.weight[f] / r(nb[f], f))
         } else {
-            r[own[f]]
+            r(own[f], f)
         }
     })
 }
@@ -2929,19 +2954,21 @@ struct Gain {
     cells: Vec<V3>,
 }
 
-/// Σ S Sᵀ/|S| and Σ S F/|S| over the faces of cell `c`, F the fluxes `face` (see [`TwoPhase::reconstruct`]).
+/// Σ S Sᵀ/|S| and Σ S F/|S| over the faces of cell `c`, F the fluxes `face` (see [`TwoPhase::reconstruct`]), each face as much as it `counts` in the
+/// one and in the other ([`Halves::of_fluxes`], [`Halves::of_gains`]).
 #[inline(always)]
-fn face_sums(m: &FvMesh, sf: &[V3], face: &[f64], c: usize) -> ([[f64; 3]; 3], V3) {
+fn face_sums(m: &FvMesh, sf: &[V3], face: &[f64], c: usize, counts: impl Fn(usize) -> [f64; 2]) -> ([[f64; 3]; 3], V3) {
     let mut t = [[0.0; 3]; 3];
     let mut b = [0.0; 3];
     for &f in m.mesh.cell_faces(c) {
         let s = sf[f];
-        let a = norm(s);
+        let size = norm(s);
+        let [a, sum] = counts(f).map(|x| size / x);
         for i in 0..3 {
             for j in 0..3 {
                 t[i][j] += s[i] * s[j] / a;
             }
-            b[i] += s[i] * face[f] / a;
+            b[i] += s[i] * face[f] / sum;
         }
     }
     (t, b)

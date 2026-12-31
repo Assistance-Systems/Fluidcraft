@@ -38,7 +38,7 @@ impl Friction {
         for (a, s) in g.a[..each].iter().zip(&g.hbya) {
             push(&mut share, dev.op("k_tp_share", &[Own, Cst, Cfc], &[(Ia, &a.upper.buf), (Ib, &a.lower.buf), (Ic, &a.diag.buf), (Oa, &s.buf)], &[], &[], n))?;
         }
-        through_faces(dev, &mut share, &g.hbya[..each], OnFaces::ByTheWay, share_f)?;
+        through_faces(dev, &mut share, &g.hbya[..each], OnFaces::ByTheWay, &g.faces, share_f)?;
 
         let mut corrector = g.plans.corrector.clone();
         let divergence = corrector.steps.pop().ok_or("a corrector starts with nothing")?;
@@ -79,7 +79,7 @@ impl Friction {
         for (r, w) in g.r_a.iter().zip(&w) {
             push(&mut potential, dev.op("k_tp_atleast", &[], &[(Ia, &r.buf), (Oa, &w.buf)], &[], &[], n))?;
         }
-        through_faces(dev, &mut potential, &w, OnFaces::Coefficient, w_f)?;
+        through_faces(dev, &mut potential, &w, OnFaces::EvenCoefficient, &g.faces, w_f)?;
         // (in 2D the third component stays what it was: nothing)
         let gain = [0, 1, 2].map(|i| if i < dims { &g.bp[i].source } else { &g.hbya[i] });
         for i in 0..dims {
@@ -115,9 +115,9 @@ impl Friction {
         dev.laplacian_flux(&mut finish, &g.p_flux, w_f, &psi, None)?;
         push(&mut finish, dev.op("k_tp_diff", &[], &[(Ia, &g.phi_hbya.buf), (Ib, &g.p_flux.buf), (Oa, &g.flux.buf)], &[], &[], nf))?;
         if let (true, Some(net)) = (dev.geom.poor, &g.net_gain) {
-            net.steps(dev, &mut finish, &g.phig, w_f, &psi)?;
+            net.steps(dev, &mut finish, &g.phig, w_f, &psi, (&g.faces, false))?;
         }
-        g.in_the_cells.steps(dev, &mut finish, [&g.phig, &g.p_flux], &g.gained)?;
+        g.in_the_cells.steps(dev, &mut finish, [&g.phig, &g.p_flux], false, &g.gained)?;
         let h = [0, 1, 2].map(|i| found.get(i).unwrap_or(&g.hbya[i]));
         g.beside_walls.over_the_edges(dev, &mut finish)?;
         g.beside_walls.hold(dev, &mut finish, h, &g.in_the_cells.rough, &g.gained)?;

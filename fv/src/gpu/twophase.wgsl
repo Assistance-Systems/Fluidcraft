@@ -139,13 +139,129 @@ fn tp_behind(w: real, a: real, b: real) -> real {
     return real(1) / ((real(1) - w) / a + w / b);
 }
 
-// It from the cells' r, on the boundary the cell's own. One thread per face.  own, nbr, wt; ia r; oa the coefficient.
+// It from the cells' r, on the boundary the cell's own; with p.i0 = 1 each by how heavy what it moves there is. One thread per face.
+// own, nbr, wt; ia r, ih how the faces count (`counts_as`); oa the coefficient.
 @compute @workgroup_size(256)
 fn k_tp_behind(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
     let f = gid(g, nw);
     if (f >= p.n) { return; }
-    let r = ia[own[f]];
-    if (f < p.ni) { oa[f] = tp_behind(wt[f], r, ia[nbr[f]]); } else { oa[f] = r; }
+    let r = ia[own[f]] / moved(f, p.i0 != 0u);
+    if (f < p.ni) { oa[f] = tp_behind(wt[f], r, ia[nbr[f]] / moved(p.nf + f, p.i0 != 0u)); } else { oa[f] = r; }
+}
+
+// ---- how the faces count in their cells (vof/inter/halves.rs and vof/inter/edges.rs) -----------------------
+
+// `ih` has two numbers for every face, one for its owner and behind all of these one for its neighbour: how heavy the half of the way from
+// the centre of that cell is, over the cell's mixture (TwoPhase::halves). A number under zero, -k, says that the face has the k-th of the entries
+// of three behind the others: how heavy that half is, how heavy what a force on the face moves there is, and what the face is to the cell at a
+// sharp edge (gpu/twophase/halves.rs), the sum of LEANS, a face on which the cell ends there, AWAY, its side away from the wall, and BEYOND, such a
+// side of the cell on the other side of it.
+const LEANS: u32 = 1u;
+const AWAY: u32 = 2u;
+const BEYOND: u32 = 4u;
+
+// Where the k-th of the entries begins that the number `minus_k` says.
+fn entry_of(minus_k: real) -> u32 {
+    return 2u * p.nf + 3u * (u32(-minus_k) - 1u);
+}
+
+// How heavy that half of the way is (Halves::half), 1 if the halves do not count (`weigh`).
+fn heavy(at: u32, weigh: bool) -> real {
+    if (!weigh) { return real(1); }
+    if (ih[at] > real(0)) { return ih[at]; }
+    return ih[entry_of(ih[at])];
+}
+
+// How heavy what a force on the face moves there is (Halves::moved).
+fn moved(at: u32, weigh: bool) -> real {
+    if (!weigh) { return real(1); }
+    if (ih[at] > real(0)) { return ih[at]; }
+    return ih[entry_of(ih[at]) + 1u];
+}
+
+// The place of face f in its cell c.  own.
+fn place_in(f: u32, c: u32) -> u32 {
+    if (own[f] != c) { return p.nf + f; }
+    return f;
+}
+
+// How face f counts in the fit of cell c, one of its two cells: its area, the size of that over how heavy that half of the way is, for the
+// matrix of the fit, and over how heavy what a force on it moves is, for the sum of what the forces give, and whether one of the two is other
+// than one.  own, sf; ih.
+struct Counts { s: V, a: real, by: real, odd: bool }
+
+fn counts_as(f: u32, c: u32, weigh: bool) -> Counts {
+    let at = place_in(f, c);
+    let s = sf_at(f);
+    let size = sqrt(dotv(s, s));
+    let half = heavy(at, weigh);
+    let force = moved(at, weigh);
+    return Counts(s, size / half, size / force, half != real(1) || force != real(1));
+}
+
+// Whether what goes through the faces (`ig`) comes into cell c over a sharp edge, through a face on which the cell ends there
+// (TwoPhase::beyond_edges).  own, cst, cfc; ig, oa the numbers of `ih`.
+fn comes_over(c: u32) -> bool {
+    for (var k = cst[c]; k < cst[c + 1u]; k = k + 1u) {
+        let f = cfc[k];
+        let number = oa[place_in(f, c)];
+        if (number < real(0) && (u32(oa[entry_of(number) + 2u]) & LEANS) != 0u) {
+            var into = ig[f];
+            if (own[f] == c) { into = -into; }
+            if (into > real(0)) { return true; }
+        }
+    }
+    return false;
+}
+
+// Where in the cells the water lies: how heavy the halves of the way to their faces are, for what the cells' mass has a say in. One thread
+// per cell.  own, nbr, cst, cfc, cc, fc; ia the water fraction, ib its gradient, ic the density, id the first component's diagonal, ie
+// friction's part of it, ig the mass flux; sc [the density of water, of air, STEEPER]; oa the numbers of `ih`.
+@compute @workgroup_size(256)
+fn k_tp_halves(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+    let c = gid(g, nw);
+    if (c >= p.n) { return; }
+    let a = ia[c];
+    let middle = cc_at(c);
+    let inertia = real(1) - ie[c] / id[c];
+    let step = sc[0] - sc[1];
+    var slope = V(real(0), real(0), real(0));
+    var most = real(0);
+    // a mixture whose fluids stand side by side, each free to go at its own pace (TwoPhase::side_by_side)
+    var apart = real(1);
+    if (a > real(1e-10) && a < real(1) - real(1e-10)) {
+        let ease = a / (inertia * (sc[0] / ic[c]) + (real(1) - inertia)) + (real(1) - a) / (inertia * (sc[1] / ic[c]) + (real(1) - inertia));
+        apart = real(1) / max(ease, real(1));
+        let rise = scalev(V(ib[c], ib[p.nc + c], ib[2u * p.nc + c]), step);
+        var rises = real(0);
+        for (var k = cst[c]; k < cst[c + 1u]; k = k + 1u) {
+            let x = dotv(rise, subv(fc_at(cfc[k]), middle));
+            rises = rises + x * x;
+        }
+        if (rises > real(0)) {
+            let more = abs(step) * min(a, real(1) - a);
+            let by = inertia / ic[c];
+            slope = scalev(rise, by * min(more / sqrt(real(0.5) * rises), sc[2]));
+            most = by * more;
+        }
+    }
+    for (var k = cst[c]; k < cst[c + 1u]; k = k + 1u) {
+        let f = cfc[k];
+        let at = place_in(f, c);
+        // (a number under zero stands for something else, and 32-bit numbers may round what a very light gas leaves of it away)
+        let m = max(real(1) + clamp(dotv(slope, subv(fc_at(f), middle)), -most, most), real(1e-6));
+        if (oa[at] > real(0)) {
+            oa[at] = m;
+            continue;
+        }
+        let entry = entry_of(oa[at]);
+        let is = u32(oa[entry + 2u]);
+        oa[entry] = m;
+        oa[entry + 1u] = m;
+        var beyond = own[f];
+        if (beyond == c) { beyond = nbr[f]; }
+        if (((is & AWAY) != 0u && comes_over(c)) || ((is & BEYOND) != 0u && comes_over(beyond))) { oa[entry + 1u] = apart; }
+    }
 }
 
 // Interpolated from the cells' ia, between a crushed cell and a much larger one by their shares of the way; on the boundary the
@@ -160,21 +276,22 @@ fn k_tp_byway(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgrou
 
 // On the faces, a quantity of the cells of which each component of the velocity has its own (`through_faces` in
 // vof/inter.rs): each component counts by how much of the face it goes through. With p.i0 = 1 it is the pressure's
-// coefficient (`k_tp_behind`), else interpolated, with p.i0 = 2 as in `k_tp_byway`.
+// coefficient (`k_tp_behind`), with p.i0 = 3 as with halves that are all as heavy, else interpolated, with p.i0 = 2 as in `k_tp_byway`.
 // p.i1 is the number of components the case has (2 or 3). One thread per face.
-// own, nbr, wt, sf; ia, ib, ic the components' in the cells; oa the faces'.
+// own, nbr, wt, sf; ia, ib, ic the components' in the cells, ih how the faces count (`counts_as`); oa the faces'.
 @compute @workgroup_size(256)
 fn k_tp_through(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
     let f = gid(g, nw);
     if (f >= p.n) { return; }
     let po = own[f];
     var x = V(ia[po], ib[po], ic[po]);
+    x = scalev(x, real(1) / moved(f, p.i0 == 1u));
     if (f < p.ni) {
         let q = nbr[f];
         var w = wt[f];
         if (p.i0 == 2u) { w = way_weight(w); }
-        let y = V(ia[q], ib[q], ic[q]);
-        if (p.i0 == 1u) {
+        let y = scalev(V(ia[q], ib[q], ic[q]), real(1) / moved(p.nf + f, p.i0 == 1u));
+        if (p.i0 == 1u || p.i0 == 3u) {
             x = V(tp_behind(w, x.x, y.x), tp_behind(w, x.y, y.y), tp_behind(w, x.z, y.z));
         } else {
             x = V(tp_lin(w, x.x, y.x), tp_lin(w, x.y, y.y), tp_lin(w, x.z, y.z));
@@ -335,14 +452,15 @@ fn k_tp_straight(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workg
 }
 
 // The matrix of the fit of `k_tp_net` in cell c (grad::line_sums): the lines between the centres, and the normals of the boundary
-// faces whose pressure is not given.  cst, cfc, fpat, sf, dlt; ic the conditions of p_rgh.
-fn line_sums(c: u32) -> array<real, 9> {
+// faces whose pressure is not given, each by how heavy its half of the way is (`weigh`).  own, cst, cfc, fpat, sf, dlt; ic the conditions of
+// p_rgh, ih how the faces count.
+fn line_sums(c: u32, weigh: bool) -> array<real, 9> {
     var a: array<real, 9>;
     for (var k = cst[c]; k < cst[c + 1u]; k = k + 1u) {
         let f = cfc[k];
         var d = sf_at(f);
         if (f < p.ni || bc_kind(f) == K_FIXED) { d = dl_at(f); }
-        let w = real(1) / dotv(d, d);
+        let w = heavy(place_in(f, c), weigh) / dotv(d, d);
         a[0] = a[0] + w * d.x * d.x;
         a[1] = a[1] + w * d.x * d.y;
         a[2] = a[2] + w * d.x * d.z;
@@ -358,8 +476,9 @@ fn line_sums(c: u32) -> array<real, 9> {
 
 // What the velocities in the cells gain by it: the weighted least-squares fit of the gradients to what the lines have of it, with
 // nothing through the boundary faces whose pressure is not given (TwoPhase::fit_faces).  The two sides of a face see its line
-// and the flux along it turned round, and the products the same.  One thread per cell.
-// cst, cfc, fpat, sf, dlt; ia the fluxes along the lines, ic the conditions of p_rgh; oa the gain (3 planes of nc).
+// and the flux along it turned round, and the products the same. With p.i0 = 1 each line by how heavy what it moves in the cell is: what
+// comes out is the gain of the cell's momentum.  One thread per cell.
+// own, cst, cfc, fpat, sf, dlt; ia the fluxes along the lines, ic the conditions of p_rgh, ih how the faces count; oa the gain (3 planes of nc).
 @compute @workgroup_size(256)
 fn k_tp_net(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
     let c = gid(g, nw);
@@ -370,23 +489,44 @@ fn k_tp_net(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups
         if (f < p.ni || bc_kind(f) == K_FIXED) {
             let s = sf_at(f);
             let d = dl_at(f);
-            let x = ia[f] * diffusion_ds(d, s) / (dotv(d, d) * dotv(s, s));
+            let x = moved(place_in(f, c), p.i0 != 0u) * ia[f] * diffusion_ds(d, s) / (dotv(d, d) * dotv(s, s));
             b[0] = b[0] + d.x * x;
             b[1] = b[1] + d.y * x;
             b[2] = b[2] + d.z * x;
         }
     }
-    let r = solve3(line_sums(c), b);
+    let r = solve3(line_sums(c, p.i0 != 0u), b);
     oa[c] = r.x;
     oa[p.nc + c] = r.y;
     oa[2u * p.nc + c] = r.z;
 }
 
+// How much of what a face between two cells moves is its owner's (TwoPhase::shares_of_the_way): each cell counts by how near it is, and by how
+// much its half of the way stands against a force. One thread per inner face (p.n = n_internal).
+// own, nbr, wt; ia, ib, ic what a force makes of the components in the cells (r_A), p.i0 how many have one of their own, ih how the faces
+// count; oa the share.
+@compute @workgroup_size(256)
+fn k_tp_shares(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+    let f = gid(g, nw);
+    if (f >= p.n) { return; }
+    let near = way_weight(wt[f]);
+    let o = near * (moved(f, true) * stands(own[f]));
+    let n = (real(1) - near) * (moved(p.nf + f, true) * stands(nbr[f]));
+    oa[f] = o / (o + n);
+}
+
+fn stands(c: u32) -> real {
+    var against = real(1) / ia[c];
+    if (p.i0 > 1u) { against = against + real(1) / ib[c]; }
+    if (p.i0 > 2u) { against = against + real(1) / ic[c]; }
+    return against;
+}
+
 // What the forces along the lines leave out where a line stands askew on its face, as the pressure's flux has it:
-// -k . N with k = S - d |S|²/(d.S) and N what the velocities gain in the cells on the two sides, limited on a poor mesh
+// -k . N with k = S - d |S|²/(d.S) and N what the velocities gain in the cells on the two sides by their shares, limited on a poor mesh
 // (TwoPhase::askew_gain).  One thread per face.
-// own, nbr, fpat, wt, sf, dlt; ia N (3 planes of nc), ic the conditions of p_rgh, id the fluxes along the lines, p.i0 = 1 on
-// a poor mesh; oa the flux.
+// own, nbr, fpat, sf, dlt; ia N (3 planes of nc), ic the conditions of p_rgh, id the fluxes along the lines, ie the owners' shares, p.i0 = 1
+// on a poor mesh; oa the flux.
 @compute @workgroup_size(256)
 fn k_tp_askew(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
     let f = gid(g, nw);
@@ -404,7 +544,7 @@ fn k_tp_askew(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgrou
     var askew = dotv(k, V(ia[po], ia[n + po], ia[2u * n + po]));
     if (f < p.ni) {
         let q = nbr[f];
-        askew = tp_lin(way_weight(wt[f]), askew, dotv(k, V(ia[q], ia[n + q], ia[2u * n + q])));
+        askew = tp_lin(ie[f], askew, dotv(k, V(ia[q], ia[n + q], ia[2u * n + q])));
     }
     oa[f] = -limited(askew, id[f], p.i0 != 0u);
 }
@@ -444,29 +584,18 @@ fn k_tp_diff(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroup
     oa[i] = ia[i] - ib[i];
 }
 
-// The area |S_f| of every face (thread f, p.n = nf), for k_tp_recon_i.  sf; oa the area.
-@compute @workgroup_size(256)
-fn k_tp_area(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
-    let f = gid(g, nw);
-    if (f >= p.n) { return; }
-    let s = sf_at(f);
-    oa[f] = sqrt(dotv(s, s));
-}
-
 // The inverse of the matrix sum S_f S_f^T / |S_f| of every cell that `k_tp_recon` solves with (thread c), six planes of nc
 // (xx, xy, xz, yy, yz, zz), zero where it is singular. On a poor mesh (p.i0 = 1) a seventh plane has the weight of the fit
 // in the cell, zero but in the rough ones, whose matrix has it on its diagonal (TwoPhase::in_the_cells).
-// cst, cfc, sf; ia the areas, ib 1 in the rough cells (p.i0 = 1); sc [the weight of the fit, of all faces' together]; oa
-// the inverse.
+// cst, cfc, sf; ib 1 in the rough cells (p.i0 = 1); sc [the weight of the fit, of all faces' together]; oa the inverse.
 @compute @workgroup_size(256)
 fn k_tp_recon_inv(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
     let c = gid(g, nw);
     if (c >= p.n) { return; }
     var t: array<real, 6>;
     for (var k = cst[c]; k < cst[c + 1u]; k = k + 1u) {
-        let f = cfc[k];
-        let s = sf_at(f);
-        let a = ia[f];
+        let s = sf_at(cfc[k]);
+        let a = sqrt(dotv(s, s));
         t[0] = t[0] + s.x * s.x / a;
         t[1] = t[1] + s.x * s.y / a;
         t[2] = t[2] + s.x * s.z / a;
@@ -485,26 +614,81 @@ fn k_tp_recon_inv(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_work
     for (var i = 0u; i < 6u; i = i + 1u) { oa[i * p.nc + c] = r[i]; }
 }
 
-// `k_tp_recon` with the inverse of the cell's matrix and the areas kept (made once for the mesh by the two kernels above):
-// only the right-hand side is summed over the faces.  cst, cfc, sf; ia phig, ib the pressure flux, id the areas, ie the
-// inverse, ig the fit of `k_tp_net` (p.i0 = 1, a poor mesh); oa the vector (3 planes of nc).
+// The least-squares fit of a cell, its sums over the faces and its right-hand side, each face by how it counts (inter::face_sums); `odd` if
+// a face does otherwise than in the inverse that `k_tp_recon_inv` made.
+struct Sums { t: array<real, 9>, b: V, odd: bool }
+
+// What `k_tp_recon` fits, without the matrix.  own, cst, cfc, sf; ia, ib, ih.
+fn forces_right(c: u32, weigh: bool) -> Sums {
+    var r: Sums;
+    for (var k = cst[c]; k < cst[c + 1u]; k = k + 1u) {
+        let f = cfc[k];
+        let x = counts_as(f, c, weigh);
+        let fo = ia[f] - ib[f];
+        r.b = V(r.b.x + x.s.x * fo / x.by, r.b.y + x.s.y * fo / x.by, r.b.z + x.s.z * fo / x.by);
+        r.odd = r.odd || x.odd;
+    }
+    return r;
+}
+
+// own, cst, cfc, sf; ih.
+fn matrix_of(c: u32, weigh: bool) -> array<real, 9> {
+    var t: array<real, 9>;
+    for (var k = cst[c]; k < cst[c + 1u]; k = k + 1u) {
+        let x = counts_as(cfc[k], c, weigh);
+        t[0] = t[0] + x.s.x * x.s.x / x.a;
+        t[1] = t[1] + x.s.x * x.s.y / x.a;
+        t[2] = t[2] + x.s.x * x.s.z / x.a;
+        t[4] = t[4] + x.s.y * x.s.y / x.a;
+        t[5] = t[5] + x.s.y * x.s.z / x.a;
+        t[8] = t[8] + x.s.z * x.s.z / x.a;
+    }
+    t[3] = t[1];
+    t[6] = t[2];
+    t[7] = t[5];
+    return t;
+}
+
+// The vector of a cell by its sums, which lean on the vector `on` with the weight `rough` of all its faces' together.
+fn fitted(sums: Sums, rough: real, on: V, too_thin: real) -> V {
+    var t = sums.t;
+    let lean = rough * (t[0] + t[4] + t[8]);
+    t[0] = t[0] + lean;
+    t[4] = t[4] + lean;
+    t[8] = t[8] + lean;
+    let b = V(sums.b.x + lean * on.x, sums.b.y + lean * on.y, sums.b.z + lean * on.z);
+    let sides = sides_of(t, too_thin);
+    if (sides.found) { return sides_up(sides, sides_down(sides, b)); }
+    return solve3(t, array<real, 3>(b.x, b.y, b.z));
+}
+
+// `k_tp_recon` with the inverse of the cell's matrix kept (made once for the mesh by the kernel above): only the right-hand side is summed
+// over the faces, and the matrix where the halves of the way are not all as heavy (p.i1 = 1: that counts).
+// own, cst, cfc, sf; ia phig, ib the pressure flux, ie the inverse, ig the fit of `k_tp_net` (p.i0 = 1, a poor mesh), ih how the faces
+// count; sc [the weight of the fit, TOO_THIN]; oa the vector (3 planes of nc).
 @compute @workgroup_size(256)
 fn k_tp_recon_i(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
     let c = gid(g, nw);
     if (c >= p.n) { return; }
-    var b0 = real(0);
-    var b1 = real(0);
-    var b2 = real(0);
-    for (var k = cst[c]; k < cst[c + 1u]; k = k + 1u) {
-        let f = cfc[k];
-        let s = sf_at(f);
-        let a = id[f];
-        let fo = ia[f] - ib[f];
-        b0 = b0 + s.x * fo / a;
-        b1 = b1 + s.y * fo / a;
-        b2 = b2 + s.z * fo / a;
-    }
     let n = p.nc;
+    var sums = forces_right(c, p.i1 != 0u);
+    if (sums.odd) {
+        var rough = real(0);
+        var on = V(real(0), real(0), real(0));
+        if (p.i0 != 0u && ie[6u * n + c] > real(0)) {
+            rough = sc[0];
+            on = V(ig[c], ig[n + c], ig[2u * n + c]);
+        }
+        sums.t = matrix_of(c, true);
+        let v = fitted(sums, rough, on, sc[1]);
+        oa[c] = v.x;
+        oa[n + c] = v.y;
+        oa[2u * n + c] = v.z;
+        return;
+    }
+    var b0 = sums.b.x;
+    var b1 = sums.b.y;
+    var b2 = sums.b.z;
     if (p.i0 != 0u) {
         let lean = ie[6u * n + c];
         b0 = b0 + lean * ig[c];
@@ -517,47 +701,26 @@ fn k_tp_recon_i(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgr
 }
 
 // What the velocities in the cells gain by the forces on their faces, F = phig - p_flux (TwoPhase::in_the_cells): the
-// least-squares inverse of sum S_f F_f / |S_f| = (sum S_f S_f^T / |S_f|) v. In the rough cells of a poor mesh (p.i0 = 1) it
-// leans on the fit of `k_tp_net`.
-// cst, cfc, sf; ia phig, ib the pressure flux, id 1 in the rough cells, ie the fit (3 planes of nc); sc [the weight of the
-// fit]; oa the vector (3 planes of nc).
+// least-squares inverse of sum S_f F_f / |S_f| = (sum S_f S_f^T / |S_f|) v, with p.i1 = 1 each face by how heavy its half of the way is.
+// In the rough cells of a poor mesh (p.i0 = 1) it leans on the fit of `k_tp_net`.
+// own, cst, cfc, sf; ia phig, ib the pressure flux, id 1 in the rough cells, ie the fit (3 planes of nc), ih how the faces count; sc [the
+// weight of the fit, TOO_THIN]; oa the vector (3 planes of nc).
 @compute @workgroup_size(256)
 fn k_tp_recon(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
     let c = gid(g, nw);
     if (c >= p.n) { return; }
-    var t: array<real, 9>;
-    var b: array<real, 3>;
-    for (var k = cst[c]; k < cst[c + 1u]; k = k + 1u) {
-        let f = cfc[k];
-        let s = sf_at(f);
-        let a = sqrt(dotv(s, s));
-        let fo = ia[f] - ib[f];
-        t[0] = t[0] + s.x * s.x / a;
-        t[1] = t[1] + s.x * s.y / a;
-        t[2] = t[2] + s.x * s.z / a;
-        t[3] = t[3] + s.y * s.x / a;
-        t[4] = t[4] + s.y * s.y / a;
-        t[5] = t[5] + s.y * s.z / a;
-        t[6] = t[6] + s.z * s.x / a;
-        t[7] = t[7] + s.z * s.y / a;
-        t[8] = t[8] + s.z * s.z / a;
-        b[0] = b[0] + s.x * fo / a;
-        b[1] = b[1] + s.y * fo / a;
-        b[2] = b[2] + s.z * fo / a;
+    var sums = forces_right(c, p.i1 != 0u);
+    sums.t = matrix_of(c, p.i1 != 0u);
+    var rough = real(0);
+    var on = V(real(0), real(0), real(0));
+    if (p.i0 != 0u && id[c] > real(0.5)) {
+        rough = sc[0];
+        on = V(ie[c], ie[p.nc + c], ie[2u * p.nc + c]);
     }
-    if (p.i0 != 0u) {
-        let lean = sc[0] * (t[0] + t[4] + t[8]) * id[c];
-        t[0] = t[0] + lean;
-        t[4] = t[4] + lean;
-        t[8] = t[8] + lean;
-        b[0] = b[0] + lean * ie[c];
-        b[1] = b[1] + lean * ie[p.nc + c];
-        b[2] = b[2] + lean * ie[2u * p.nc + c];
-    }
-    let r = solve3(t, b);
-    oa[c] = r.x;
-    oa[p.nc + c] = r.y;
-    oa[2u * p.nc + c] = r.z;
+    let v = fitted(sums, rough, on, sc[1]);
+    oa[c] = v.x;
+    oa[p.nc + c] = v.y;
+    oa[2u * p.nc + c] = v.z;
 }
 
 // ---- the cells beside walls (vof/inter/walls.rs) ----------------------------------------------------------
@@ -686,34 +849,22 @@ fn first_given(i: u32) -> bool {
     return first == p.ni + i;
 }
 
-// The least-squares fit of the fluxes ia of cell c, its sums and its right-hand side (inter::face_sums).  cst, cfc, sf.
-struct Sums { t: array<real, 9>, b: V }
-
+// The least-squares fit of the fluxes ia of cell c, its sums and its right-hand side (inter::face_sums).  own, cst, cfc, sf; ih.
 fn flux_sums(c: u32) -> Sums {
     var r: Sums;
+    r.t = matrix_of(c, true);
     for (var k = cst[c]; k < cst[c + 1u]; k = k + 1u) {
-        let f = cfc[k];
-        let sv = sf_at(f);
-        let a = sqrt(dotv(sv, sv));
-        r.t[0] = r.t[0] + sv.x * sv.x / a;
-        r.t[1] = r.t[1] + sv.x * sv.y / a;
-        r.t[2] = r.t[2] + sv.x * sv.z / a;
-        r.t[4] = r.t[4] + sv.y * sv.y / a;
-        r.t[5] = r.t[5] + sv.y * sv.z / a;
-        r.t[8] = r.t[8] + sv.z * sv.z / a;
-        let x = ia[f] / a;
-        r.b = V(r.b.x + x * sv.x, r.b.y + x * sv.y, r.b.z + x * sv.z);
+        let x = counts_as(cfc[k], c, true);
+        let by = ia[cfc[k]] / x.a;
+        r.b = V(r.b.x + by * x.s.x, r.b.y + by * x.s.y, r.b.z + by * x.s.z);
     }
-    r.t[3] = r.t[1];
-    r.t[6] = r.t[2];
-    r.t[7] = r.t[5];
     return r;
 }
 
 // What the cells beside a wall, a plane of symmetry or an inlet gain from its hold on them (TwoPhase::led_by_the_fluxes): with
 // it a cell goes across such faces as fast as the fluxes through its faces say. One thread per boundary face (p.n = nb).
 // own, cst, cfc, fpat, sf; ia the flux, ic the conditions of p_rgh, ib, id, ie HbyA, ig 1 in the rough cells (p.i0 = 1, a poor
-// mesh), il what comes over the edges (`held_at_walls`); sc [ONE_WALL, TOO_THIN, the weight of the rough cells' fit]; oa what the
+// mesh), ih how the faces count, il what comes over the edges (`held_at_walls`); sc [ONE_WALL, TOO_THIN, the weight of the rough cells' fit]; oa what the
 // velocities gain (3 planes of nc).
 @compute @workgroup_size(256)
 fn k_tp_walls(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
@@ -851,8 +1002,8 @@ fn k_tp_comes(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgrou
 
 // How much faster than its fluxes say the cell beside each of those faces goes across it (m/s), with what comes over the edge
 // (TwoPhase::over_the_edges).
-// own, cst, cfc, sf, lst; ia the flux, ib that of the last step, ic what `k_tp_edges` and `k_tp_comes` give; sc [TOO_THIN]; oa for every
-// face of the boundary.
+// own, cst, cfc, sf, lst; ia the flux, ib that of the last step, ic what `k_tp_edges` and `k_tp_comes` give, ih how the faces count; sc
+// [TOO_THIN]; oa for every face of the boundary.
 @compute @workgroup_size(256)
 fn k_tp_over(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
     let j = gid(g, nw);
@@ -868,9 +1019,9 @@ fn k_tp_over(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroup
     let there = dotv(sides_up(sides, sides_down(sides, sums.b)), n);
     var last = V(real(0), real(0), real(0));
     for (var k = cst[c]; k < cst[c + 1u]; k = k + 1u) {
-        let sv = sf_at(cfc[k]);
-        let x = ib[cfc[k]] / sqrt(dotv(sv, sv));
-        last = V(last.x + x * sv.x, last.y + x * sv.y, last.z + x * sv.z);
+        let x = counts_as(cfc[k], c, true);
+        let by = ib[cfc[k]] / x.a;
+        last = V(last.x + by * x.s.x, last.y + by * x.s.y, last.z + by * x.s.z);
     }
     let was = dotv(sides_up(sides, sides_down(sides, last)), n);
     let fast = 2u * p.n + lst[2u * p.n];
@@ -880,23 +1031,23 @@ fn k_tp_over(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroup
         comes = comes + ic[2u * p.n + k];
         brings = brings + ic[2u * p.n + k] * min(ic[fast + k] - there, real(0));
     }
-    if (comes > real(0) && brings < real(0)) {
+    if (comes > real(0)) {
         let far = -brings / comes;
-        oa[b] = brings * far / (ic[j] * far + ic[p.n + j] * abs(there - was));
+        if (far > real(0)) { oa[b] = -comes * far * far / (ic[j] * far + ic[p.n + j] * abs(there - was)); }
     }
 }
 
 // The push of the walls, for what the cells gain by the forces along the lines between the centres (TwoPhase::with_the_walls_push).
 // One thread per boundary face (p.n = nb).
 // own, cst, cfc, fpat, sf, dlt; ia the flux that says how fast a cell goes across the walls, ic the conditions of p_rgh, ib,
-// id, ie HbyA, il what comes over the edges and what the fluxes say (`held_at_walls`); sc [ONE_WALL, TOO_THIN]; oa the gain of
+// id, ie HbyA, ih how the faces count, il what comes over the edges and what the fluxes say (`held_at_walls`); sc [ONE_WALL, TOO_THIN]; oa the gain of
 // `k_tp_net` (3 planes of nc).
 @compute @workgroup_size(256)
 fn k_tp_push(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
     let i = gid(g, nw);
     if (i >= p.n || !first_given(i)) { return; }
     let c = own[p.ni + i];
-    let sides = sides_of(line_sums(c), sc[1]);
+    let sides = sides_of(line_sums(c, true), sc[1]);
     let sums = flux_sums(c);
     let fluxes = sides_of(sums.t, sc[1]);
     if (!sides.found || !fluxes.found) { return; }

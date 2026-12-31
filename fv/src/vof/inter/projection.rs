@@ -42,7 +42,7 @@ impl TwoPhase {
     pub(super) fn projection(&self, before: Found) -> Projection {
         let m = &self.m;
         let inv_rho: Vec<f64> = self.rho.iter().map(|r| 1.0 / r).collect();
-        let ease = on_the_faces(m, &inv_rho);
+        let ease = on_the_faces(m, &inv_rho, |_, _| 1.0);
         let frozen = self.constraint.as_ref().map(|c| c.frozen().to_vec());
         let groups = frozen.as_ref().map(|fr| frozen_groups(m, fr)).unwrap_or_default();
         Projection { ease, frozen, groups, answers: Vec::new(), fluxes: 0, found: Found::new(), before }

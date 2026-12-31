@@ -4,8 +4,8 @@
 
 Status: **implemented, verified.** An option of the free-surface (VOF) solver, off by default: with it
 off every run is bit for bit what it was. With it on, the decay of a small standing wave on a viscous liquid
-(`vof-standing-wave-viscous-decay`, exact answer of Lamb, Chandrasekhar and Prosperetti) comes out within 1.5 % on 16
-to 128 cells per wavelength, and within 0.6 % from 32 cells on. Without it the wave dies out at a little over half the right rate.
+(`vof-standing-wave-viscous-decay`, exact answer of Lamb, Chandrasekhar and Prosperetti) comes out within 1.7 % on 16
+to 128 cells per wavelength, and within 0.7 % from 32 cells on. Without it the wave dies out at a little over half the right rate.
 
 ## What it does
 
@@ -41,19 +41,20 @@ there for a different reason (a rigid rotation under a surface that is not level
 
 Every face between two cells with different viscosities carries the vector T_i = Σ_j (∂_i u_j) S_j, the flux of the
 transposed gradient through the face (area vector S). The face gradient is the interpolation of the two cells'
-least-squares gradients, with the derivative along the line between the cell centres replaced by the compact
+least-squares gradients (on the boundary the cell's own), with the derivative along the line between the cell centres replaced by the compact
 difference of the two cells' velocities, (u_N − u_P)·d/|d|² along d (the face difference the implicit Laplacian uses). A
 cell takes the difference form
 
 > Σ_f ± (μ_f − μ_c) T_f
 
-over its internal faces (+ for the owner, − for the neighbour), with the Laplacian's own face viscosities μ_f
-(arithmetic) and μ_c, the cell's own viscosity where one fluid fills it and **that of the thinner fluid where it holds both**
+over its faces (+ for the owner, − for the neighbour), with the Laplacian's own face viscosities μ_f
+(arithmetic; on the boundary the cell's own viscosity) and μ_c, the cell's own viscosity where one fluid fills it and **that of the thinner fluid where it holds both**
 (see the next section). A uniform viscosity gives exactly zero (faces between two cells full of the same fluid are
 skipped), and so does a rigid rotation (antisymmetric gradient): the form cancels the Laplacian's spurious part
 exactly as the rotating zones' cell-centred form does (`TwoPhase::transpose_stress`), which it replaces when both
-would apply, so nothing is counted twice. Faces of the boundary add nothing (the wall conditions set the wall's
-shear). The term is explicit, taken from the velocity of the latest iteration, and gathered cell by cell in face order,
+would apply, so nothing is counted twice. In a cell full of one fluid the faces of the boundary add
+nothing, for μ_c is taken off. In a cell with both they count: a wall that turns drives the fluid beside it by μ ∂_n u, also where the two
+turn as one body, and only this half of the stress says that there is no strain. The term is explicit, taken from the velocity of the latest iteration, and gathered cell by cell in face order,
 so the result does not depend on the number of threads. It costs three least-squares velocity gradients per momentum
 iteration. Clean-room: the identity is textbook (Batchelor; Landau & Lifshitz; Ferziger, Perić & Street 2020, ch. 8–9
 for the explicit treatment of the terms beyond the Laplacian); no code of another solver was used.
@@ -79,29 +80,29 @@ see the profile through three cells and spread the jump of μ over them.
 
 Error of the decay rate and of the angular frequency against the exact values 0.66037 1/s and 7.7195 rad/s (a small
 standing wave of one tank width, a k = 0.1, ν = 0.01 m²/s, under air, free-slip tank, time step 5 ms, BDF2, PISO with
-3 correctors; `fv/tests/vof_standing_wave_decay.rs`, release build, measured on 2026-12-30):
+3 correctors; `fv/tests/vof_standing_wave_decay.rs`, release build, measured on 2026-12-31):
 
 | Cells per wavelength | 16 | 32 | 64 | 128 |
 |---|---|---|---|---|
-| option off (the default) | −35.1 % / −2.8 % | −43.1 % / −0.2 % | −44.4 % / +0.7 % | −43.8 % / +0.9 % |
-| **option on** | **+1.5 % / −3.8 %** | **+0.6 % / −1.4 %** | **−0.5 % / −0.4 %** | **0.0 % / −0.2 %** |
-| option on, coupling converged inside each step (momentum predictor, 3 outer iterations) | +1.1 % / −3.9 % | +0.2 % / −1.4 % | −0.8 % / −0.5 % | |
-| option on, time step 2.5 ms | | | −0.8 % / −0.5 % | |
+| option off (the default) | −35.9 % / −2.5 % | −43.3 % / 0.0 % | −44.9 % / +0.8 % | −44.0 % / +1.0 % |
+| **option on** | **+1.7 % / −3.6 %** | **−0.2 % / −1.2 %** | **−0.7 % / −0.3 %** | **−0.2 % / −0.2 %** |
+| option on, coupling converged inside each step (momentum predictor, 3 outer iterations) | +1.3 % / −3.7 % | −0.5 % / −1.2 % | −1.5 % / −0.4 % | |
+| option on, time step 2.5 ms | | | −1.2 % / −0.3 % | |
 
-The errors in the decay rate are about as large as the fit of the damped cosine is sensitive to its window (0.6 %). The frequency
-falls to the exact one with the grid. Converged coupling and half the time step move neither by more than 0.4 %.
+The errors in the decay rate are about as large as the fit of the damped cosine is sensitive to its window (0.3 %). The frequency
+falls to the exact one with the grid. Converged coupling and half the time step move neither by more than 0.7 %.
 
-In a liquid of ν = 10⁻⁶ m²/s, where the exact decay is about 10⁻⁴ 1/s, the same wave dies out at 0.158, 0.046 and 0.013 1/s on 16, 32 and
+In a liquid of ν = 10⁻⁶ m²/s, where the exact decay is about 10⁻⁴ 1/s, the same wave dies out at 0.163, 0.040 and 0.010 1/s on 16, 32 and
 64 cells: that is what the solver itself takes from a wave of this steepness. (Up to 0.14.0 it was 0.117, 0.091 and 0.088 1/s, and did not
 go away with the grid. The cause was the pressure's coefficient on the faces between water and air.) If it adds to the viscous decay, a part of the good
-agreement on 16 and 32 cells is luck: the loss is 24 and 7 % of the exact decay there. On 64 cells it is 2 %.
+agreement on 16 and 32 cells is luck: the loss is 25 and 6 % of the exact decay there. On 64 cells it is 1.5 %.
 
 ## Limitations
 
 * **Explicit.** The term is taken from the velocity of the latest iteration (an implicit part was tried, see the next item).
 * **Gas next to a very viscous liquid.** The term acts with equal and opposite force on the two cells of a face, and a light gas cell
   (1.2 kg/m³) takes the velocity that balances it. In a dam break of a liquid of 1 Pa s the fastest cell of the mixture is
-  such a gas cell, 1.49 m/s against 1.31 m/s of the liquid, while the liquid's front is within 2 % of the run without the
+  such a gas cell, 1.88 m/s against 1.32 m/s of the liquid, while the liquid's front is within 2 % of the run without the
   option and nothing grows; with water the front is the same to 0.00 %. (Up to 0.14.0 the gas ran at up to twice the liquid's speed.)
 * **Not on the GPU** (refused by name; the CPU runs it).
 * No-slip walls, surface tension and the turbulence models were not run together with the option on in the standing

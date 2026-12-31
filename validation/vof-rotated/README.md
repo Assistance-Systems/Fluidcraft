@@ -9,8 +9,8 @@ surface through such cells must stay at rest.
   y = 0 filled exactly, closed walls, 50 steps of 0.01 s. Exact answer: at rest.
 * **Standing wave.** 2 m long, 0.5 m deep, 2 cm amplitude (wavelength 2 m), 40 × 24 cells.
   Linear theory gives T = 2π/√(g k tanh k h) = 1.182 s, and nothing takes from the wave's height.
-  With the water level in its cell (the standard) it swings in 1.177 s and stands as high after three periods; with
-  the water spread over its cell in 1.195 s.
+  With the water level in its cell (the standard) it swings in 1.175 s and stands 1 % lower after three periods; with
+  the water spread over its cell it swings in 1.187 s and grows by 12 %.
 
 Run: `cargo test -p fluidcraft-fv --release --test vof_rotated -- --nocapture`.
 Results: VALIDATION.md, section "Free surface (VOF): two-phase flow".

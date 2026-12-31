@@ -13,7 +13,7 @@
 //!
 //! ```text
 //! cargo run --release -p fluidcraft-fv --example dambreak_box -- [--h 0.02] [--t-end 3]
-//!     [--out dambreak-out] [--slip] [--mesh-only] [--gpu] [--sst] [--layers 0.004]
+//!     [--out dambreak-out] [--slip] [--mesh-only] [--gpu] [--sst] [--layers 0.004] [--floor-only]
 //! ```
 //!
 //! `<out>/history_h<mm>.csv`: t, water height H1..H4 (m), pressure P1..P8 (kPa), the
@@ -102,6 +102,8 @@ pub struct Args {
     pub gpu: bool,
     /// Thin cells along the floor and the box, the first so thick (m).
     pub layers: Option<f64>,
+    /// The thin cells along the floor only, not along the box.
+    pub floor_only: bool,
     /// The k-ω SST turbulence model, with walls for every y+ (laminar without).
     pub sst: bool,
 }
@@ -115,6 +117,7 @@ pub fn args() -> Args {
         mesh_only: false,
         gpu: false,
         layers: None,
+        floor_only: false,
         sst: false,
     };
     let v: Vec<String> = std::env::args().skip(1).collect();
@@ -138,6 +141,7 @@ pub fn args() -> Args {
             "--mesh-only" => a.mesh_only = true,
             "--gpu" => a.gpu = true,
             "--sst" => a.sst = true,
+            "--floor-only" => a.floor_only = true,
             "--layers" => {
                 a.layers = Some(v[i + 1].parse().expect("--layers"));
                 i += 1;
@@ -283,7 +287,8 @@ pub fn simulate(a: &Args) {
         Some(first) => {
             // each 1.4 times the one before it, up to half a cell beside the box
             let count = (1.0 + (0.25 * h * 0.4 / first)).log(1.4).floor().max(1.0) as usize;
-            let spec = LayerSpec::new(vec!["box".into(), "domain/z-".into()], count, first, 1.4);
+            let on = if a.floor_only { vec!["domain/z-".into()] } else { vec!["box".into(), "domain/z-".into()] };
+            let spec = LayerSpec::new(on, count, first, 1.4);
             let (mesh, report) = add_layers(&oct.mesh, &spec).expect("layers");
             println!("layers: {report:?}");
             mesh

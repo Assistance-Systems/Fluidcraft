@@ -50,19 +50,19 @@ Peak pressure, computed over measured (mean of both bottoms):
 
 | Cells along the bottom | P1 | P2 | P3 | P4 | P5 | P6 | P7 | P8 |
 |---|---|---|---|---|---|---|---|---|
-| 40 | 0.71 | 1.01 | 1.56 | 2.0 | 0.81 | 1.15 | 2.05 | 2.6 |
-| 60 | 0.79 | 1.07 | 1.68 | 2.4 | 0.93 | 1.47 | 2.07 | 3.1 |
-| 80 | 0.91 | 1.15 | 1.90 | 2.6 | 0.97 | 1.44 | 2.49 | 3.3 |
+| 40 | 0.75 | 1.03 | 1.70 | 2.4 | 0.86 | 1.29 | 2.18 | 2.7 |
+| 60 | 0.83 | 1.06 | 1.71 | 2.6 | 0.96 | 1.40 | 2.36 | 3.3 |
+| 80 | 0.87 | 1.15 | 1.84 | 2.8 | 1.03 | 1.56 | 2.65 | 3.4 |
 | Measured (kPa) | 57.1 | 30.6 | 10.4 | 4.2 | 66.8 | 35.6 | 13.5 | 6.2 |
 
-- **Next to the keel** (P1, P5) the 2D section gives the measured peak within 9 % on 80 cells, and comes up to it as the
-  cells get smaller. The interval between the peaks at P1 and P2 (P5 and P6) is 7.5 ms (6.0 ms) on 80 cells
+- **Next to the keel** (P1, P5) the 2D section comes up to the measured peak as the cells get smaller: 0.87 and 1.03 of it on
+  80 cells. The interval between the peaks at P1 and P2 (P5 and P6) is 8.0 ms (6.4 ms) on 80 cells
   computed against 7.9 ms (6.9 ms) measured, so the wetted width grows at about the right rate.
-- **Farther out** the 2D section is too high, increasingly so: 1.15 to 1.45 × at 167 mm on 80 cells, up to 3.3 ×
-  at 333 mm. (Up to 0.14.0 it was 1.3 to 1.6 × and up to 5 ×.) The measured pressure falls off
+- **Farther out** the 2D section is too high, increasingly so: 1.15 to 1.56 × at 167 mm on 80 cells, up to 3.4 ×
+  at 333 mm. (Up to 0.14.0, whose tank was 1.4 m to the side and deep, it was 1.2 to 1.6 × and up to 5 ×.) The measured pressure falls off
   much faster than any 2D flow can make it: the water also escapes along the 1.5 m length and
   round the ends, which a section cannot do.
-- **Total force**: the 2D strips (60 cells) give 15.7 kN at 10.2 ms, or 13.8 kN with a mean over 1 ms instead of
+- **Total force**: the 2D strips (60 cells) give 15.9 kN at 9.7 ms, or 14.6 kN with a mean over 1 ms instead of
   0.25; the drop's IMU gives m (a + g) = 6.6 kN
   at 17 ms. The 3D relief is a factor of about 2.4 on the whole wedge.
 
@@ -92,7 +92,8 @@ pressure solution is an impulsive start of several MN. Two motions:
 | Measured | 57.1 kPa | 30.6 kPa | 66.8 kPa | 35.6 kPa | 6.5 kN | 135 N s | 1.86 m/s |
 
 (pressure: computed peak over measured; force and impulse: the fluid's vertical load, measured
-as m (a + g) with m = 55 kg.)
+as m (a + g) with m = 55 kg. The 3D runs and the sections beside them are from a version before 0.13.0 and have not been
+made again; today's sections are in the table above.)
 
 - **3D relief.** Farther from the keel the 3D pressure is far below the 2D one (P6 1.12 against
   1.80) and the peak force falls from 16.6 to 12.6 kN: the water escapes along the length and

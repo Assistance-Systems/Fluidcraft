@@ -969,13 +969,13 @@ fn wedge_drop_test_force() {
             std::fs::write(format!("{dir}/wedge_drop_n{n}.csv"), f).unwrap();
         }
         assert!(r.mass_error.abs() < 1e-9);
-        // Status "partial" (README): in the impact phase the 2D computation stays 2 to 9 % above the force measured on the 3D model,
+        // Status "partial" (README): in the impact phase the 2D computation stays 7 to 13 % above the force measured on the 3D model,
         // whose water escapes past its ends, and before the flow leaves the knuckle it rises to 1.4 to 1.5 times the measured peak,
         // as that of a wedge without ends does. These gates hold the present level and the timing, so a change that moves the result
         // is seen.
         if t_end >= 0.02 {
-            assert!((0.97..1.20).contains(&c.impact_ratio), "impact phase at {:.3} x the measurement (was 1.02, 1.08 and 1.09 on 30, 45 and 60 cells)", c.impact_ratio);
-            assert!((0.90..1.05).contains(&c.over_2d), "4 to 12 ms: {:.3} x the force of a wedge without ends (was 0.94, 0.95 and 0.96)", c.over_2d);
+            assert!((0.97..1.20).contains(&c.impact_ratio), "impact phase at {:.3} x the measurement (was 1.07, 1.13 and 1.12 on 30, 45 and 60 cells)", c.impact_ratio);
+            assert!((0.90..1.05).contains(&c.over_2d), "4 to 12 ms: {:.3} x the force of a wedge without ends (was 1.00, 1.00 and 0.99)", c.over_2d);
             assert!(c.peak < 0.65, "peak force {:+.1} % off the drop test", 100.0 * c.peak);
             assert!(c.shift.abs() < 1.5e-3, "peak {:+.2} ms off", 1e3 * c.shift);
         }
@@ -1194,9 +1194,9 @@ fn taltech_wedge_sections() {
             // Status "partial" (README): next to the keel the 2D section matches the measured
             // peak; farther out it is too high, as the water escapes along the 1.5 m long wedge
             // in the test. The gates hold today's level on 40 cells for the sensor nearest the
-            // keel (P1 0.71, P5 0.81), so a change is noticed.
+            // keel (P1 0.75, P5 0.86), so a change is noticed.
             if n == 40 && name == "m1_H100" {
-                let band = if sec == 0 { 0.61..0.81 } else { 0.71..0.91 };
+                let band = if sec == 0 { 0.65..0.85 } else { 0.76..0.96 };
                 assert!(
                     band.contains(&ratios[0]),
                     "P{} at {:.2} x the measured peak",

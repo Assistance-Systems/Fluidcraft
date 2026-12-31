@@ -9,8 +9,8 @@ model = "vof"
 # P5-P8 on the top) and the force on the box, 1 kHz.
 # The computation: the door is removed at t = 0 (the water is released at once), no-slip
 # tank walls, octree mesh with cells of h in the water's path and h/2 round the box
-# (fv/examples/dambreak_box.rs): laminar, and once more with thin cells along the floor and the
-# box and the k-omega SST model.
+# (fv/examples/dambreak_box.rs): laminar, and on 80 mm twice more with the k-omega SST model and
+# thin cells along the floor, and along the floor and the box.
 tank = [3.22, 1.0, 1.0]
 water_column = [1.228, 1.0, 0.55]
 box = [0.161, 0.403, 0.161]

@@ -17,11 +17,11 @@ error below 1e-9.
 
 Mesh: n × n graded cells (grading 3 along the wedge towards the apex, 0.3 across, so the cells
 next to the wedge are not much thinner than they are long). With thinner cells there (grading 0.1
-across, `GY=0.1`) the peak is 3 to 6 % higher on the same grid (−7.2, −1.9 and +0.2 % on 60, 90 and 120) and the
-force the same within 1 %.
+across, `GY=0.1`) the peak is 5 to 8 % higher on the same grid (−5.0, +0.2 and +2.3 % on 60, 90 and 120) and the
+force 1 % lower.
 
-The family starts at 90 × 90. On 60 × 60 cells the peak is 12 % low, and the force 1 % high like on the
-others. Up to 0.14.0 the peak was 6 % low there and the force 4 to 6 % high on every grid: the last cell of water got half of its
+The family starts at 90 × 90. On 60 × 60 cells the peak is 12 % low, and the force 3 % high (2 % on the
+others). Up to 0.14.0 the peak was 6 % low there and the force 4 to 6 % high on every grid: the last cell of water got half of its
 push from the pressure (VALIDATION.md, "The face between water and air").
 
 Run: `cargo test -p fluidcraft-fv --release --test vof_wedge -- --nocapture` (90 × 90, about

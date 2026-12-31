@@ -578,8 +578,8 @@
 //!   `k_tp_psrc` reads the base). The numbers are the same ones.
 //! - The k and ω equations assembled two matrices of zero, upwind convection and Laplacian only for their boundary source:
 //!   [`FvDevice::plain_boundary_source`] (`k_plain_src`) makes that source in one dispatch, the same numbers.
-//! - The reconstruction of what the cells gain (`k_tp_recon_i`) reads the faces' areas and the inverse of the cells' matrices it kept, and the
-//!   forces after turbulence reuse the model's velocity gradients (the same inputs).
+//! - The reconstruction of what the cells gain (`k_tp_recon_i`) reads the inverse of the cells' matrices it kept, but for the cells that the
+//!   surface cuts, whose matrix follows the water in them, and the forces after turbulence reuse the model's velocity gradients (the same inputs).
 //!
 //! The counts of the plans of a profiled step (kernel dispatches, then the modelled MiB), before and after, on a software
 //! device (nothing here was timed on a real card):
@@ -603,8 +603,8 @@
 //! - The three momentum components share their off-diagonals and, where the conditions are the same, the diagonal: about
 //!   4 % of the bytes, for an assembly that would then differ by component; not done.
 //! - The kernels of the correctors that bind many arrays (`k_tp_hbya`, `k_tp_push`, `k_tp_ddtcorr`) are held to about the 13
-//!   storage buffers of the others: `k_tp_ddtcorr` binds 13 and `k_tp_push` 14, and one kernel for the three components of `k_tp_hbya`
-//!   needs far more.
+//!   storage buffers of the others: `k_tp_ddtcorr` binds 13, and `k_tp_push` and `k_tp_walls` 15, and one kernel for the three components of
+//!   `k_tp_hbya` needs far more.
 //! - The kept inverse for the phase fraction's gradient (`k_a_grad`, 3 calls, 45 MiB) was tried and left out: it needs the
 //!   boundary values in a dispatch of its own, which makes 7 dispatches a sub-step where `gpu_alpha` counts 6, for the matrix
 //!   it saves.

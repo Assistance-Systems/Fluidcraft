@@ -12,7 +12,7 @@ were; a free-surface run from a case now runs the physics' model. One measured f
 the surge front stays within 3.2 to 3.5 % of the record (2.4 % without a model) and the water volume is kept to 1e-14, but the front hardly depends on the model, so that is a check that the models do no harm and not a test of their turbulence;
 the benchmark cases below, where the turbulence decides, are skeletons. One exact case runs,
 `vof-standing-wave-viscous-decay`: with any model on, a laminar viscous standing wave decays as it does without
-one (0.14 %), and with the full viscous stress at the interface on it decays at the exact rate, to 0.6 % on 32 cells per wavelength. That option is off
+one (0.14 %), and with the full viscous stress at the interface on it decays at the exact rate, to 0.2 % on 32 cells per wavelength. That option is off
 by default, and the decay is then 43 % too slow (see below and [the option's page](free-surface-viscous-stress.md)).
 
 ## What it does
@@ -135,18 +135,18 @@ Status *partial*. Each benchmark case below has a quick run on a closed-box test
 `vof-interface-damping-stratified` (Fabre, Masbernat & Suzanne 1987).
 
 **`vof-dam-break-scale-resolving`** (Martin & Moyce 1952, Tables 2 and 6; status *partial*; `fv/tests/vof_dam_break_scale.rs`, quick tier 50 s, all eight runs 2 minutes) is the dam break of the laminar case `vof-dam-break` with SST-DES, SST-DDES, SST-IDDES, LES (WALE, Smagorinsky), SST-SAS and
-SST-IDDES with interface damping (B = 10 and 10000) switched on, 16 cells per column width, one cell thick. The surge front is compared with the record as the laminar case does (time shifted to pass Z = 1.44 at T = 1.19): the largest error is 2.40 % without a model and 3.16 to 3.54 % with
-one, the residual column height at the wall deviates by 0.016 to 0.020 of the initial height (0.018 without), the eddy viscosity in the water reaches 27 to 61 times the water's, the water volume is kept to 1e-14. The front moves by 0.8 to 1.1 points between the laminar run and any model: the test is
+SST-IDDES with interface damping (B = 10 and 10000) switched on, 16 cells per column width, one cell thick. The surge front is compared with the record as the laminar case does (time shifted to pass Z = 1.44 at T = 1.19): the largest error is 2.36 % without a model and 3.23 to 3.52 % with
+one, the residual column height at the wall deviates by 0.016 to 0.019 of the initial height (0.018 without), the eddy viscosity in the water reaches 27 to 61 times the water's, the water volume is kept to 1e-14. The front moves by 0.9 to 1.2 points between the laminar run and any model: the test is
 not sensitive to the model (a wrong eddy viscosity would pass), and the mesh has no third direction for an LES. It checks the coupling with the interface and the wall treatment against a measurement.
 
 **`vof-standing-wave-viscous-decay`** (exact: Lamb 1932 art. 349, Chandrasekhar 1961 sec. 92, Prosperetti 1976, 1981; status *verified*) is built and run
 (`fv/tests/vof_standing_wave_decay.rs`, quick tier about a minute). A standing wave of one tank width (a k = 0.1) on a liquid of ν = 0.01 m²/s under air, in a closed free-slip
 tank, 32 cells per wavelength; the exact decay rate 0.66037 1/s and frequency 7.7195 rad/s are the root of the two-fluid viscous dispersion relation, solved in the test
 and checked against Lamb's closed form (nine digits), the inviscid limit and mirror symmetry. Run with LES (WALE, Smagorinsky), SST-DDES, SST-IDDES, SST-SAS, SST-DDES with
-interface damping (B = 10) and SA-DDES, the decay rate is within 0.14 % and the frequency within 0.005 % of the run without a model, the eddy viscosity stays below 2e-3 of ν, and the damping lowers it in the
+interface damping (B = 10) and SA-DDES, the decay rate is within 0.14 % and the frequency within 0.005 % of the run without a model (0.17 and 0.008 % on 64 cells), the eddy viscosity stays below 2e-3 of ν, and the damping lowers it in the
 interface cells from 1.1e-3 to 1e-8 of ν: the models do no harm to a laminar flow (and a model that is wrong in ν_t by 100 % would pass, as ν_t is a thousandth of ν). With the
-option "Full viscous stress at the interface" (off by default; [free-surface-viscous-stress.md](free-surface-viscous-stress.md)) the wave decays at the exact rate: +1.5, +0.6, −0.5 and 0.0 % on 16, 32, 64
-and 128 cells per wavelength, the frequency −3.8, −1.4, −0.4 and −0.2 %. Without it the decay rate is 35 to 44 % too low, on fine cells as on coarse ones: the VOF momentum
+option "Full viscous stress at the interface" (off by default; [free-surface-viscous-stress.md](free-surface-viscous-stress.md)) the wave decays at the exact rate: +1.7, −0.2, −0.7 and −0.2 % on 16, 32, 64
+and 128 cells per wavelength, the frequency −3.6, −1.2, −0.3 and −0.2 %. Without it the decay rate is 36 to 45 % too low, on fine cells as on coarse ones: the VOF momentum
 equation takes the viscous stress as ∇·(μ∇u) without ∇·(μ(∇u)ᵀ), which halves the normal stress that damps a potential flow at the interface of a viscous liquid (water and air are much less
 sensitive). The 64-cell run for a workstation is `cargo test --release -p fluidcraft-fv --test vof_standing_wave_decay full_64 -- --ignored --nocapture` (about 15 minutes).
 

@@ -35,12 +35,11 @@ fn hash(values: &[&[f64]]) -> u64 {
 /// 3·10⁻¹⁴ of itself. And on 2026-12-30 (it was 0xe71c80bb03016fb1), when a cell beside a wall, a
 /// symmetry plane or an inlet took the part of its velocity that goes across them from the fluxes
 /// (`vof_walls.rs`): the velocities moved by 0.035 m/s of 0.40 (root mean squares), 88 % of the square
-/// of that in the cells along the channel's sides. Once more the same day (it was 0xba46272ee03a35df), when a
-/// face between water and air took each fluid's share of the way between the centres, and the water of every cell
-/// its own weight (`vof_faces.rs`): the velocities moved by 0.031 m/s in the water and 0.070 m/s in the air. And on
-/// 2026-12-31 (it was 0xe4de15b7166eb9b0), when what convection takes to the faces left out the fall to the speed of the
-/// floor (`vof_walls.rs`): the velocities moved by 0.010 of 0.36 m/s in the water (root mean squares).
-const GOLDEN: u64 = 0x990d56dcc7369f07;
+/// of that in the cells along the channel's sides. Once more on 2026-12-31 (it was 0xba46272ee03a35df),
+/// with the rules for the surface between water and air (`vof_faces.rs`), and when what convection takes to the faces no longer had the
+/// whole fall to the speed of the floor in it (`vof_walls.rs`): the velocities moved by 0.025 of 0.35 m/s in the water and by 0.048 of
+/// 0.44 m/s in the air (root mean squares).
+const GOLDEN: u64 = 0x149272582907a3d4;
 
 /// The hash of the plain free-surface run's fields after 30 steps.
 fn plain_run() -> u64 {

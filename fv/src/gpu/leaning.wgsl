@@ -1,8 +1,8 @@
 // The slopes of the velocity in the cells whose sides lean over a no-slip wall (grad::walls), after the operators of fv.wgsl.
 //
 // `cst` is the table of these cells: their numbers, where the walls of each begin (one more than there are cells), and the walls'
-// boundary faces. `ia` has ten planes of the walls: a wall's share of the slope of its cell (3), the way to it (3), its normal (3)
-// and how much of its own change that slope takes to it. p.i1 is how many walls there are. One thread per cell.
+// boundary faces. `ia` has eleven planes of the walls: a wall's share of the slope of its cell (3), the way to it (3), its normal (3), how much of
+// its own change that slope takes to it, and 1 where the cell has no top over a wall. p.i1 is how many walls there are. One thread per cell.
 
 fn lean_first(k: u32) -> u32 { return cst[p.n + k]; }
 fn lean_vector(plane: u32, w: u32) -> V { return V(ia[plane * p.i1 + w], ia[(plane + 1u) * p.i1 + w], ia[(plane + 2u) * p.i1 + w]); }
@@ -26,8 +26,8 @@ fn lean_change(w: u32, c: u32) -> V {
     return subv(d, scalev(n, dotv(d, n)));
 }
 
-// What every wall counts too much with: its change of the velocity along it times 1 - r^2, r how far it goes towards what the other
-// cells foretell (LeaningCells::correct). ib the picked slopes; ic, id, ie the velocity in the cells and ig, ih, ii on the boundary
+// What every wall counts too much with: its change of the velocity along it, less what counts of it by how much the other cells foretell, r
+// (Wall::counts of grad::walls, LeaningCells::correct). ib the picked slopes; ic, id, ie the velocity in the cells and ig, ih, ii on the boundary
 // faces; oa three planes of the walls.
 @compute @workgroup_size(256)
 fn k_lean_look(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
@@ -57,7 +57,8 @@ fn k_lean_look(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgro
             let foretold = (dotv(bare[0], way) * d.x + dotv(bare[1], way) * d.y + dotv(bare[2], way) * d.z) / rest;
             r = min(max(foretold / size, real(0)), real(1));
         }
-        let by = real(1) - r * r;
+        var by = real(1) - r * r;
+        if (ia[10u * p.i1 + w] == real(0)) { by = max(real(1) - real(3) * r, real(0)); }
         oa[w] = d.x * by;
         oa[p.i1 + w] = d.y * by;
         oa[2u * p.i1 + w] = d.z * by;

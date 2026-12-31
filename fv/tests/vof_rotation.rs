@@ -55,13 +55,11 @@ fn hash(values: &[&[f64]]) -> u64 {
 /// machine's floating point (see `golden/mod.rs`). Taken again on 2026-12-30 (it was 0x0ae2_f572_3e32_a237),
 /// when a cell beside a wall took the part of its velocity that goes across the wall from the fluxes
 /// (`vof_walls.rs`): the velocities moved by 1 % of themselves (3.7e-4 of 3.6e-2 m/s, root mean squares), all
-/// of it across the walls in the cells beside them, and the fraction of water by 2e-6 at most. Once more the same day (it
-/// was 0xed85_ab52_f0af_d550), when a face between water and air took each fluid's share of the way between the centres, and
-/// the water of every cell its own weight (`vof_faces.rs`): the velocities moved by 0.007 of 0.033 m/s in the water and by
-/// 0.016 of 0.038 m/s in the air (root mean squares), and the fraction of water by 0.011 at most. And on 2026-12-31 (it was
-/// 0x4f9a_0bad_48d7_f6d3), when what convection takes to the faces left out the fall to the speed of the walls
-/// (`vof_walls.rs`): the velocities moved by 0.2 %, and the fraction of water by 4e-5 at most.
-const GOLDEN_SLOSH: u64 = 0xf748_d3c7_5e71_a4a3;
+/// of it across the walls in the cells beside them, and the fraction of water by 2e-6 at most. Once more on 2026-12-31
+/// (it was 0xed85_ab52_f0af_d550), with the rules for the surface between water and air (`vof_faces.rs`), and when what convection
+/// takes to the faces no longer had the whole fall to the speed of the walls in it (`vof_walls.rs`): the velocities moved by 0.005 of
+/// 0.032 m/s in the water and by 0.012 of 0.030 m/s in the air (root mean squares), and the fraction of water by 0.006 at most.
+const GOLDEN_SLOSH: u64 = 0xb6a9_2bc8_deda_a15e;
 
 /// The hash of the sloshing box tank after 20 steps.
 fn sloshing_tank() -> u64 {

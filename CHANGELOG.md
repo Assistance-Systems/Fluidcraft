@@ -70,17 +70,17 @@ format or the command layer. The Windows package carries the newest version's no
 - **Water that meets air gets the push that it should.** Between a cell of water and one of air the solver took the way between their centres as
   if all of it were air. The last cell of water got about half of its push, and the pressure in the water was that of a surface half a cell off.
   Waves lost height and ran too fast, steep vortices went flat, and a body that hits water met too much force. Now water and air count with
-  their share of the way each. Regular waves along a tank with 50 cells per wavelength lose 3 % of their height instead of 6, and a standing wave
-  on 64 cells dies out at a seventh of the rate. The force on a wedge that enters water at constant speed is within 2 % of the exact one on 60 to 180 cells
-  a side (before 4 to 6 % over it), and the wedge of the drop test meets 2 to 9 % more than the measured force instead of 15 to 18. Every run with a
-  free surface moves, on the graphics card too.
+  their share of the way each, also inside a cell that the surface cuts, whose water lies at one end. Regular waves along a tank with 50 cells per wavelength lose 3 % of their height instead of 6.5, and a standing wave
+  on 64 cells dies out at a ninth of the rate. The force on a wedge that enters water at constant speed is within 3 % of the exact one on 60 to 180 cells
+  a side (before 4 to 6 % over it), and the wedge of the drop test meets the force that theory gives a wedge without ends, to
+  within 1 % (before 2 to 3 % over it). Every run with a free surface moves, on the graphics card too.
 - **Spray and thin films fall, and bubbles rise.** Water spread thinly in the air had no weight: in cells that held a tenth of water it hung where it was, and
   with a third it fell at two thirds of its speed. The solver weighed it from a level plane through a cell and its neighbours above and below, which
   lies below every centre there. Now the water of each cell lies at the bottom of that cell. Spray falls with 97 to 100 % of its
   weight, and air that is stirred into water comes out of it again: a basin that filled through an open side kept 3 cm of it for good. Still
   water stays as still as before, on cells that lean too.
 - **The waves of a thick liquid die out at the right rate with the full viscous stress at the surface.** With that option on, a standing wave died out
-  10 % too slowly on fine cells, because a cell on the surface took the slip between liquid and gas for a shear. Now it is within 1.5 % of
+  10 % too slowly on fine cells, because a cell on the surface took the slip between liquid and gas for a shear. Now it is within 1.7 % of
   the exact answer on 16 to 128 cells per wavelength. Runs without the option do not change by this.
 - **A very thick liquid over very thin cells is no longer lost.** A dam of a liquid of 100 Pa·s on a slippery floor with cells a tenth of a millimetre high ran
   away within six steps. The way between liquid and gas, above, was the cause. Now it spreads as it does without those cells, to within 2 %.
@@ -100,6 +100,11 @@ format or the command layer. The Windows package carries the newest version's no
   of it later, where the film is too thin for the cells to see the floor's friction. Layers that the cells do resolve keep their slopes. In front of
   a box or a wall that a stream runs into, the pool of slow water now comes only when the mesh has room for the layer that the floor slows down:
   a few thin cells along the floor, with a turbulence model. Coarse cells made one by the error.
+- **Water that shoots past a sharp edge leaves what is behind it dry, on thin cells too.** Layers of thin cells fan out round the edges of a box or a hull,
+  and a stream that goes past an edge crosses only the ends of the long cells behind it. The solver gave all that is in such a cell one velocity, so the water drew
+  the air along, and the pressure that had to bring that air sucked at the wall. The square stern of a hull was sucked at with 9 to 62 % of the stream's
+  pressure (½ρU²) on cells of 1 to 4 mm, and is now with 1 to 2 %. On top of a box that a dam break runs into it was 1.1 kPa and is 0.2, where the experiment
+  shows none.
 - **A filter, a net or plants under a free surface take their whole pressure drop.** They held back the water in the cells that they fill, and where
   they end half of that was lost. So a tight filter took 3 to 5 % too little of the pressure, and in a stream of 1 m/s the cells at its ends were 1.3 to 2.7 m/s
   off. Now they act on the faces between the cells, as the pressure does: the pressure drop is right on every shape of cell, the stream stays even, and

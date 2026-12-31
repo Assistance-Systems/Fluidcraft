@@ -40,22 +40,22 @@ narrow a tank that takes force of its own: the peak was 15 to 20 % higher.
 
 | Cells along the wedge | Cells | Impact phase (1–10 ms), computed / measured | 4–12 ms, computed / a wedge without ends | Peak, computed / measured | Peak time |
 |---|---|---|---|---|---|
-| 30 | 3 510 | 1.02 | 0.94 | 1.49 | +0.3 ms |
-| 45 | 7 122 | 1.08 | 0.95 | 1.38 | +0.7 ms |
-| 60 | 11 970 | 1.09 | 0.96 | 1.39 | +0.6 ms |
+| 30 | 3 510 | 1.07 | 1.00 | 1.44 | +0.3 ms |
+| 45 | 7 122 | 1.13 | 1.00 | 1.42 | +0.4 ms |
+| 60 | 11 970 | 1.12 | 0.99 | 1.41 | +0.5 ms |
 
 The force rises at the right time and with the right shape, the jet leaves the knuckle at about
 14 ms, and the force falls after that as in the test. Two gaps, which no mesh takes away:
 
-1. **Impact phase, 2 to 9 % high.** Before the flow reaches the knuckle, the force on a wedge without ends is known: 14.14 ρv²z
+1. **Impact phase, 7 to 13 % high.** Before the flow reaches the knuckle, the force on a wedge without ends is known: 14.14 ρv²z
    per unit length at the depth z and the speed v (the similarity solution of VAL-06), and half of that coefficient times ρz² for each
-   m/s² by which the wedge changes its speed. The runs are 4 to 6 % under it. The measured force is 12 to 13 % under it, from 4 to 10 ms. The
+   m/s² by which the wedge changes its speed. The runs are within 1 % of it. The measured force is 11 to 13 % under it, from 4 to 10 ms. The
    measurement is on a 3D model: water escapes past the ends of the 1 m long rig, and Zhao et al. attribute part of the
    difference to 3D effects. A 2D computation is therefore expected to be high, but how much of the difference is 3D is
    not known from the data.
 2. **Peak, 1.4 to 1.5 times the measurement.** The measured force levels off at 5 kN from 12 ms on. That of a wedge without ends goes on
-   rising until the flow comes to the knuckle, to 6.5 kN at 16 ms, and so does the computed one: its highest mean over 1 ms is 6.5 to 6.8 kN. Shorter blows,
-   as the water passes from cell to cell, stand on top of it (means over 0.25 ms are up to 6.9 to 7.5 kN). So the computed peak is that of a wedge
+   rising until the flow comes to the knuckle, to 6.5 kN at 16 ms, and so does the computed one: its highest mean over 1 ms is 6.6 to 6.8 kN. Shorter blows,
+   as the water passes from cell to cell, stand on top of it (means over 0.25 ms are up to 6.9 to 7.2 kN). So the computed peak is that of a wedge
    without ends. What it has over the measured one is due to the ends of the model, or to a flow that leaves the knuckle sooner in the test; the
    data cannot tell. Another 2D CFD study of the same test (Rahaman et al. 2013, Fluent)
    levels off at 5.7 kN. This is an open item for the lifeboat, whose hull has knuckles and spray rails: see VALIDATION.md.

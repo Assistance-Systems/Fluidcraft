@@ -127,17 +127,17 @@ fn factors_of(m: &FvMesh, empty: Vec<bool>) -> std::sync::Arc<Factors> {
 /// The cofactors and the determinant of the least-squares matrix of cell `c` for a field that is empty on
 /// the patches `empty`, `None` where it is singular.
 fn factored(m: &FvMesh, empty: &[bool], c: usize) -> Option<([[f64; 3]; 3], f64)> {
-    factor3(line_sums(m, empty, c))
+    factor3(line_sums(m, empty, c, |_| 1.0))
 }
 
 /// The matrix itself: Σ d dᵀ/|d|² over the lines to the other sides of the faces, with the normals of the faces on the patches `empty`
-/// in place of the lines to them.
-pub(crate) fn line_sums(m: &FvMesh, empty: &[bool], c: usize) -> [[f64; 3]; 3] {
+/// in place of the lines to them, each as much as it `counts`.
+pub(crate) fn line_sums(m: &FvMesh, empty: &[bool], c: usize, counts: impl Fn(usize) -> f64) -> [[f64; 3]; 3] {
     let mut a = [[0.0f64; 3]; 3];
     for &f in m.mesh.cell_faces(c) {
         match face_d(m, empty, c, f) {
             FaceD::Empty(n, dd) => {
-                let w = 1.0 / dd;
+                let w = counts(f) / dd;
                 for i in 0..3 {
                     for j in 0..3 {
                         a[i][j] += w * n[i] * n[j] * dd;
@@ -145,7 +145,7 @@ pub(crate) fn line_sums(m: &FvMesh, empty: &[bool], c: usize) -> [[f64; 3]; 3] {
                 }
             }
             FaceD::To(d) => {
-                let w = 1.0 / dot(d, d);
+                let w = counts(f) / dot(d, d);
                 for i in 0..3 {
                     for j in 0..3 {
                         a[i][j] += w * d[i] * d[j];
@@ -337,12 +337,32 @@ pub(crate) fn least_squares_with(m: &FvMesh, phi: &ScalarField, change: impl Fn(
 
 /// The cell vectors with the components `along(f)` along the lines from the owner of a face to its other side, times the lengths
 /// of the lines, by the fit of [`least_squares`]. On the patches `closed` nothing goes through the faces: the component along their
-/// normal is zero, wherever the line to them points.
-pub(crate) fn fit_lines(m: &FvMesh, closed: Vec<bool>, along: impl Fn(usize) -> f64 + Sync) -> Vec<V3> {
+/// normal is zero, wherever the line to them points. In the cells that are not `even` the line to face `f` of cell `c` counts as
+/// `counts(c, f)` says, in the matrix of the fit and on its right-hand side.
+pub(crate) fn fit_lines(
+    m: &FvMesh,
+    closed: Vec<bool>,
+    even: impl Fn(usize) -> bool + Sync,
+    counts: impl Fn(usize, usize) -> [f64; 2] + Sync,
+    along: impl Fn(usize) -> f64 + Sync,
+) -> Vec<V3> {
     let ni = m.n_internal();
     let own = m.mesh.owner();
-    let fac = factors_of(m, closed);
-    crate::team::map(m.n_cells(), crate::par::MIN_LEN, |c| fit_with(m, &fac, c, |f, _| if f >= ni || own[f] == c { along(f) } else { -along(f) }))
+    let fac = factors_of(m, closed.clone());
+    crate::team::map(m.n_cells(), crate::par::MIN_LEN, |c| {
+        let along = |f: usize| if f >= ni || own[f] == c { along(f) } else { -along(f) };
+        if even(c) {
+            return fit_with(m, &fac, c, |f, _| along(f));
+        }
+        let mut b = [0.0f64; 3];
+        for &f in m.mesh.cell_faces(c) {
+            if let FaceD::To(d) = face_d(m, &closed, c, f) {
+                let w = counts(c, f)[1] * along(f) / dot(d, d);
+                (0..3).for_each(|i| b[i] += w * d[i]);
+            }
+        }
+        solve3(line_sums(m, &closed, c, |f| counts(c, f)[0]), b)
+    })
 }
 
 /// The weighted least-squares fit in cell `c` of the differences `dphi(f, d)` across its faces,

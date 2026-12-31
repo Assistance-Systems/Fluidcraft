@@ -38,24 +38,24 @@ of liquid. reference.csv holds the exact heights for the tank of case.toml; no u
   mesh), 4 x 32 and 4 x 40 by 16 (full), 16 x 16 (box).
 
 ## Results
-Quick tier (fv/tests/vof_rotation.rs): frozen rotor, worst ring height 1.1 % of the rise off the
-paraboloid, liquid slip 0.004 m/s; sliding mesh, 1.0 % of the rise after 0.45 s, the liquid's
+Quick tier (fv/tests/vof_rotation.rs): frozen rotor, worst ring height 1.2 % of the rise off the
+paraboloid, liquid slip 0.004 m/s; sliding mesh, 0.9 % of the rise after 0.45 s, the liquid's
 angular momentum 0.997 of the solid body's. In the full tank the pressure rises from ring to ring by
 0.984 to 1.006 of the exact, and the water keeps its speed within 0.02 %. With the whole mesh turning the
-surface is 0.7 % of the rise off after 0.5 s and the angular momentum is 0.998 of the solid body's. The water
+surface is 0.9 % of the rise off after 0.5 s and the angular momentum is 1.002 of the solid body's. The water
 in the box is at most 0.0014 m/s off it after 57 degrees, where its corners move at 3.5 m/s.
 
 On other grids and steps (the worst ring height over the rise, and the angular momentum):
 
 | | Cells | Step | Surface off | Angular momentum |
 |---|---|---|---|---|
-| Frozen rotor | 4 x 24 x 8 | 5 ms | 1.1 % | 0.998 |
-| | 8 x 48 x 16 | 5 ms | 1.4 % | 0.998 |
-| Sliding ring, after 0.45 s | 2 x 16 and 2 x 20 by 8 | 2 ms | 3.4 % | 0.998 |
-| | 3 x 24 and 3 x 30 by 12 | 2 ms | 1.0 % | 0.997 |
+| Frozen rotor | 4 x 24 x 8 | 5 ms | 1.2 % | 0.998 |
+| | 8 x 48 x 16 | 5 ms | 1.3 % | 0.998 |
+| Sliding ring, after 0.45 s | 2 x 16 and 2 x 20 by 8 | 2 ms | 3.1 % | 0.997 |
+| | 3 x 24 and 3 x 30 by 12 | 2 ms | 0.9 % | 0.997 |
 | | 4 x 32 and 4 x 40 by 16 | 2 ms | 1.2 % | 0.997 |
-| Whole mesh | 4 x 24 x 8 | 10, 5, 2.5, 1.25 ms | 2.5, 0.7, 2.2, 3.1 % | 1.003, 0.998, 0.996, 0.995 |
-| | 8 x 48 x 16 | 5, 2.5, 1.25 ms | 3.1, 1.0, 0.4 % | 1.002, 1.000, 0.999 |
+| Whole mesh | 4 x 24 x 8 | 10, 5, 2.5, 1.25 ms | 3.9, 0.9, 1.0, 1.7 % | 1.005, 1.002, 1.000, 0.999 |
+| | 8 x 48 x 16 | 5, 2.5, 1.25 ms | 3.3, 1.0, 0.2 % | 1.001, 0.999, 0.998 |
 
 (Up to 0.14.0 a face between a full and an empty cell counted as air all the way, "The face between water and air" in
 VALIDATION.md. With that alone the surface was 1.5 % off in the frozen rotor, 3.0 % with the sliding ring and 2.4 % where

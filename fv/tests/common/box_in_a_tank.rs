@@ -7,6 +7,7 @@ use fluidcraft_fv::vof::{FreeSurfaceBc, TwoPhase};
 use fluidcraft_fv::FvMesh;
 use fluidcraft_mesh::block::hex_faces;
 use fluidcraft_mesh::build::{build, PatchSpec};
+use fluidcraft_mesh::layers::{add_layers, LayerSpec};
 use fluidcraft_mesh::{PatchKind, PolyMesh};
 use std::collections::BTreeMap;
 
@@ -57,12 +58,8 @@ fn mesh(h: f64, thin: Option<f64>) -> PolyMesh {
             cells.push(hex_faces(&corners.map(|(a, b, l)| at(i + a, j + b, l))));
         }
     }
-    let sides = [
-        PatchSpec::new("walls", PatchKind::Wall),
-        PatchSpec::new("front", PatchKind::Wall),
-        PatchSpec::new("top", PatchKind::Patch),
-        PatchSpec::new("flat", PatchKind::Empty),
-    ];
+    let sides =
+        [PatchSpec::new("walls", PatchKind::Wall), PatchSpec::new("front", PatchKind::Wall), PatchSpec::new("top", PatchKind::Patch), PatchSpec::new("flat", PatchKind::Empty)];
     build(points, &cells, &sides, |_, p| {
         let all = |i: usize, at: f64| p.iter().all(|x| near(x[i], at));
         [all(0, FRONT), all(1, 1.0), all(2, 0.0) || all(2, 0.1)].iter().position(|on| *on).map_or(0, |k| k + 1)
@@ -72,24 +69,41 @@ fn mesh(h: f64, thin: Option<f64>) -> PolyMesh {
 
 /// The water behind its door, which is gone at the start.
 pub fn behind_the_door(h: f64, thin: Option<f64>) -> TwoPhase {
+    filled(mesh(h, thin))
+}
+
+/// The same with three layers of cells on all walls, the first of them so thick, that fan out round the edges of the box as the mesher makes them.
+pub fn with_layers(h: f64, first: f64) -> TwoPhase {
+    filled(add_layers(&mesh(h, None), &LayerSpec::new(vec!["walls".into(), "front".into()], 3, first, 1.4)).unwrap().0)
+}
+
+fn filled(mesh: PolyMesh) -> TwoPhase {
     let still = FreeSurfaceBc::Wall([0.0; 3]);
     let sides = [("walls", still.clone()), ("front", still), ("top", FreeSurfaceBc::Atmosphere(0.0)), ("flat", FreeSurfaceBc::Empty)];
-    let mut s = TwoPhase::new(FvMesh::new(mesh(h, thin)), &sides, Settings::default()).unwrap();
+    let mut s = TwoPhase::new(FvMesh::new(mesh), &sides, Settings::default()).unwrap();
     s.set_water(|x| x[0] < DOOR && x[1] < 0.55);
     s
+}
+
+/// The pressure in cell `c`, Pa.
+fn pressure(s: &TwoPhase, c: usize) -> f64 {
+    let p = s.settings.phases;
+    s.p_rgh.cells[c] - 9.81 * s.m.mesh.cell_centres()[c][1] * (p.rho_air + s.alpha.cells[c] * (p.rho_water - p.rho_air))
+}
+
+/// The mean pressure on the first quarter of the top of the box, Pa.
+pub fn pressure_on_the_top(s: &TwoPhase) -> f64 {
+    let (m, fc) = (&s.m.mesh, s.m.mesh.face_centres());
+    let on_top = (s.m.n_internal()..m.n_faces()).filter(|&f| (fc[f][1] - HEIGHT).abs() < 1e-9 && (FRONT..0.75 * FRONT + 0.25 * BACK).contains(&fc[f][0]));
+    let (sum, n) = on_top.fold((0.0, 0), |(sum, n), f| (sum + pressure(s, m.owner()[f]), n + 1));
+    sum / n as f64
 }
 
 /// The pressure on the front of the box `up` metres above the floor, Pa: straight between the middles of the cells there.
 pub fn pressure_on_the_front(s: &TwoPhase, up: f64) -> f64 {
     let (m, cc) = (&s.m.mesh, s.m.mesh.cell_centres());
     let patch = m.patch("front").unwrap();
-    let mut at: Vec<(f64, f64)> = (patch.start..patch.start + patch.len)
-        .map(|f| {
-            let (c, p) = (m.owner()[f], s.settings.phases);
-            let weight = p.rho_air + s.alpha.cells[c] * (p.rho_water - p.rho_air);
-            (cc[c][1], s.p_rgh.cells[c] - 9.81 * weight * cc[c][1])
-        })
-        .collect();
+    let mut at: Vec<(f64, f64)> = (patch.start..patch.start + patch.len).map(|f| (cc[m.owner()[f]][1], pressure(s, m.owner()[f]))).collect();
     at.sort_by(|a, b| a.0.total_cmp(&b.0));
     let k = at.iter().position(|q| q.0 > up).unwrap_or(at.len() - 1).max(1);
     let ((y0, p0), (y1, p1)) = (at[k - 1], at[k]);

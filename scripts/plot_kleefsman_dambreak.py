@@ -18,11 +18,12 @@ import matplotlib.pyplot as plt
 root = Path(__file__).resolve().parent.parent
 exp = pd.read_csv(root / "validation/vof-kleefsman-dambreak/reference.csv")
 runs = []
+KINDS = {"floor_sst": ", thin cells on the floor, SST", "thin_sst": ", thin cells on floor and box, SST"}
 for a in sys.argv[1:]:
     d = pd.read_csv(a, comment="#")
-    # history_h80.0.csv, history_h80.0_thin_sst.csv
+    # history_h80.0.csv, history_h80.0_floor_sst.csv, history_h80.0_thin_sst.csv
     size, *more = Path(a).stem.replace("history_h", "").split("_", 1)
-    runs.append((f"{float(size):.0f} mm" + (", thin cells, SST" if more == ["thin_sst"] else "".join(more)), d))
+    runs.append((f"{float(size):.0f} mm" + "".join(KINDS.get(k, k) for k in more), d))
 
 
 def smooth(t, y, w):

@@ -4,12 +4,12 @@ Status: **verified.** The exact solution is built and checked, and a small stand
 two-phase tank is run with the free-surface solver's **full viscous stress at the interface** off (the default) and on, and with
 LES (WALE, Smagorinsky), SST-DDES, SST-IDDES, SST-SAS, SST-DDES with interface damping and SA-DDES (run 2026-12-30, release build).
 
-* **With the full viscous stress on** the decay rate is within 1.5 % of the exact one on 16 cells per wavelength and within 0.6 % on 32, 64 and 128.
-  The frequency is 3.8, 1.4, 0.4 and 0.2 % low.
-* **With it off, the default,** the wave dies out 35 to 44 % too slowly: the momentum equation then takes the viscous force as ∇·(μ∇u)
+* **With the full viscous stress on** the decay rate is within 1.7 % of the exact one on 16 cells per wavelength and within 0.7 % on 32, 64 and 128.
+  The frequency is 3.6, 1.2, 0.3 and 0.2 % low.
+* **With it off, the default,** the wave dies out 36 to 45 % too slowly: the momentum equation then takes the viscous force as ∇·(μ∇u)
   and leaves out ∇·(μ(∇u)ᵀ), which is half of the normal stress that damps a wave at the surface of a viscous liquid. That is what the option is for.
 * **With any model on** the decay rate stays within 0.14 % and the frequency within 0.005 % of the run without a
-  model, the eddy viscosity stays below 0.2 % of ν, the damping removes 99.99 % of the eddy viscosity in the interface cells, and the
+  model (0.17 and 0.008 % on 64 cells), the eddy viscosity stays below 0.2 % of ν, the damping removes 99.99 % of the eddy viscosity in the interface cells, and the
   water volume is conserved to 1e-14.
 
 ## Purpose
@@ -50,7 +50,7 @@ reversed gives the same root to 1e-9. For the case's parameters (`reference.csv`
 * **Measurement:** the modal amplitude (2/n) Σ η_i cos(k x_i) of the column-integrated water volume at every step; the damped
   cosine e^{−βt}(c₁ cos ωt + c₂ sin ωt) fitted by least squares (Nelder–Mead on β, ω with the linear part solved exactly; the fit
   recovers a synthetic series to 1e-6). The fit's own scatter between the windows t ≥ 0 and t ≥ 0.75 s is at most 0.3 % of the exact rate in β, 0.05 % in ω.
-  The period from the zero crossings (0.81522 s, +0.16 %) agrees with the fit's (+0.20 %).
+  The period from the zero crossings (0.81391 s, exact 0.81393) agrees with the fit's (+0.02 %).
 
 ## Results (32 cells per wavelength; `every_scale_resolving_model…`, about a minute)
 
@@ -58,14 +58,14 @@ Exact: β = 0.66037 1/s, ω = 7.71954 rad/s.
 
 | Run | β (1/s) | error | ω (rad/s) | error | β against baseline | ν_t/ν: mean, largest cell, interface cells |
 |---|---|---|---|---|---|---|
-| no model | 0.37596 | −43.07 % | 7.70404 | −0.201 % | | 0 |
-| LES, WALE | 0.37610 | −43.05 % | 7.70436 | −0.197 % | +0.04 % | 1e-4, 1.7e-3, 9.6e-4 |
-| LES, Smagorinsky | 0.37619 | −43.03 % | 7.70435 | −0.197 % | +0.06 % | 2e-4, 1.3e-3, 1.1e-3 |
-| SST-DDES | 0.37646 | −42.99 % | 7.70420 | −0.199 % | +0.13 % | 1e-3, 1.1e-3, 1.1e-3 |
-| SST-IDDES | 0.37646 | −42.99 % | 7.70420 | −0.199 % | +0.13 % | 1e-3, 1.1e-3, 1.1e-3 |
-| SST-SAS | 0.37613 | −43.04 % | 7.70400 | −0.201 % | +0.05 % | 1e-3, 1.0e-3, 1.0e-3 |
-| SST-DDES, interface damping B = 10 | 0.37611 | −43.05 % | 7.70428 | −0.198 % | +0.04 % | 9e-4, 1e-3, **1e-8** |
-| SA-DDES | 0.37616 | −43.04 % | 7.70428 | −0.198 % | +0.05 % | 1e-3, 1e-3, 1e-3 |
+| no model | 0.37440 | −43.30 % | 7.71805 | −0.019 % | | 0 |
+| LES, WALE | 0.37452 | −43.29 % | 7.71840 | −0.015 % | +0.03 % | 9.3e-5, 1.7e-3, 9.8e-4 |
+| LES, Smagorinsky | 0.37461 | −43.27 % | 7.71839 | −0.015 % | +0.05 % | 2.1e-4, 1.3e-3, 1e-3 |
+| SST-DDES | 0.37488 | −43.23 % | 7.71822 | −0.017 % | +0.13 % | 1e-3, 1.1e-3, 1.1e-3 |
+| SST-IDDES | 0.37488 | −43.23 % | 7.71822 | −0.017 % | +0.13 % | 1e-3, 1.1e-3, 1.1e-3 |
+| SST-SAS | 0.37453 | −43.29 % | 7.71803 | −0.020 % | +0.03 % | 1e-3, 1e-3, 1e-3 |
+| SST-DDES, interface damping B = 10 | 0.37453 | −43.28 % | 7.71831 | −0.016 % | +0.04 % | 8.6e-4, 1e-3, **1e-8** |
+| SA-DDES | 0.37459 | −43.28 % | 7.71830 | −0.016 % | +0.05 % | 9.7e-4, 9.7e-4, 9.7e-4 |
 
 The 10⁻³ of the k-ω models and of Spalart-Allmaras is the free-stream value they start from; the LES models' 10⁻⁴ to 10⁻³ is real (the strain of the wave is
 about 1 s⁻¹, so (C Δ)² |S| is a thousandth of ν). SST-IDDES and SST-DDES coincide because the tank has no wall: the delay
@@ -79,10 +79,10 @@ about 2 and 15 minutes; the quick test is the 32-cell value with the option on):
 
 | Cells per wavelength | 16 | 32 | 64 | 128 |
 |---|---|---|---|---|
-| option off (the default) | −35.1 % / −2.8 % | −43.1 % / −0.2 % | −44.4 % / +0.7 % | −43.8 % / +0.9 % |
-| **option on** | **+1.5 % / −3.8 %** | **+0.6 % / −1.4 %** | **−0.5 % / −0.4 %** | **0.0 % / −0.2 %** |
-| option on, coupling converged (momentum predictor, 3 outer iterations) | +1.1 % / −3.9 % | +0.2 % / −1.4 % | −0.8 % / −0.5 % | |
-| option on, time step 2.5 ms | | | −0.8 % / −0.5 % | |
+| option off (the default) | −35.9 % / −2.5 % | −43.3 % / 0.0 % | −44.9 % / +0.8 % | −44.0 % / +1.0 % |
+| **option on** | **+1.7 % / −3.6 %** | **−0.2 % / −1.2 %** | **−0.7 % / −0.3 %** | **−0.2 % / −0.2 %** |
+| option on, coupling converged (momentum predictor, 3 outer iterations) | +1.3 % / −3.7 % | −0.5 % / −1.2 % | −1.5 % / −0.4 % | |
+| option on, time step 2.5 ms | | | −1.2 % / −0.3 % | |
 
 **Off.** The momentum equation takes the viscous stress as ∇·(μ∇u) and leaves out ∇·(μ(∇u)ᵀ): zero for constant μ, and the whole normal-stress half of the interface's viscous stress where μ jumps.
 A potential flow has no viscous *force* in the bulk; its damping comes from the normal stress 2μ ∂_z w at the surface, and ∇·(μ∇u) carries half of it. The error does not go away with the grid.
@@ -96,7 +96,7 @@ default off, and then every run is bit for bit what it was) adds the term from t
 
 * A cell on the surface took the slip between liquid and gas for a shear, and lost a part of the surface's stress by it (the page above says how). That alone made the decay 9 to 14 % too slow.
 * The solver itself damped a wave of this steepness by 13 to 18 % of the exact viscous decay, on every grid, because the pressure's coefficient on a face between water and air was that of air all the way.
-  Now it goes away with the grid: 24, 7 and 2 % on 16, 32 and 64 cells (a wave in a liquid of 10⁻⁶ m²/s). If it adds to the viscous decay, a part of the good agreement on 16 and 32 cells is luck.
+  Now it goes away with the grid: 25, 6 and 1.5 % on 16, 32 and 64 cells (a wave in a liquid of 10⁻⁶ m²/s). If it adds to the viscous decay, a part of the good agreement on 16 and 32 cells is luck.
 
 Air and water (μ ratio 55) are much less sensitive to the omitted term, which is why no other case shows it; viscous liquids (oils, mud, melts with a free surface) are not.
 
@@ -104,7 +104,7 @@ Air and water (μ ratio 55) are much less sensitive to the omitted term, which i
 
 `tolerances.toml`: the exact solver's checks; the bounds of the runs with a model against the baseline (decay rate 1 %, frequency 0.2 %, ν_t/ν 1 % mean and 5 % per
 cell, damping at the interface below 1 % of the undamped value; each above what was measured); and the bounds of the run with the full viscous stress on **against the exact values**: at 32 cells the
-decay rate and the frequency within 2 % (measured +0.6 % and −1.4 %), at 64 cells (workstation) within 2 % and 1 % (measured −0.5 % and −0.4 %), and one viscosity for both fluids gives the same run
+decay rate and the frequency within 2 % (measured −0.2 % and −1.2 %), at 64 cells (workstation) within 2 % and 1 % (measured −0.7 % and −0.3 %), and one viscosity for both fluids gives the same run
 with the option on and off. The baseline without the option has no bound against the exact values: it is the default, and its miss is what the option is for.
 
 ## Known limitations

@@ -32,7 +32,8 @@
 //! ([`super::Settings::momentum_predictor`]), bring all the friction in too, and are as exact on even cells while λ is
 //! below about a hundred. Beyond it, and in thin cells well before it, they throw the fluid about.
 
-use super::walls::BehindAnEdge;
+use super::edges::BehindAnEdge;
+use super::halves::Halves;
 use super::{on_the_faces, through_faces, Settings, TwoPhase};
 use crate::field::Bc;
 use crate::matrix::LduMatrix;
@@ -148,6 +149,7 @@ impl TwoPhase {
         held: Option<&[bool]>,
         behind: &[BehindAnEdge],
         before: &[f64],
+        halves: &Halves,
     ) -> (usize, bool) {
         let st = self.settings;
         let tolerance = velocity_tolerance(&st);
@@ -184,7 +186,7 @@ impl TwoPhase {
             w
         };
         let w: Vec<Vec<f64>> = mats[..each].iter().map(answer).collect();
-        let w_f = through_faces(m, &w, |w| on_the_faces(m, w));
+        let w_f = through_faces(m, &w, |w| on_the_faces(m, w, |_, _| 1.0));
         // 2. the flux of the gain; between a crushed cell and a much larger one by their shares of the way (see the correctors)
         let gained = |c: usize| [gain[0][c], gain[1][c], gain[2][c]];
         let mut more: Vec<f64> = par::map(nf, |f| {
@@ -220,13 +222,13 @@ impl TwoPhase {
         let info = solve::pcg(&a, m, &mut psi.cells, &ctl);
         let out = ops::laplacian_flux(m, &w_f, &psi, None);
         let straight: Vec<f64> = par::map(nf, |f| -out[f]);
-        let back = self.in_the_cells(&straight, || self.fit_faces(&straight));
+        let back = self.in_the_cells(&straight, None, || self.fit_faces(&straight, None));
         par::update(&mut self.flux, |f, x| if f < ni && is_held(own[f]) && is_held(nb[f]) { x } else { x + more[f] - out[f] });
-        let over = self.over_the_edges(behind, &self.flux, before);
+        let over = self.over_the_edges(behind, &self.flux, before, halves);
         for i in 0..self.dims {
             par::update(&mut self.u[i].cells, |c, x| if is_held(c) { x } else { x + gain[i][c] + back[c][i] });
         }
-        for (c, u) in self.led_by_the_fluxes(&self.beside_given_fluxes(), &over, held) {
+        for (c, u) in self.led_by_the_fluxes(&self.beside_given_fluxes(), &over, halves, held) {
             for i in 0..self.dims {
                 self.u[i].cells[c] = u[i];
             }

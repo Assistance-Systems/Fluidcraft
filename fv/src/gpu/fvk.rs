@@ -5,7 +5,7 @@
 //! than one bind group of fixed layout could hold within a device's limit of storage buffers per
 //! shader stage. So every array has a *role*, a fixed binding number and access, and a kernel's
 //! layout is made from the roles of its first op ([`FvKernels::pipe`]): a kernel binds exactly the
-//! arrays it reads and writes (13 at most).
+//! arrays it reads and writes (15 at most).
 
 use super::context::{GpuContext, Precision};
 use std::collections::HashMap;
