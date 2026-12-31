@@ -4732,7 +4732,8 @@ impl Setup {
     }
 
     /// Give what comes in the automatic turbulence where the case has none of it, which is what a run takes
-    /// there. For a case file that is read: an older version wrote it for velocity inlets alone.
+    /// there: at a boundary that was just made, and in a case file of an older version, which wrote it for velocity
+    /// inlets alone. Two cases are held against each other with it.
     pub fn fill_in_turbulence(&mut self) {
         self.each_with_nu(|b, nu| {
             if b.turbulence.is_none() && b.kind.brings_turbulence() {

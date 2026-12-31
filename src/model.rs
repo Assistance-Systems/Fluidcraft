@@ -1366,6 +1366,7 @@ impl Case {
         self.tunnel_follows_inlet();
         self.tunnel_follows_material();
         let c = self.follow_the_tunnel(always);
+        self.setup.fill_in_turbulence();
         self.inlet_synced = Memo(self.main_inlet_speed());
         self.criterion_follows_the_answer();
         self.reports_follow_the_flow();
