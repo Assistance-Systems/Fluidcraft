@@ -1209,6 +1209,26 @@ mod tests {
         }
     }
 
+    /// A temperature is typed and read in °C, as in its own box, and is one of the case's in K.
+    #[test]
+    fn a_temperature_is_varied_in_degrees() {
+        let mut s = Session::default();
+        execute(&mut s, "template.apply", json!({"inputs": {"template": "wind_tunnel", "speed": 30.0}})).unwrap();
+        let physics = s.case.setup.physics.get(0).unwrap().name.clone();
+        execute(&mut s, "energy.set", json!({"physics": physics, "energy": {"initial_temperature": 293.15}})).unwrap();
+        let key = format!("physics/{physics}/energy.initial_temperature");
+        let mut t = StudyTab::default();
+        t.add_input(&mut s, &key);
+        assert_eq!(t.rows[0].values, Given::Typed("10, 20, 30".into()));
+        let row = t.inputs.iter().find(|i| i.key == key).unwrap();
+        assert_eq!((row.label.as_str(), row.unit.as_str()), (format!("{physics}: starting temperature").as_str(), "°C"));
+        t.rows[0].values = Given::Typed("20, 35".into());
+        let plan = execute(&mut s, "study.plan", t.params().unwrap()).unwrap().json;
+        let v = &plan["variants"];
+        assert_eq!((&v[0]["is_the_case_as_it_is"], &v[1]["settings"][key.as_str()]), (&json!(true), &json!(308.15)), "{v}");
+        assert_eq!(v[1]["in_words"], json!(format!("{physics}: starting temperature 35 °C")), "{v}");
+    }
+
     #[test]
     fn what_a_study_found_is_told_with_the_runs_whose_answer_is_not_final() {
         let run = |id: &str, drag: f64, still_changing: &[&str]| Outcome {

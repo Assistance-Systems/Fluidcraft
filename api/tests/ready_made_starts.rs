@@ -6,9 +6,10 @@
 use fluidcraft::case::{Case, ReportKind, Severity, StopKind};
 use fluidcraft::model::WindOnBuilding;
 use fluidcraft_api::changes::{between, Shape};
-use fluidcraft_api::{execute, Session};
+use fluidcraft_api::{execute, study, Session};
 use fluidcraft_case::roughness::WallRoughness;
 use fluidcraft_case::setup::{BoundaryKind, Domain, HeatSource};
+use fluidcraft_report::study::{Design, Parameter};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 
@@ -240,6 +241,54 @@ fn a_hot_part_makes_its_heat_and_the_run_waits_for_its_temperature() {
     let plot = s.case.monitors.get(0).unwrap();
     assert_eq!((plot.name.as_str(), &plot.reports[..]), ("Temperature monitor", &["Highest temperature of sink".to_string()][..]));
     assert_eq!(against(&s), Vec::<String>::new());
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// What a hot part gives off is as much what its case is about as the speed of the air, so a study offers it beside the speed,
+/// with its unit, and each of its variants is the case with another heat.
+#[test]
+fn a_study_varies_the_heat_of_a_hot_part() {
+    const HEAT: &str = "solids/hot/heat_source.value";
+    let (dir, file) = block("hot", [40.0, 40.0, 20.0]);
+    let mut s = Session::default();
+    run(&mut s, "template.apply", json!({"inputs": {"template": "hot_part", "part": file, "heat": 15.0, "speed": 3.0}}));
+    let all = run(&mut s, "study.inputs", json!({}))["inputs"].as_array().unwrap().clone();
+    let told = |i: &Value| ["key", "label", "unit", "group"].map(|k| i[k].as_str().unwrap_or_default().to_string());
+    let first: Vec<[String; 4]> = all.iter().take(3).map(told).collect();
+    assert_eq!(first, [["speed", "Inlet speed", "m/s", ""], [HEAT, "hot: heat made", "W", ""], ["fidelity", "Fidelity", "", ""]]);
+    assert_eq!((&all[1]["now"], &all[1]["try"]), (&json!(15.0), &json!([12.0, 15.0, 18.0])));
+    let of = |k: &str| all.iter().find(|i| i["key"] == k).map(told);
+    let conductivity = "solids/hot/properties.value.conductivity";
+    assert_eq!(of(conductivity).unwrap()[1..], ["hot: thermal conductivity", "W/(m·K)", "hot"]);
+    let names: Vec<&str> = all.iter().filter_map(|i| i["label"].as_str()).collect();
+    for name in ["Air: specific heat", "Air: constant of Sutherland's law, in K", "Fluid: turbulent Prandtl number", "Automated mesh: spread angle, in degrees"] {
+        assert!(names.contains(&name), "{name} in {names:?}");
+    }
+    // a steady flow says nothing of what the part stores, nor of where it starts
+    let solids: Vec<&str> = all.iter().filter_map(|i| i["key"].as_str()).filter(|k| k.starts_with("solids/")).collect();
+    assert_eq!(solids, [HEAT, conductivity]);
+
+    let of_study = |s: &Session, key: &str, values: Value| {
+        let mut params: Vec<Parameter> = serde_json::from_value(json!([{"key": key, "values": values}])).unwrap();
+        let variants = study::plan(&mut params, Design::Full, s).unwrap();
+        let cases: Vec<Case> = variants.iter().map(|v| study::variant_session(s, &params, v).unwrap().case.clone()).collect();
+        (variants.iter().map(|v| study::words(v, &params)).collect::<Vec<_>>(), cases)
+    };
+    let (words, cases) = of_study(&s, HEAT, json!(["10 W", "0.02 kW"]));
+    assert_eq!(words, ["hot: heat made 10 W", "hot: heat made 20 W"]);
+    let heats: Vec<Option<HeatSource>> = cases.iter().map(|c| c.setup.solids.get(0).unwrap().heat_source).collect();
+    assert_eq!(heats, [Some(HeatSource::Total { value: 10.0 }), Some(HeatSource::Total { value: 20.0 })]);
+    let (_, cases) = of_study(&s, conductivity, json!([50.0]));
+    let made_of = &cases[0].setup.solids.get(0).unwrap().properties;
+    assert_eq!((made_of.value.conductivity, made_of.locked), (50.0, true));
+    assert!(cases[0].bindings.is_empty(), "the number stays by itself");
+
+    // what is given off in each cubic metre is another thing, and is offered as such where the case has that
+    let e = execute(&mut s, "study.plan", json!({"parameters": [{"key": HEAT, "values": ["5e5 W/m³"]}]})).unwrap_err().to_string();
+    assert!(e.contains(" = 5e5 W/m³: a power per volume was typed, a power is expected (in W)"), "{e}");
+    run(&mut s, "solid.heat_source", json!({"name": "hot", "heat_source": {"type": "per_volume", "value": 5e5}}));
+    let all = run(&mut s, "study.inputs", json!({}))["inputs"].as_array().unwrap().clone();
+    assert_eq!(told(&all[1]), [HEAT, "hot: heat made per volume", "W/m³", ""]);
     std::fs::remove_dir_all(&dir).ok();
 }
 

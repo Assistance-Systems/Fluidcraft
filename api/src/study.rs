@@ -6,10 +6,10 @@
 //! every report of a run gives (the last one, or the mean of one that swings), read back from the
 //! run's folder, so a study, a report and `results.get` share one source.
 
-use crate::changes::{shown, Changed};
+use crate::changes::Changed;
 use crate::commands::{execute, resolve, stl_part, stl_part_name_of, stl_part_placeable};
 use crate::guard::lock;
-use crate::labels::field_words;
+use crate::labels::{field_words, words_by_type};
 use crate::report_table::{constant, on_its_way, Row};
 use crate::run::{RunState, RunWatch};
 use crate::runs::{self, CaseRun, Files, ReadWith};
@@ -87,20 +87,30 @@ impl Input {
     }
 }
 
-/// The unit input `key`, whose values are in `unit`, is shown in: the one the person prefers. Whether
-/// a parameter of the case in kelvin is a temperature or a difference of two cannot be told, so that
-/// one stays.
+/// The unit input `key`, whose values are in `unit`, is shown in: the one the person prefers, and for
+/// a temperature °C when they prefer none, as in its own box. Whether a parameter of the case in kelvin
+/// is a temperature or a difference of two cannot be told, so that one stays.
 fn preferred_unit(key: &str, unit: &str) -> String {
-    let either = unit == "K" && key.starts_with("${");
-    if either { unit } else { units::shown_in(unit) }.to_string()
+    match unit {
+        "K" if key.starts_with("${") => unit,
+        "K" => units::preferred_for(units::Dim::TEMPERATURE).unwrap_or("°C"),
+        _ => units::shown_in(unit),
+    }
+    .to_string()
+}
+
+/// Number `x` in `unit` as one in `to`, with the digits it takes to be the same value when it is typed back.
+fn converted(x: f64, unit: &str, to: &str) -> Option<f64> {
+    let there = units::from_si(units::to_si(x, unit).ok()?, to).ok()?;
+    let back = |y: f64| units::from_si(units::to_si(y, to).ok()?, unit).ok();
+    Some(Some(tidy(there)).filter(|y| back(*y) == Some(x)).unwrap_or(there))
 }
 
 /// Value `v` of input `key`, in `unit`, as it is shown ([`preferred_unit`]).
 fn preferred(key: &str, unit: &str, v: &Setting) -> (Setting, String) {
     let to = preferred_unit(key, unit);
     match v {
-        // (with all its digits: typed back, it is the value it was)
-        Setting::Number(x) if to != unit => (Setting::Number(shown(*x, unit).0), to),
+        Setting::Number(x) if to != unit => (Setting::Number(converted(*x, unit, &to).unwrap_or(*x)), to),
         _ => (v.clone(), to),
     }
 }
@@ -228,9 +238,9 @@ fn round(x: f64) -> f64 {
     format!("{x:.3e}").parse().unwrap_or(x)
 }
 
-/// The unit the values of node field `field` are given in: SI, and degrees for an angle.
-fn unit_of(node: &str, field: &str) -> String {
-    match params::field_dim(node, field) {
+/// The unit the values of number `field` of `node` are given in: SI, and degrees for an angle.
+fn unit_of(case: &Case, node: &str, field: &str) -> String {
+    match case.number_dim(node, field) {
         Some(units::Dim::ANGLE) => "°".into(),
         Some(d) => params::unit_of(d),
         None => String::new(),
@@ -344,10 +354,10 @@ pub fn input(case: &Case, key: &str, size: Option<f64>) -> Result<Input, String>
                 return mesh_input(case, node, &row).map(|i| Input { key: key.into(), ..i });
             }
             let (n, f) = crate::parameters::canonical(case, node, field)?;
-            let unit = unit_of(&n, &f);
+            let unit = unit_of(case, &n, &f);
             let now = Some(from_si(case.number_at(&n, &f).map_err(|e| format!("`{key}`: {e}"))?, &unit));
             let object = node.rsplit('/').next().unwrap_or(node);
-            let (words, unit) = domain_side(case, node, field).unwrap_or_else(|| (field_words(field), unit));
+            let (words, unit) = domain_side(case, node, field).unwrap_or_else(|| (number_words(case, &n, &f), unit));
             // (a fifth of a temperature is far more than what one would try)
             let start = |x: f64| if unit == "K" { vec![has(x - 10.0), has(x), has(x + 10.0)] } else { around(x, None) };
             made(format!("{object}: {words}"), &unit, object, now.map(has), now.map(start).unwrap_or_default())
@@ -362,7 +372,7 @@ fn mesh_input(case: &Case, node: &str, row: &serde_json::Value) -> Result<Input,
     let key = format!("{node}/{field}");
     let share = (row["relative"] == true).then(|| row["percent_of_base"].as_f64()).flatten();
     let (n, f) = crate::parameters::canonical(case, node, field)?;
-    let unit = if share.is_some() { String::new() } else { unit_of(&n, &f) };
+    let unit = if share.is_some() { String::new() } else { unit_of(case, &n, &f) };
     let x = share.or_else(|| row["value"].as_f64().map(|x| from_si(x, &unit))).ok_or_else(|| format!("`{key}` is not a number"))?;
     let count = ["prism_layers", "curvature", "proximity"].contains(&field);
     let near = |x: f64| Setting::Number(if count { x.round() } else { round(x) });
@@ -370,9 +380,34 @@ fn mesh_input(case: &Case, node: &str, row: &serde_json::Value) -> Result<Input,
     start.dedup();
     let mesh = node.rsplit('/').next().unwrap_or(node);
     let label = row["label"].as_str().map(str::to_lowercase).unwrap_or_else(|| field_words(field));
-    let label = format!("{mesh}: {label}{}", if share.is_some() { ", in % of the base size" } else { "" });
+    let of = if share.is_some() {
+        ", in % of the base size"
+    } else if field == "wake_spread" {
+        ", in degrees"
+    } else {
+        ""
+    };
+    let label = format!("{mesh}: {label}{of}");
     let now = (row["auto"] != true).then(|| Setting::Number(tidy(x)));
     Ok(Input { key, label, unit, group: mesh.into(), now, start, choices: vec![] })
+}
+
+/// What number `field` of object `node` is called: what its type says that it is, or its name.
+fn number_words(case: &Case, node: &str, field: &str) -> String {
+    if let Some(words) = words_by_type(case, node, field) {
+        return words;
+    }
+    match field {
+        "energy.initial_temperature" | "initial_temperature" => "starting temperature".into(),
+        "properties.value.conductivity" => "thermal conductivity".into(),
+        "energy.turbulent_prandtl" => "turbulent Prandtl number".into(),
+        "thermal.specific_heat" => "specific heat".into(),
+        "sutherland.temperature" => "reference temperature of Sutherland's law".into(),
+        // (no temperature that somebody would read in °C)
+        "sutherland.constant" => "constant of Sutherland's law, in K".into(),
+        // (the group of numbers a solid keeps it in says nothing here)
+        f => field_words(f.strip_prefix("properties.value.").or(f.strip_prefix("shape.")).unwrap_or(f)),
+    }
 }
 
 /// A length of a region's domain in words, and its unit: "free length towards +X, in part lengths",
@@ -410,7 +445,12 @@ pub fn inputs(case: &Case, size: Option<f64>) -> Vec<Input> {
     let mut keys: Vec<String> = vec![WIND_FROM.into(), ANGLE_OF_ATTACK.into()];
     let other = (!has_speed(case)).then(|| comes_in(case)).flatten();
     keys.push(other.clone().unwrap_or_else(|| "speed".into()));
+    // (the heat of the one solid that makes some is as much the case's as its speed)
+    let mut hot = case.setup.solids.iter().filter(|x| x.heat_source.is_some()).map(|x| format!("solids/{}/heat_source.value", x.name));
+    let heat = hot.next().filter(|_| hot.next().is_none());
+    keys.extend(heat.clone());
     keys.push(FIDELITY.into());
+    let first: Vec<String> = other.into_iter().chain(heat).collect();
     // (the one part that the fluid is inside takes it along wherever it stands, and only gravity knows how it is turned)
     let names = part_names(case);
     let anywhere = case.fluid_inside() && names.len() == 1 && case.setup.physics.iter().all(|p| p.gravity.is_none());
@@ -426,7 +466,7 @@ pub fn inputs(case: &Case, size: Option<f64>) -> Vec<Input> {
     }
     // the numbers of the setup's objects, and of the mesh the solver runs on
     let setup = &case.setup;
-    let mut nodes: Vec<String> = vec![];
+    let mut nodes: Vec<String> = setup.solids.iter().map(|x| format!("solids/{}", x.name)).collect();
     for r in setup.regions.iter() {
         nodes.extend(r.boundaries.iter().filter(|b| case.on_mesh(b)).map(|b| format!("regions/{}/{}", r.name, b.name)));
         nodes.push(format!("regions/{}", r.name));
@@ -442,17 +482,19 @@ pub fn inputs(case: &Case, size: Option<f64>) -> Vec<Input> {
         nodes.push(mesh.clone());
     }
     // (numbers that this case's run does not read)
-    let heat = case.start_temperature().is_some();
+    let warm = case.start_temperature().is_some();
     let boils = setup.physics.iter().any(|p| p.cavitation.is_some() || p.evaporation.is_some());
     let steady = case.solver.method.run_kind() == fluidcraft::case::RunKind::Steady;
     // (a mass flow makes the speed of its inlet)
     let by_mass = |n: &str| setup.regions.iter().any(|r| r.boundaries.iter().any(|b| b.mass_flow.is_some() && n == format!("regions/{}/{}", r.name, b.name)));
     let idle = |n: &str, f: &str| match n.split_once('/') {
-        Some(("materials", _)) => !heat && (f.starts_with("thermal.") || f.starts_with("sutherland.")) || !boils && f == "vapour_pressure",
+        Some(("materials", _)) => !warm && (f.starts_with("thermal.") || f.starts_with("sutherland.")) || !boils && f == "vapour_pressure",
         Some(("physics", p)) => {
             let started = f == "time_step" || f == "initial_pressure" || f.starts_with("initial.");
             steady && started || f == "reference_pressure" && setup.physics.by_name(p).is_some_and(only_differences)
         }
+        // (what a solid stores counts while its temperature changes)
+        Some(("solids", _)) => steady && ["initial_temperature", "properties.value.density", "properties.value.specific_heat"].contains(&f),
         // (an imported mesh is as large as it is)
         Some(("regions", _)) => setup.file_mesh && f.starts_with("domain.") || f == "speed" && by_mass(n),
         _ => false,
@@ -463,14 +505,14 @@ pub fn inputs(case: &Case, size: Option<f64>) -> Vec<Input> {
             // (a direction is not a number to vary one component of)
             let inlet = has_speed(case) && is_main_inlet(case, &n);
             let fields = case.node_numbers(&n).into_iter().filter(|f| !f.starts_with("direction") && !(inlet && f == "speed") && !idle(&n, f));
-            keys.extend(fields.map(|f| format!("{n}/{f}")).filter(|k| Some(k) != other.as_ref()));
+            keys.extend(fields.map(|f| format!("{n}/{f}")).filter(|k| !first.contains(k)));
             seen.push(n);
         }
     }
     // the mesh's sizes from one plan of it, which reads the parts
     let sizes = sizes.iter().flatten().filter_map(|row| mesh_input(case, &mesh, row).ok());
     // (what the study is mostly of stands by itself, not among the numbers of its object)
-    let of_the_case = |i: Input| if Some(&i.key) == other.as_ref() { Input { group: String::new(), ..i } } else { i };
+    let of_the_case = |i: Input| if first.contains(&i.key) { Input { group: String::new(), ..i } } else { i };
     keys.iter().filter_map(|k| input(case, k, size).ok()).map(of_the_case).chain(sizes).collect()
 }
 

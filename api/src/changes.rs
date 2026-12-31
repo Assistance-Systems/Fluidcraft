@@ -10,7 +10,7 @@
 //! the units the person prefers. [`crate::recovery::diff`] is the whole list, as the case file has it.
 
 use crate::commands::{stl_part, stl_part_name_of};
-use crate::labels::{field_words, num, upper_first};
+use crate::labels::{field_words, num, upper_first, words_by_type};
 use crate::recovery::case_value;
 use crate::setupedit::rename_in_case;
 use crate::site::bearing;
@@ -20,7 +20,6 @@ use fluidcraft::parts::{LengthUnit, Part, PartSource};
 use fluidcraft::preflight::{level_of, set_level, Level};
 use fluidcraft_case::scene::DerivedPart;
 use fluidcraft_case::setup::{Phases, SetupKind};
-use fluidcraft_case::solid::HeatSource;
 pub(crate) use fluidcraft_case::units::shown;
 use fluidcraft_case::units::Dim;
 use fluidcraft_case::ObjectList;
@@ -469,7 +468,8 @@ impl Telling {
                 ("meshes", Some("base_size" | "cells")) => Bears::Cells,
                 _ => Bears::Solved,
             };
-            let changed = Changed { bears, ..told(&whose, field, d, &self.unit(d)) };
+            let (unit, called) = self.kind(d);
+            let changed = Changed { bears, ..told(&whose, field, d, &unit, called) };
             match by_object.iter_mut().find(|o| o.0 == whose) {
                 Some(o) => o.1.push(changed),
                 None => by_object.push((whose, vec![changed])),
@@ -486,26 +486,25 @@ impl Telling {
         }
     }
 
-    /// The SI unit of the numbers of a difference, where its name or its field tells.
-    fn unit(&self, d: &Differs) -> String {
+    /// The SI unit of the numbers of a difference, where its name or its place tells, and what the number is called where its
+    /// type says more than its name: the value of a wall's heat is a temperature or a heat flux.
+    fn kind(&self, d: &Differs) -> (String, Option<String>) {
         let name = setting(&d.path);
         let made_from = d.path.get(1).filter(|_| d.path[0] == "derived_parts" && matches!(name, "value" | "min" | "max"));
         if let Some(f) = made_from.and_then(|n| self.b.derived_parts.by_name(n)).and_then(DerivedPart::field) {
-            return field_unit(&self.b, &f.name, None);
+            return (field_unit(&self.b, &f.name, None), None);
         }
-        // the heat of a solid is that of all of it or of each m³
-        if d.path.iter().any(|k| k == "heat_source") {
-            let heat = |c: &Case| match c.setup.solids.iter().find(|x| d.path.contains(&x.name))?.heat_source? {
-                HeatSource::Total { .. } => Some(Dim::POWER),
-                HeatSource::PerVolume { .. } => Some(Dim::POWER_DENSITY),
-            };
-            return heat(&self.a).filter(|dim| heat(&self.b) == Some(*dim)).map(fluidcraft_case::params::unit_of).unwrap_or_default();
+        // what it is at its place, where both cases say the same: the heat of a solid is that of all of it or of each m³
+        let (_, field) = whose(&d.path);
+        let at = d.path.len() - field.len();
+        let (node, field) = (d.path[usize::from(d.path[0] == "setup").min(at)..at].join("/"), field.join("."));
+        let kind = |c: &Case| Some((c.number_dim(&node, &field)?, words_by_type(c, &node, &field)));
+        match (kind(&self.a), kind(&self.b)) {
+            // (a solid's heat source is called one in both ways that it is given)
+            (Some((a, words)), Some((b, _))) if a == b => (fluidcraft_case::params::unit_of(a), words.filter(|_| !field.starts_with("heat_source"))),
+            (Some(_), Some(_)) => (String::new(), None),
+            _ => (unit_of(name), None),
         }
-        // (a scalar has an expansion too, for each of its own units)
-        if name == "expansion" && d.path.iter().any(|k| k == "thermal") {
-            return fluidcraft_case::params::unit_of(Dim::EXPANSION);
-        }
-        unit_of(name)
     }
 
     /// Whether a difference bears on the answer, and was not told or made by another. `read` is what the values that are
@@ -685,6 +684,10 @@ fn differences(a: &Value, b: &Value, path: &mut Vec<String>, out: &mut Vec<Diffe
         // it follows from something else, or it is the same number, yours now
         (Some((_, true)), Some((_, true))) => return,
         (Some((x, _)), Some((y, _))) if x == y => return,
+        // numbers that share an origin (what a solid is made of): the ones that differ
+        (Some((x, _)), Some((y, _))) if x.is_object() && y.is_object() && mesh_length(x).or(mesh_length(y)).is_none() => {
+            return differences_in("value", x, y, path, out);
+        }
         (Some((_, true)), None) | (None, Some((_, true))) if a.is_null() || b.is_null() => return,
         (None, None) => {}
         _ => {
@@ -797,8 +800,9 @@ fn setting(path: &[String]) -> &str {
     path.iter().rev().find(|k| k.parse::<usize>().is_err()).or(path.last()).map_or("", |k| k)
 }
 
-/// A difference in words, `field` of the object `whose`; its numbers are in `unit`.
-fn told(whose: &str, field: &[String], d: &Differs, unit: &str) -> Changed {
+/// A difference in words, `field` of the object `whose`; its numbers are in `unit`, and it is `called` something else than its
+/// name where that is given.
+fn told(whose: &str, field: &[String], d: &Differs, unit: &str, called: Option<String>) -> Changed {
     let Some(last) = field.last() else {
         return Changed::said(match (&d.from, &d.to) {
             (None, _) => format!("{} added", upper_first(whose)),
@@ -811,7 +815,7 @@ fn told(whose: &str, field: &[String], d: &Differs, unit: &str) -> Changed {
         return Changed::said(format!("{} switched {}", upper_first(whose), if *on { "on" } else { "off" }));
     }
     // (the group of numbers a setting is kept in says nothing here, nor that a heat source has a value)
-    let said = field.iter().map(String::as_str).filter(|k| !matches!(*k, "numerics" | "controls" | "shape") && !(*k == "value" && field.len() > 1));
+    let said = field.iter().map(String::as_str).filter(|k| !matches!(*k, "numerics" | "controls" | "shape" | "properties") && !(*k == "value" && field.len() > 1));
     let said: Vec<&str> = said
         .map(|k| match k {
             "at" => "place",
@@ -820,7 +824,8 @@ fn told(whose: &str, field: &[String], d: &Differs, unit: &str) -> Changed {
             k => k,
         })
         .collect();
-    let what = upper_first(&format!("{} of {whose}", field_words(&if said.is_empty() { field.join(".") } else { said.join(".") })));
+    let called = called.unwrap_or_else(|| field_words(&if said.is_empty() { field.join(".") } else { said.join(".") }));
+    let what = upper_first(&format!("{called} of {whose}"));
     let name = setting(field);
     // the automatic cell size and number of layers of a mesh are written 0
     let automatic = |v: &Option<Value>| matches!(name, "base_size" | "prism_layers") && v.as_ref().and_then(Value::as_f64) == Some(0.0);
@@ -1140,6 +1145,20 @@ mod tests {
         assert_eq!(told_of(&five, &eight, Shape::Same), ["Heat source of solid \"Chip\" 5 → 8 W"]);
         assert_eq!(told_of(&each, &more, Shape::Same), ["Heat source of solid \"Chip\" 8 → 9e6 W/m³"]);
         assert_eq!(told_of(&five, &each, Shape::Same), ["Heat source type of solid \"Chip\" total → per volume", "Heat source of solid \"Chip\" 5 → 8"]);
+        // one of its material's numbers is told by its name, in its own unit
+        ok(&mut s, "parameter.add", json!({"name": "k", "value": "300 W/(m·K)"}));
+        let copper = s.case.clone();
+        ok(&mut s, "value.bind", json!({"node": "solids/Chip", "field": "properties.value.conductivity", "expression": "${k}"}));
+        assert_eq!(told_of(&copper, &s.case, Shape::Same), ["Conductivity of solid \"Chip\" 401 → 300 W/(m·K)"]);
+        // a wall's heat is called what it is there
+        let mut wall = |heat: Value| {
+            ok(&mut s, "boundary.thermal", json!({"region": "Tunnel", "name": "Ground", "thermal": heat}));
+            s.case.clone()
+        };
+        let (warm, warmer) = (wall(json!({"type": "temperature", "value": 300.0})), wall(json!({"type": "temperature", "value": 320.0})));
+        let (weak, strong) = (wall(json!({"type": "heat_flux", "value": 500.0})), wall(json!({"type": "heat_flux", "value": 800.0})));
+        assert_eq!(told_of(&warm, &warmer, Shape::Same), ["Temperature of boundary \"Ground\" 300 → 320 K"]);
+        assert_eq!(told_of(&weak, &strong, Shape::Same), ["Heat flux of boundary \"Ground\" 500 → 800 W/m²"]);
         // how much the air grows with its temperature is by the kelvin
         let mut grows = |by: f64| {
             let mut air = serde_json::to_value(s.case.setup.material("Air").unwrap()).unwrap();

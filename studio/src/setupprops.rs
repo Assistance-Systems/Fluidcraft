@@ -1515,13 +1515,15 @@ impl Panel<'_> {
 
     /// The field of the node's binding that row `key` shows (ƒx): a boundary's settings are its
     /// own fields; a physics' gravity, starting velocity and water level are `gravity`,
-    /// `initial.velocity` and `initial.level`.
+    /// `initial.velocity` and `initial.level`; what a solid is made of is in its properties.
     fn bind_field(&self, key: &str) -> String {
         match (&self.n, key) {
             (SetupNode::Boundary(..), k) => k.strip_prefix("kind.").unwrap_or(k).to_string(),
             (SetupNode::Physics(_) | SetupNode::Model(..), "gravity_vector") => "gravity".into(),
             (SetupNode::Physics(_) | SetupNode::Model(..) | SetupNode::Region(_), "velocity" | "level") => format!("initial.{key}"),
             (SetupNode::Physics(_) | SetupNode::Model(..), "molar_mass") => format!("equation_of_state.{key}"),
+            (SetupNode::Solid(_), "density" | "specific_heat" | "conductivity") => format!("properties.value.{key}"),
+            (SetupNode::Solid(_), "thickness") => format!("shape.{key}"),
             (_, k) => k.to_string(),
         }
     }

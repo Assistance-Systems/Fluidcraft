@@ -14,7 +14,7 @@
 
 use crate::case::{node_path, Case, CaseIssue, Kind, NodePath};
 use fluidcraft_case::params::{self, Binding, Problem, Values};
-use fluidcraft_case::units::Quantity;
+use fluidcraft_case::units::{Dim, Quantity};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 
@@ -203,6 +203,21 @@ impl Case {
         params::number_of(f).ok_or_else(|| format!("{field} of {node} is not a number"))
     }
 
+    /// The dimension of the number at `node`/`field`, when it is known: by its name ([`params::field_dim`]), else by its
+    /// type ([`Case::number_by_type`]).
+    pub fn number_dim(&self, node: &str, field: &str) -> Option<Dim> {
+        params::field_dim(node, field).or_else(|| self.number_by_type(node, field).map(|(d, _)| d))
+    }
+
+    /// What the number at `node`/`field` is, where a type beside it says so ([`params::by_type`]): its dimension, and what
+    /// it is called.
+    pub fn number_by_type(&self, node: &str, field: &str) -> Option<(Dim, &'static str)> {
+        let (root, rest) = root_of(node)?;
+        // (such a number stands in an object of its own)
+        let mut j = field.contains('.').then(|| self.root_json(root))?;
+        params::by_type(node_in(root, &mut j, rest, node).ok()?, field)
+    }
+
     /// The binding of `node`/`field`, if it follows an expression.
     pub fn binding(&self, node: &str, field: &str) -> Option<&Binding> {
         self.bindings.iter().find(|b| b.is_at(node, field))
@@ -231,7 +246,7 @@ impl Case {
             hint: e.hint,
             fixed: e.fixed,
         })?;
-        let want = params::field_dim(&b.node, &b.field);
+        let want = self.number_dim(&b.node, &b.field);
         params::fits(q, want).map_err(|m| BindingError {
             rule: "binding.dimension",
             message: m,
@@ -274,6 +289,12 @@ impl Case {
                         dirty.push(root);
                     }
                     changed.push(format!("{} {}", b.node, b.field));
+                }
+                // one of a solid's properties makes them all yours, as where one is typed: its material sets them else
+                if let Some((all, _)) = b.field.split_once(".value.") {
+                    if let Ok((_, all)) = target(self, &mut roots, &b.node, all) {
+                        params::keep(all);
+                    }
                 }
                 // a side of a region's domain with a length of its own makes all six yours, as where
                 // one is set: an automatic domain goes by its rule, whatever lengths it has
@@ -383,12 +404,22 @@ impl Case {
     /// The numbers of tree node `node` a binding can follow, as dotted field paths (`speed`,
     /// `direction.0`, `thermal.value`); none when there is no such node.
     pub fn node_numbers(&self, node: &str) -> Vec<String> {
+        self.node_quantities(node).into_iter().map(|(f, _)| f).collect()
+    }
+
+    /// [`Case::node_numbers`], each with its dimension where that is known ([`Case::number_dim`]).
+    pub fn node_quantities(&self, node: &str) -> Vec<(String, Option<Dim>)> {
         let Some((root, rest)) = root_of(node) else { return vec![] };
         if root == Root::Tunnel {
-            return TUNNEL_FIELDS.iter().map(|f| f.to_string()).collect();
+            return TUNNEL_FIELDS.iter().map(|f| (f.to_string(), params::field_dim(node, f))).collect();
         }
         let mut j = self.root_json(root);
-        node_in(root, &mut j, rest, node).map(|o| params::number_fields(o)).unwrap_or_default()
+        let Ok(o) = node_in(root, &mut j, rest, node) else { return vec![] };
+        let with_its_kind = |f: String| {
+            let dim = params::field_dim(node, &f).or_else(|| params::by_type(o, &f).map(|(d, _)| d));
+            (f, dim)
+        };
+        params::number_fields(o).into_iter().map(with_its_kind).collect()
     }
 
     /// Whether the object at a binding's node exists (its field may not).
@@ -440,7 +471,7 @@ impl Case {
             let i = if e.rule == "binding.target_missing" {
                 CaseIssue::warning(node, format!("{} follows {}, but {}", b.field, b.expression, e.message))
             } else {
-                let keeps = self.number_at(&b.node, &b.field).map(|x| format!("; it keeps {}", show_in(x, params::field_dim(&b.node, &b.field)))).unwrap_or_default();
+                let keeps = self.number_at(&b.node, &b.field).map(|x| format!("; it keeps {}", show_in(x, self.number_dim(&b.node, &b.field)))).unwrap_or_default();
                 CaseIssue::error(node, format!("{} follows {}: {}{keeps}", b.field, b.expression, e.message))
             };
             let mut i = i.rule(e.rule);
@@ -469,7 +500,7 @@ pub fn binding_tree_node(case: &Case, b: &Binding) -> NodePath {
 }
 
 /// A number in SI with the unit of its dimension: "12 m/s".
-pub fn show_in(si: f64, dim: Option<fluidcraft_case::units::Dim>) -> String {
+pub fn show_in(si: f64, dim: Option<Dim>) -> String {
     let u = dim.map(params::unit_of).unwrap_or_default();
     if u.is_empty() {
         params::show(si)
@@ -535,6 +566,38 @@ mod tests {
         // a file edited by hand: the numbers follow at once
         let edited = text.replace("expression = \"25 m/s\"", "expression = \"30 m/s\"");
         assert_eq!(Case::from_toml(&edited).unwrap().tunnel.speed, 30.0);
+    }
+
+    /// The heat a solid makes and what it is made of follow parameters as other numbers do, each in a unit of its own kind.
+    #[test]
+    fn a_solids_heat_and_material_follow_parameters() {
+        use fluidcraft_case::solid::{HeatSource, Solid};
+        let mut c = Case::default();
+        c.setup.solids.add(Solid { heat_source: Some(HeatSource::Total { value: 5.0 }), ..Solid::part("Chip", "Body", "Copper") });
+        let numbers = c.node_numbers("solids/Chip");
+        assert!(["heat_source.value", "properties.value.conductivity"].iter().all(|f| numbers.contains(&f.to_string())), "{numbers:?}");
+        c.parameters.add(Parameter::new("Q", "0.02 kW"));
+        c.parameters.add(Parameter::new("k", "200 W/(m*K)"));
+        bind(&mut c, "solids/Chip", "heat_source.value", "${Q}");
+        bind(&mut c, "solids/Chip", "properties.value.conductivity", "${k}");
+        assert_eq!(c.apply_bindings().len(), 2);
+        let chip = |c: &Case| c.setup.solids.by_name("Chip").unwrap().clone();
+        assert_eq!(chip(&c).heat_source, Some(HeatSource::Total { value: 20.0 }));
+        // one of its material's numbers makes them all yours: the material would set them again
+        let copper = Solid::part("Chip", "Body", "Copper").properties.value;
+        let now = chip(&c).properties;
+        assert_eq!((now.locked, now.value.conductivity, now.value.density), (true, 200.0, copper.density));
+        assert!(c.apply_bindings().is_empty(), "nothing changes the second time");
+
+        // watts are not what is made in each cubic metre
+        let q = Binding { node: "solids/Chip".into(), field: "heat_source.value".into(), expression: "${Q}".into() };
+        assert!(c.check_binding(&c.parameter_values(), &q).is_ok());
+        c.setup.solids.get_mut(0).unwrap().heat_source = Some(HeatSource::PerVolume { value: 1e6 });
+        let e = c.check_binding(&c.parameter_values(), &q).unwrap_err();
+        assert_eq!(e.rule, "binding.dimension");
+        assert!(e.message.contains("it is a power (W), and the field needs a power per volume (W/m³)"), "{e}");
+        let told = c.issues().into_iter().find(|i| i.rule == "binding.dimension").unwrap().message;
+        assert!(told.ends_with("; it keeps 1.000e6 W/m³"), "{told}");
     }
 
     /// One side of the domain that follows a parameter makes all six lengths yours: an automatic

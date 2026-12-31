@@ -213,6 +213,13 @@ pub(crate) fn field_words(field: &str) -> String {
     parts.join(" ")
 }
 
+/// What number `field` of `node` is called where its type says so and its name does not
+/// ([`Case::number_by_type`](fluidcraft::case::Case::number_by_type)): "heat flux", "temperature at the outside".
+pub(crate) fn words_by_type(case: &fluidcraft::case::Case, node: &str, field: &str) -> Option<String> {
+    let (_, words) = case.number_by_type(node, field)?;
+    Some(if field.starts_with("outside.") { format!("{words} at the outside") } else { words.to_string() })
+}
+
 /// The last name of a tree path: "regions/Tunnel/Inlet" → "Inlet".
 fn node_name(node: &str) -> String {
     node.rsplit('/').next().unwrap_or(node).to_string()

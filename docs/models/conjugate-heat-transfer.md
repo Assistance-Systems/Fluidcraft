@@ -34,6 +34,8 @@ equation switched on (*Physics > Heat and scalars*).
 
 Each solid has a material, a heat source (none, W/m³ or a total in W), a starting temperature
 (the physics' unless given) and, for a part, a conduction cell size (automatic unless given).
+A [parameter study](../user-guide.md#a-parameter-study) can vary its heat and its conductivity, and
+they can follow parameters of the case.
 
 The automatic size is twice the fluid's cells on the part and at most a quarter of its thinnest
 side. Where the part itself is thinner than that, its cells are made less across it, so that a fin
