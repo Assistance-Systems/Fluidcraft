@@ -17,7 +17,7 @@ use crate::site::bearing;
 use crate::surface_reports::{field_unit, worked_out_with};
 use fluidcraft::case::{Case, MeshKind, PolySource, RansModel, SolverMethod, TimeScheme};
 use fluidcraft::parts::{LengthUnit, Part, PartSource};
-use fluidcraft::preflight::{level_of, set_level, Level};
+use fluidcraft::preflight::{mesh_level, size_for, Level};
 use fluidcraft_case::scene::DerivedPart;
 use fluidcraft_case::setup::{Phases, SetupKind};
 pub(crate) use fluidcraft_case::units::shown;
@@ -391,7 +391,7 @@ impl Telling {
             (x, y) if x != y => {
                 self.tell("Solver", x.describe(), y.describe());
                 // with a mesh, a start and a run's length of its own, which can be of the same fidelity
-                if let (Some(from), Some(to)) = (level_of(&self.a), level_of(&self.b)) {
+                if let (Some(from), Some(to)) = (mesh_level(&self.a), mesh_level(&self.b)) {
                     self.level(from.label(), to);
                 }
                 (self.a.meshes, self.a.solver.mesh) = (self.b.meshes.clone(), self.b.solver.mesh.clone());
@@ -434,12 +434,12 @@ impl Telling {
             (self.a.meshes, self.a.solver.mesh, self.new_length) = (self.b.meshes.clone(), now, true);
             return;
         }
-        let (was, Some(now)) = (level_of(&self.a), level_of(&self.b)) else { return };
+        let (was, Some(now)) = (mesh_level(&self.a), mesh_level(&self.b)) else { return };
         if was == Some(now) {
             return;
         }
         self.level(was.map_or("cells of your own", |l| l.label()), now);
-        if set_level(&mut self.a, now).is_err() {
+        if size_for(&mut self.a, now).is_err() {
             // a sea's mesh plan has a level of its own
             self.a.meshes = self.b.meshes.clone();
             if let (Some(x), Some(y)) = (self.a.setup.regions.0.first_mut(), self.b.setup.regions.get(0)) {
@@ -935,6 +935,24 @@ mod tests {
         assert_eq!(both, ["Speed 20 → 25 m/s", "Fluid Air → Sea water", "Fidelity Standard → Draft"]);
     }
 
+    /// A cell size of your own is told beside the fidelity that the rest of the mesh has.
+    #[test]
+    fn a_cell_size_of_your_own_is_told_beside_the_fidelity() {
+        let by = |level: &str, walls: Option<&str>| {
+            let mut s = tunnel();
+            ok(&mut s, "case.level", json!({"level": level}));
+            if let Some(size) = walls {
+                ok(&mut s, "value.set", json!({"node": "meshes/Automated mesh", "field": "surface_size", "value": size}));
+            }
+            s.case.clone()
+        };
+        let told = |a: &Case, b: &Case| told_of(a, b, Shape::Same);
+        assert_eq!(told(&by("draft", Some("1 mm")), &by("final", Some("1 mm"))), ["Fidelity Draft → Final"]);
+        let back = "Surface size of mesh \"Automated mesh\" 0.001 m → automatic";
+        assert_eq!(told(&by("draft", Some("1 mm")), &by("final", None)), ["Fidelity Draft → Final", back]);
+        assert_eq!(told(&by("draft", Some("1 mm")), &by("draft", None)), [back]);
+    }
+
     /// The numbers are in the units the person prefers, as in the fields they were typed in.
     #[test]
     fn numbers_are_in_the_units_you_prefer() {
@@ -1151,14 +1169,16 @@ mod tests {
         ok(&mut s, "value.bind", json!({"node": "solids/Chip", "field": "properties.value.conductivity", "expression": "${k}"}));
         assert_eq!(told_of(&copper, &s.case, Shape::Same), ["Conductivity of solid \"Chip\" 401 → 300 W/(m·K)"]);
         // a wall's heat is called what it is there
+        let mut s = tunnel();
+        ok(&mut s, "energy.set", json!({"physics": "Fluid", "energy": {"initial_temperature": 293.15}}));
         let mut wall = |heat: Value| {
-            ok(&mut s, "boundary.thermal", json!({"region": "Tunnel", "name": "Ground", "thermal": heat}));
+            ok(&mut s, "boundary.thermal", json!({"region": "Tunnel", "name": "Part surface", "thermal": heat}));
             s.case.clone()
         };
         let (warm, warmer) = (wall(json!({"type": "temperature", "value": 300.0})), wall(json!({"type": "temperature", "value": 320.0})));
         let (weak, strong) = (wall(json!({"type": "heat_flux", "value": 500.0})), wall(json!({"type": "heat_flux", "value": 800.0})));
-        assert_eq!(told_of(&warm, &warmer, Shape::Same), ["Temperature of boundary \"Ground\" 300 → 320 K"]);
-        assert_eq!(told_of(&weak, &strong, Shape::Same), ["Heat flux of boundary \"Ground\" 500 → 800 W/m²"]);
+        assert_eq!(told_of(&warm, &warmer, Shape::Same), ["Temperature of boundary \"Part surface\" 300 → 320 K"]);
+        assert_eq!(told_of(&weak, &strong, Shape::Same), ["Heat flux of boundary \"Part surface\" 500 → 800 W/m²"]);
         // how much the air grows with its temperature is by the kelvin
         let mut grows = |by: f64| {
             let mut air = serde_json::to_value(s.case.setup.material("Air").unwrap()).unwrap();

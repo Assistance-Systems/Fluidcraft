@@ -4,7 +4,7 @@
 //! needs a look before the user commits to a long run.
 
 use eframe::egui::{self, Color32, RichText};
-use fluidcraft::case::CaseIssue;
+use fluidcraft::case::{Case, CaseIssue, RunKind};
 use fluidcraft::preflight::{duration, level_of, takes_level, Estimate, GpuFit, Level};
 use fluidcraft_api::cost::FvEstimate;
 use fluidcraft_api::mesh::MeshStatus;
@@ -176,12 +176,16 @@ pub fn level_picker(ui: &mut egui::Ui, s: &Session, mesh: Option<&MeshStatus>, e
                             Some(c) => format!("{}  ·  {}", l.label(), c.line()),
                             None => l.label().into(),
                         };
-                        if ui.selectable_label(current == Some(l), t).on_hover_text(level_tip(l, fv)).clicked() {
+                        if ui.selectable_label(current == Some(l), t).on_hover_text(level_tip(l, &s.case)).clicked() {
                             out = Some(Action::Level(l));
                         }
                     }
                     if current.is_none() {
-                        ui.weak(if fv { "Custom: the mesh has a base size of your own." } else { "Custom: you changed the grid or the run length." });
+                        ui.weak(if fv {
+                            "Custom: the mesh has a cell size of your own. A fidelity takes FluidCraft's."
+                        } else {
+                            "Custom: you changed the grid or the run length."
+                        });
                     }
                 })
                 .response
@@ -191,20 +195,23 @@ pub fn level_picker(ui: &mut egui::Ui, s: &Session, mesh: Option<&MeshStatus>, e
     out
 }
 
-/// What a level is for and what it sets.
-fn level_tip(l: Level, fv: bool) -> String {
-    let sets = if fv {
+/// What a level is for, and what it sets in `case`: its cells, and what its run goes on until.
+fn level_tip(l: Level, case: &Case) -> String {
+    let sets = if case.solver.method.is_fv() {
         let cells = match l {
             Level::Draft => "Cells twice the Standard size",
+            Level::Standard if case.fluid_inside() => "A base size of a sixteenth of the fluid's hydraulic diameter",
             Level::Standard => "A base size of a fifth of the part's length",
             Level::Final => "Cells half the Standard size",
         };
-        format!(
-            "{cells}. A steady run stops when the drag stays within {} % over 100 iterations and the rest of the force stands still too, after {} at most; one in time after {} flow-throughs.",
-            l.settles_within() * 100.0,
-            l.iterations(),
-            l.flow_throughs()
-        )
+        let until = case.headline_report().map(|r| {
+            let within = l.settles_within();
+            format!("when \"{}\" stays within {} %{}{} over 100 iterations, ", r.name, within * 100.0, case.share_of(&r.name), case.rest_within(&r.name, within))
+        });
+        match case.solver.method.run_kind() {
+            RunKind::Steady => format!("{cells}. The run stops {}after {} iterations at most.", until.unwrap_or_default(), l.iterations()),
+            _ => format!("{cells}. The run lasts {} flow-throughs.", l.flow_throughs()),
+        }
     } else {
         format!("{} cells across the part, {} flow-throughs.", l.cells(), l.flow_throughs())
     };
@@ -388,9 +395,9 @@ pub fn summary(ctx: &egui::Context, open: &mut bool, s: &Session, mesh: Option<&
         ui.add_space(8.0);
         ui.horizontal(|ui| {
             if takes_level(&s.case) {
-                let (now, fv) = (level_of(&s.case), s.case.solver.method.is_fv());
+                let now = level_of(&s.case);
                 for (l, cost) in Cost::of_levels(s, mesh).into_iter().filter(|(l, _)| Some(*l) != now) {
-                    let tip = [cost.map(|c| capital(&c.line())), Some(level_tip(l, fv))].into_iter().flatten().collect::<Vec<_>>().join(".\n");
+                    let tip = [cost.map(|c| capital(&c.line())), Some(level_tip(l, &s.case))].into_iter().flatten().collect::<Vec<_>>().join(".\n");
                     if ui.button(format!("Switch to {}", l.label())).on_hover_text(tip).clicked() {
                         out = Some(Action::Level(l));
                     }
@@ -475,6 +482,29 @@ mod tests {
         let node = "meshes/Automated";
         assert!(shown(CaseIssue::error(node, "too large")) && shown(CaseIssue::warning(node, "large")));
         assert!(!shown(CaseIssue::info(node, "a tip")) && shown(CaseIssue::info(node, "an old mesh").rule(OUT_OF_DATE)));
+    }
+
+    /// What a fidelity does is told of the case at hand: what is made for a pressure drop or a temperature does not end by a
+    /// drag.
+    #[test]
+    fn a_fidelity_says_what_the_run_goes_on_until() {
+        let mut s = Session::default();
+        let ok = |s: &mut Session, id: &str, p: Value| drop(fluidcraft_api::execute(s, id, p).unwrap_or_else(|e| panic!("{id}: {e}")));
+        ok(&mut s, "template.apply", json!({"inputs": {"template": "wind_tunnel", "speed": 5.0, "fluid": "Air"}}));
+        s.case.tunnel.stl = "parts/chip.stl".into();
+        let tip = level_tip(Level::Draft, &s.case);
+        let drag = "Cells twice the Standard size. The run stops when \"Drag coefficient\" stays within 1 % and the rest of the force within ";
+        assert!(tip.contains(drag) && tip.contains(" over 100 iterations, after 500 iterations at most."), "{tip}");
+        ok(&mut s, "energy.set", json!({"physics": "Fluid", "energy": {"initial_temperature": 293.15}}));
+        let solid = json!({"name": "Chip", "shape": {"type": "part", "part": "chip"}, "material": "Copper", "heat_source": {"type": "total", "value": 10.0}});
+        ok(&mut s, "solid.add", json!({ "solid": solid }));
+        ok(&mut s, "report.add", json!({"report": fluidcraft::case::Report::highest_temperature("Chip")}));
+        let tip = level_tip(Level::Final, &s.case);
+        let warm = "\"Highest temperature of Chip\" stays within 0.2 % of its change from the start temperature over 100 iterations, after 2000 iterations at most.";
+        assert!(tip.contains(warm), "{tip}");
+        s.case.setup.regions.get_mut(0).unwrap().domain = fluidcraft_case::setup::Domain::inside();
+        let tip = level_tip(Level::Standard, &s.case);
+        assert!(tip.contains("A base size of a sixteenth of the fluid's hydraulic diameter. The run stops "), "{tip}");
     }
 
     #[test]

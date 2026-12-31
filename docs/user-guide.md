@@ -106,10 +106,13 @@ With the [fluid inside the parts](models/internal-flow.md) the Standard base siz
 the fluid's hydraulic diameter, and the pressure drop takes the drag's place: a steady run stops when
 it has settled, and it is the answer in the box.
 
-A finite-volume run in time takes as many flow-throughs as the lattice's. With a base size, cells
-or a run length of your own the fidelity reads *Custom*. A block mesh or an imported mesh has the
-cells it was given, so it has none, and a steady run on it goes on as long as at Final. (STAR-CCM+:
-base size and stopping criteria; Fluent: mesh sizing and number of iterations.)
+A finite-volume run in time takes as many flow-throughs as the lattice's. With a cell size (base,
+surface, wake or minimum), cells or a run length of your own the fidelity reads *Custom*. Pick one
+and the sizes are FluidCraft's again: with a surface cell size of your own all three would have the
+same cells on the walls, and comparing them would tell you nothing. A size in percent of the base size
+goes along by itself, and so do the settings you gave single surfaces. A block mesh or an imported mesh
+has the cells it was given, so it has none, and a steady run on it goes on as long as at Final.
+(STAR-CCM+: base size and stopping criteria; Fluent: mesh sizing and number of iterations.)
 
 **What it costs** stands beside the fidelity: the cells, the time and the device, such as "about
 221 k cells, 2 to 23 min on the CPU". The span is for a steady run that stops when its answer has

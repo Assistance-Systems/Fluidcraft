@@ -12,7 +12,7 @@ use crate::report_table::{at_a_glance, number, Row, Trend};
 use crate::runs::{self, CaseRun};
 use crate::session::Session;
 use fluidcraft::case::{values_in, Case};
-use fluidcraft::preflight::{level_of, Level};
+use fluidcraft::preflight::{level_of, own_surface_size, Level};
 use fluidcraft::reports::gives_temperatures;
 use fluidcraft_case::results::{self, RunManifest};
 use fluidcraft_report::model::Light;
@@ -183,9 +183,11 @@ pub fn move_of(e: &Estimate) -> Option<String> {
 }
 
 /// Whether `other` solves what `r` does on other cells: only how fine they are differs, and with it how
-/// long the run was.
+/// long the run was. Where somebody gave both one size of cells on the walls, only the cells far from them
+/// differ, and that says little of the mesh.
 fn same_but_the_cells(r: &CaseRun, other: &CaseRun, names: &[&str]) -> bool {
-    r.changed_since(other, names).iter().all(|c| matches!(c.bears, Bears::Cells | Bears::Length))
+    let walls = own_surface_size(&r.case);
+    (walls.is_none() || walls != own_surface_size(&other.case)) && r.changed_since(other, names).iter().all(|c| matches!(c.bears, Bears::Cells | Bears::Length))
 }
 
 /// What the runs of the case say of how far the mesh decides the answer of `run`, one of them; none
@@ -355,6 +357,16 @@ mod tests {
         };
         assert!(same_but_the_cells(&by(&standard, "0.14.0"), &by(&draft, "0.14.0"), &[]));
         assert!(!same_but_the_cells(&by(&standard, "0.14.0"), &by(&draft, "0.13.0"), &[]));
+        // the cells on the walls have the size that somebody gave them: only those far from them are others
+        let walls = |r: &CaseRun, size: &str| {
+            let mut s = Session::default();
+            s.case = r.case.clone();
+            let mesh = format!("meshes/{}", s.case.solver.mesh);
+            execute(&mut s, "value.set", json!({"node": mesh, "field": "surface_size", "value": size})).unwrap();
+            CaseRun { case: s.case.clone(), ..r.clone() }
+        };
+        assert!(!same_but_the_cells(&walls(&standard, "2 mm"), &walls(&draft, "2 mm"), &[]));
+        assert!(same_but_the_cells(&walls(&standard, "5 %"), &walls(&draft, "5 %"), &[]));
     }
 
     #[test]
