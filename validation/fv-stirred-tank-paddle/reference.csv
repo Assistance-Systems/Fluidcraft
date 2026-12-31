@@ -1,0 +1,12 @@
+# Power number N_P = P/(rho N^3 d^5) of a paddle with two upright flat blades (d/D = 0.5, b/D = 0.1) in a round tank without baffles, filled as deep as it is wide, against the
+# Reynolds number Re = rho N d^2/mu. The values of a formula made from measurements by Kamei and others, Kagaku Kogaku Ronbunshu 21 (1995) 41-48, with the constants printed in table 1
+# (without baffles) of Y. Kato, Y. Tada, Y. Takeda, Y. Hirai and Y. Nagatsu, "Correlation of Power Consumption for Propeller and Pfaudler Type Impellers", J. Chem. Eng. Japan 42
+# (2009) 6-9. Worked out by `formula` in fv/tests/stirring_paddle.rs. In the thickest liquids N_P Re is one number: 36.4 by that formula, and 31.13 by eq. 9 of S. Hiraoka, I. Yamada,
+# N. Doi, H. Takeda, A. Kawai, Y. Usui and R. Ito, "General Correlation Method of Power Consumption in Agitated Vessels" (Nagoya Institute of Technology, 1974), made from what Nagata and
+# others measured with paddles of two blades (`thickest`).
+Re,N_P,N_P_thickest_Hiraoka
+1,36.45,31.13
+3,12.63,
+10,4.445,
+30,2.288,
+100,1.728,

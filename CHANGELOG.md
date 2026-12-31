@@ -20,6 +20,9 @@ format or the command layer. The Windows package carries the newest version's no
 - **Taylor's vortices, against published calculations** (`fv-taylor-vortices`): the rings that the fluid between a turning shaft and its casing rolls up
   into, which make the shaft harder to turn. On 48 cells across the gap the torque is within 0.2 % of the calculations of Moser and others (1983) and
   Marcus (1984), and the speed of the rings within 0.4 % of that of Jones (1985), or 1.6 % just above the threshold where they come.
+- **A paddle in thick liquids, against formulas made from measurements** (`fv-stirred-tank-paddle`): two flat blades in a round tank without
+  baffles. In the thickest liquid its power lies between the two published formulas, which are 15 % apart; in ten times thinner liquid it is 11 % under
+  the one that covers it, and in a hundred times thinner 6 % over.
 - **More parts that turn, against measurements.** A turbine of three blade rows joined by two mixing planes (`fv-utrc-turbine-stage`, measured for
   NASA): at three flows, on 238 000 cells, the force round the axis on each row is within 5 % of the measurement, and the air behind the rows
   within 4 % in speed and 1.5° in direction. The stirred tank (`fv-stirred-tank-rushton`) now also has a turbine that really turns past the

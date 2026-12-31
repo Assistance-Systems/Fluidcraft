@@ -1,0 +1,34 @@
+# Validation case definition. Read by `cargo xtask validate` and `cargo xtask catalog`.
+id = "fv-stirred-tank-paddle"
+title = "Paddle in a tank without baffles: power in thick to thinner liquids"
+
+[harness]
+solver = "fv"
+status = "partial"
+work_package = "VAL-MRF"
+tests = "Friction and pressure on flat blades that turn in a round tank, laminar, Reynolds number 1 to 100: power number against a formula made from measurements, on a slice of half a turn cut through the blades"
+doc = "VALIDATION.md#rotating-parts-a-paddle-in-thick-liquids"
+runner = "cargo-test"
+
+[[harness.run]]
+grid = "half-tank-15818"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "stirring_paddle"
+filter = "a_paddle_in_thick_liquid_takes_about_the_power_of_the_formula"
+
+[[harness.run]]
+grid = "half-tank-45888-three-liquids"
+tier = "standard"
+package = "fluidcraft-fv"
+test = "stirring_paddle"
+filter = "the_power_from_thick_to_thinner_liquid"
+ignored = true
+
+[setup]
+geometry = "round tank as deep as it is wide (D), a paddle of two upright flat blades without thickness halfway down, 0.5 D across and 0.1 D high, on a shaft of 0.06 D; half of it, cut through the blades"
+flow = "Re = rho N d^2/mu = 1, 10 and 100 with N turns a second and the paddle's diameter d"
+domain = "rotational periodic pair of 180 degrees on the cut, the surface as a symmetry plane"
+zone = "the whole tank in the frame that turns with the paddle (frozen rotor)"
+turbulence = "laminar"
+reports = "power number P/(rho N^3 d^5) from the torque on the paddle and its shaft, and from that on the tank"

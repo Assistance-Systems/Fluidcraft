@@ -108,6 +108,17 @@ Select the wall and set *Wall moves* to *Rotates about an axis*, with the *Rotat
 If the wall is not a surface of revolution about that axis (a blade, a cam), the run keeps only
 the part of its motion along the wall and warns: put a rotating zone around it instead.
 
+**Laminar flow in a whole ring** (a shaft in a round casing with nothing flowing through it): run
+it in time, or take a thin slice (5° or less) between rotational periodic sides. The steady solver
+gives every cell a time step of its own, about as long as the fluid takes to cross the cell, so all
+layers of the ring turn by the same angle in an iteration. In the real flow the layers slide past
+each other, and that wipes out a disturbance; in a steady run it does not, and from a Reynolds
+number of about 150 on (the shaft's surface speed and the width of the gap) the fluid leaves its
+circles after some hundred iterations. At 300, in a casing four times as wide as the shaft, the
+torque ended 8 to 25 % too high, depending on the mesh and on when the run stopped; in time it
+stays within 1 % of the exact one. Turbulent flow with k-ω SST keeps to its circles in a steady run
+too (tried at 12 000 and 150 000).
+
 The lattice Boltzmann solver turns such walls too, and slides them: the wheels of a car on its
 moving ground, a belt, a drum. Each of its small steps takes the wind less than a twentieth of a
 cell on, and a wall never more than a tenth, so a wall that goes more than twice as fast as the
@@ -448,6 +459,8 @@ blade is thinner than about one and a half of its surface cells
 * Walls that turn on their own in a laminar stream, against published calculations: `fv-cylinder-spinning` (lift and torque
   of a cylinder at three and four times the stream's speed, Mittal and Kumar 2003, Padrino and Joseph 2006) and
   `fv-wheel-rolling` (drag and moment of a wheel that rolls or slides along a moving ground, Terrington et al. 2023 and 2025).
+* A paddle in thick liquids, laminar, on half a tank cut through its blades: `fv-stirred-tank-paddle` (power number against two formulas made from
+  measurements, Kamei et al. 1995 and Hiraoka et al. 1974).
 * `fv-taylor-vortices`: the rings that a turning shaft throws out into the gap round it above a Reynolds number of 68 (their speed after Jones 1985, the
   torque after Moser et al. 1983 and Marcus 1984).
 * A sliding mesh against measurements: `fv-stirred-tank-rushton` turns the turbine past the baffles

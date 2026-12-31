@@ -3778,6 +3778,30 @@ measured, and the water at the shaft stands 34 mm under the still level instead 
 Reynolds stress model do not make up for it, since they do not take the turning of the zone's frame yet:
 tried on 21 000 cells they give 2.6 and 2.2. Status: partial.
 
+### Rotating parts: a paddle in thick liquids
+
+Two flat blades on a shaft stir a round tank without baffles, in a liquid as thick as syrup and in two that are ten and a hundred times thinner. Thick liquid takes the power that friction
+asks for, and the power number falls as one over the Reynolds number; the thinner it is, the more of the power goes into throwing it outwards and round the tank. Kamei and others (1995) made a
+formula for that from measurements with paddles of many sizes, from thick to thin liquids ([Kato and others 2009](https://nitech.repo.nii.ac.jp/record/5419/files/Kato_2009_JChemEngJPN_1.pdf), table 1),
+and Hiraoka and others one for the thickest liquids alone, from the measurements of Nagata and others with paddles of two blades ([Hiraoka and others 1974](https://nitech.repo.nii.ac.jp/record/1893/files/bnit1975_239.pdf), eq. 9).
+Here the paddle is half as wide as the tank and a tenth of it high. Case files: [`validation/fv-stirred-tank-paddle/`](validation/fv-stirred-tank-paddle/), test
+`fv/tests/stirring_paddle.rs`: half of the tank, cut through the blades and joined as a rotational periodic pair, laminar and steady in the frame that turns with the paddle.
+
+The power number N_P = P/(ρN³d⁵) of blades and shaft, with what it is off the formula of Kamei and others:
+
+| Re = ρNd²/μ | 15 818 cells | 45 888 cells | 125 460 cells | Kamei and others | Hiraoka and others |
+|---|---|---|---|---|---|
+| 1 | 31.8 (−13 %) | 32.5 (−11 %) | 32.9 (−10 %) | 36.4 | 31.1 |
+| 10 | 3.89 (−12 %) | 3.97 (−11 %) | 4.02 (−9 %) | 4.45 | |
+| 100 | 1.86 (+8 %) | 1.83 (+6 %) |  | 1.73 | |
+
+In the thickest liquid the calculation lies between the two formulas, which are 15 % apart. From Re 1 to Re 10, where the liquid begins to be thrown outwards, the first has N_P Re rise by 22 %, and so has the calculation.
+At Re 100, where most of the power goes into that flow, it is 6 to 8 % over the formula. The three grids point to about 33.6 at Re 1 and 4.1 at Re 10 for endlessly fine cells: 7 to 8 % under the formula of Kamei and others, and at Re 1 8 % over that of Hiraoka and others. The blades have no thickness and end in sharp edges, where the friction grows without bound, so finer cells still add a little:
+3 mm instead of 6 mm at the edges alone 1 %. The tank's wall and bottom take up 2 to 6 % less than blades and shaft put in.
+
+A steady run's answer hangs a little on how hard its iterations are damped, on cells of this size: with a momentum relaxation of 0.9 instead of the usual 0.6 the power is 3.3 to 3.6 % lower on
+15 818 cells, 2.4 to 2.5 % on 45 888 and 1.7 % on 125 460 (Re 1). Status: partial.
+
 ### Rotating parts: a ship propeller in open water (DTMB P4119)
 
 Three blades without skew or rake, D = 0.3048 m, the usual first test of a propeller calculation.
@@ -4256,6 +4280,7 @@ since.
 | Turning and sliding walls | `fv-wheel-rolling` | Terrington, Thompson & Hourigan (2023; 2025), J. Fluid Mech. | Drag, lift and moment of a wheel that rolls or slides along the ground, in two dimensions and as wide as it is high | **Validated**: in two dimensions drag and lift within 2.4 % of two calculations at Re 60, and at Re 100, where it sheds vortices, the means within 0.2 % and their rhythm too; as wide as high, drag +2 and moment +5 %, most likely because the published formula counts the friction on the flat ends for less than its own definitions ask; see [the wheel](#rotating-parts-a-wheel-that-rolls-along-the-ground) |
 | Turning walls | `fv-taylor-vortices` | Jones (1985); Moser, Moin & Leonard (1983), J. Comput. Phys.; Marcus (1984), J. Fluid Mech. | Speed of the rings between a shaft and its casing, and the torque they cost, at five Reynolds numbers from 72 to 150 | **Validated**: on 48 cells across the gap the speed within 0.4 % of the calculations, just above the threshold within 1.6 %, and the torque within 0.2 %; see [the rings](#rotating-parts-taylors-vortices-between-a-shaft-and-its-casing) |
 | Rotating zone (frozen rotor, sliding mesh) | `fv-stirred-tank-rushton` | Rutherford et al. (1996), Trans. IChemE 74 A; Kysela et al. (2014), Chem. Process Eng. 35 | Power number against the blades' thickness; radial speed of the impeller's stream | **Partial**: power number +3 %, −4 % and −15 % for thick, middle and thin blades; −2 % with the middle blades turning past the baffles on a sliding mesh, and −13 to +19 % in the speed of the stream from them; see [the tank](#rotating-parts-a-stirred-tank-rushton-turbine) |
+| Rotating zone (frozen rotor, laminar) | `fv-stirred-tank-paddle` | Kamei et al. (1995), as printed by Kato et al. (2009), J. Chem. Eng. Japan 42; Hiraoka et al. (1974) | Power of a flat-bladed paddle in a tank without baffles, from thick to thinner liquids (Re 1 to 100) | **Partial**: on 45 888 cells the power number is 11 % under the formula for all liquids at Re 1 and 10 and 6 % over it at Re 100; at Re 1 it is 4 % over the formula for the thickest liquids alone; see [the paddle](#rotating-parts-a-paddle-in-thick-liquids) |
 | Rotating zone (frozen rotor, sliding mesh) | `fv-centrifugal-pump` | Ubaldi, Zunino, Barigozzi & Cattanei (1996), J. Turbomach. 118 (ERCOFTAC) | Impeller outlet flow, head | Not validated yet: set-up skeleton, data to be typed in |
 | Conjugate heat transfer | `fv-cht-composite-wall` | Exact 1D conduction through a composite wall, Incropera & DeWitt (2007) §3.1.2 | Interface temperatures and heat flux | **Verified** (heat flow within 1e-6, interface temperature within 1e-5 K) |
 | Conjugate heat transfer between solids | `fv-cht-contact` | Exact resistances in series, flat and round, Incropera & DeWitt (2007) §3.1.4 and §3.3.1 | Heat flow and the step in temperature across a joint | **Verified** (flat: heat flow within 1e-6, the step within 1e-5 K; round: heat flow −0.08 %) |
