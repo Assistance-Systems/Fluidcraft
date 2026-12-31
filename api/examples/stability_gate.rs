@@ -261,7 +261,7 @@ fn run_case(c: &Case, out_dir: &Path, steps_override: Option<usize>) -> Result<O
         &mut s,
         "object.set",
         json!({"kind": "mesh", "name": mesh, "object": {"type": "polyhedral", "source": "automated", "base_size": c.base, "prism_layers": c.layers,
-            "controls": {"surface_size": {"metres": c.surface}, "wake_size": {"metres": 2.0 * c.surface}}}}),
+            "controls": {"surface_size": {"metres": c.surface}, "wake_size": {"metres": 2.0 * c.surface}, "no_prism_layers": c.layers == 0}}}),
     )?;
     ok(&mut s, "report.add", json!({"report": {"name": "Drag", "type": "force", "direction": [1, 0, 0], "surfaces": ["Part/*"]}}))?;
     ok(&mut s, "report.add", json!({"report": {"name": "Cells", "type": "system", "quantity": "cell_count"}}))?;
