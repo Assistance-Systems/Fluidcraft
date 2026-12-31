@@ -3445,7 +3445,6 @@ fn cht(f: &Facts, v: &mut Vec<Issue>) {
     }
 }
 
-/// A duration in the unit that reads best.
 /// How much cooler a part that makes heat would be if it radiated as a black surface, where that is 5 K or more and a tenth of how
 /// far it is over the gas.
 fn radiation_left_out(f: &Facts, s: &SolidFacts) -> Option<(Severity, String)> {
@@ -3484,6 +3483,7 @@ fn if_it_radiated(hot: f64, gas: f64, h: f64, open: f64) -> f64 {
     lo
 }
 
+/// A duration in the unit that reads best.
 fn duration(t: f64) -> String {
     if t < 120.0 {
         format!("{} s", short(t))
