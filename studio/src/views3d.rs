@@ -476,7 +476,7 @@ pub fn geometry_drawing(part: &PartShown, tunnel: (V3, V3)) -> Drawing {
     let mut d = Drawing { primitives, ..Default::default() };
     d.fit_bounds();
     let near = ([a0[0], lo[1], lo[2]], hi);
-    d.focus = Some(near).filter(|_| longest(tunnel) > 3.0 * longest(near));
+    d.focus = (longest(tunnel) > 3.0 * longest(near)).then_some(near);
     d
 }
 

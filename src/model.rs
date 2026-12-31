@@ -1155,7 +1155,7 @@ impl Case {
         let material = match &p.phases {
             Phases::Single { material } => material,
             // (whose solver goes by the speed of a velocity inlet, also of one with a mass flow)
-            Phases::FreeSurface { liquid, .. } => Some(liquid).filter(|_| b.mass_flow.is_none())?,
+            Phases::FreeSurface { liquid, .. } => b.mass_flow.is_none().then_some(liquid)?,
         };
         let density = self.setup.material(material)?.density;
         let made = self.inside()?.ok()?;

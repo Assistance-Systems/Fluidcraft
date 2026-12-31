@@ -91,7 +91,7 @@ fn a_run_likely_takes_as_long_as_the_one_before_it() {
     assert!(time(&first).contains(" to ") && first["estimate"]["like"].is_null(), "{first}");
     let study = |s: &mut Session| {
         let p = execute(s, "study.plan", json!({"parameters": [{"key": "speed", "values": [31.0, 47.0]}]})).unwrap().json;
-        let each = p["variants"].as_array().unwrap().iter().map(|v| time(v)).collect::<Vec<_>>();
+        let each = p["variants"].as_array().unwrap().iter().map(&time).collect::<Vec<_>>();
         (time(&p), each)
     };
     let (in_all, each) = study(&mut s);

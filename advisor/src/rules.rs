@@ -3458,7 +3458,7 @@ fn radiation_left_out(f: &Facts, s: &SolidFacts) -> Option<(Severity, String)> {
     let surface = r.gas + r.flux / h;
     let cooler = surface - if_it_radiated(surface, r.gas, h, r.open);
     // (among several parts the one that makes the heat is hotter than the surface they have together)
-    let hot = ran.or(Some(surface).filter(|_| r.alone))?;
+    let hot = ran.or(r.alone.then_some(surface))?;
     let share = cooler / (hot - r.gas);
     (cooler >= 5.0 && share >= 0.1).then(|| {
         let has = if ran.is_some() { format!("the run has solid \"{}\" at {:.0}", s.name, In(hot, "K")) } else { format!("the flow alone would leave solid \"{}\" at about {:.0}", s.name, In(hot, "K")) };
