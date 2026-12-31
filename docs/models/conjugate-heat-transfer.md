@@ -21,6 +21,9 @@ resistance of the joint between them.
 It runs with the pressure-based finite-volume solver, steady or transient, with the energy
 equation switched on (*Physics > Heat and scalars*).
 
+[Tutorial 4](../tutorials/04-heat-sink.md) does it step by step with a chip and its heat sink, from the first run
+to how much air it takes.
+
 ## Two kinds of solid
 
 * **The inside of a part.** The part must be closed. FluidCraft meshes its inside for
