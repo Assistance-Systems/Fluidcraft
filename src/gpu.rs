@@ -1230,6 +1230,60 @@ pub fn probe_adapter() -> Result<AdapterProbe, String> {
 mod tests {
     use super::*;
 
+    /// Whether the compiler of DirectX 12 can reach every place that `src` writes to. It takes no write to a component of a vector, or
+    /// into an array within a struct, at a place that it does not know when it compiles: it has the whole loop round it unrolled, and
+    /// gives up where it cannot tell how long that is. (Vulkan and Metal take them all, so no other test here shows it.)
+    fn in_reach_of_directx(src: &str, what: &str) {
+        use wgpu::naga::valid::{Capabilities, FunctionInfo, ValidationFlags, Validator};
+        use wgpu::naga::{AddressSpace, Block, Expression, Function, Handle, Module, Statement, TypeInner};
+        let module = wgpu::naga::front::wgsl::parse_str(src).unwrap_or_else(|e| panic!("{what}: {}", e.emit_to_string(src)));
+        let info = Validator::new(ValidationFlags::all(), Capabilities::all()).validate(&module).unwrap();
+        fn holds(m: &Module, i: &FunctionInfo, at: Handle<Expression>) -> Option<TypeInner> {
+            match i[at].ty.inner_with(&m.types) {
+                TypeInner::Pointer { space: AddressSpace::Storage { .. }, .. } => None,
+                TypeInner::Pointer { base, .. } => Some(m.types[*base].inner.clone()),
+                _ => None,
+            }
+        }
+        fn look(m: &Module, f: &Function, i: &FunctionInfo, block: &Block, out: &mut Vec<String>) {
+            for s in block.iter() {
+                match s {
+                    Statement::Block(b) => look(m, f, i, b, out),
+                    Statement::If { accept, reject, .. } => [accept, reject].into_iter().for_each(|b| look(m, f, i, b, out)),
+                    Statement::Switch { cases, .. } => cases.iter().for_each(|c| look(m, f, i, &c.body, out)),
+                    Statement::Loop { body, continuing, .. } => [body, continuing].into_iter().for_each(|b| look(m, f, i, b, out)),
+                    Statement::Store { pointer, .. } => {
+                        let (mut at, mut picked) = (*pointer, false);
+                        loop {
+                            at = match f.expressions[at] {
+                                Expression::Access { base, .. } => {
+                                    let vector = matches!(holds(m, i, base), Some(TypeInner::Vector { .. } | TypeInner::Matrix { .. }));
+                                    if vector {
+                                        out.push(format!("a component of a vector in {:?}", f.name));
+                                    }
+                                    picked = true;
+                                    base
+                                }
+                                Expression::AccessIndex { base, .. } => {
+                                    if picked && matches!(holds(m, i, base), Some(TypeInner::Struct { .. })) {
+                                        out.push(format!("a place in an array within a struct in {:?}", f.name));
+                                    }
+                                    base
+                                }
+                                _ => break,
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let mut out = vec![];
+        module.functions.iter().for_each(|(h, f)| look(&module, f, &info[h], &f.body, &mut out));
+        module.entry_points.iter().enumerate().for_each(|(k, e)| look(&module, &e.function, info.get_entry_point(k), &e.function.body, &mut out));
+        assert!(out.is_empty(), "{what}: writes that DirectX 12 does not take: {out:?}");
+    }
+
     /// Whether `src` is valid WGSL with the entry point `entry` (checked without a GPU).
     fn validates(src: &str, entry: &str, what: &str) {
         use wgpu::naga::valid::{Capabilities, ValidationFlags, Validator};
@@ -1348,6 +1402,8 @@ mod tests {
                         let what = format!("{collision:?}, {precision:?}, {things} things, by thing {soa}");
                         passes.iter().chain(&levels).for_each(|pass| validates(&carried::source(&s, soa), pass, &what));
                         validates(&wall_law::carrying(&s, soa), "bring", &what);
+                        in_reach_of_directx(&carried::source(&s, soa), &what);
+                        in_reach_of_directx(&wall_law::carrying(&s, soa), &what);
                     }
                 }
             }

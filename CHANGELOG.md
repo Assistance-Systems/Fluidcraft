@@ -49,8 +49,8 @@ From one answer to a choice: runs side by side, studies of any number in the cas
   also as quick as it is light, down to a quarter of the density of the air: a plume swings and breaks up, and a jet of light
   gas leaves its mouth with its real speed. Where a plume rises, the turbulence model counts only what the shear has over its
   own mean in time (the shear-improved Smagorinsky model), and so does not take the smooth edge of the plume for eddies. A plume
-  in still air draws in too little air yet: over a gas burner of 57.5 kW it is 11 to 41 % too warm and rises between 2 % too
-  slowly and 23 % too fast, 1 to 2.6 m up (`lbm-fire-mccaffrey-plume`). See [Fires on the
+  in still air draws in too little air yet: over a gas burner of 57.5 kW it is between 7 % too cold and 49 % too warm, and rises
+  between 18 % too slowly and 28 % too fast, 1 to 2.6 m up (`lbm-fire-mccaffrey-plume`). See [Fires on the
   lattice](docs/models/lattice-gas.md#fires).
 - **Still air in one step.** A fire in the open on a calm day, a warm machine, gas that leaks: they need no wind, but a new
   case is a wind tunnel, and an inlet at 0 m/s was an error with no way on. **Let the air stand still**, on the region's menu
@@ -149,6 +149,9 @@ From one answer to a choice: runs side by side, studies of any number in the cas
 - **A case opened again is judged by its last run.** It stands on the validity ladder where the run left it, *Valid simulation* or *Verified* when its checks passed, the advice speaks of what the run showed, and a Draft offers the run at Standard. It read *Ready to run*, beside the answer of a run that had ended.
 - The examples open from a copy in your Documents folder on Linux in other languages too, where it has another name (*Dokumenter*). The copies went to the folder for temporary files, and the results of a case never saved to the folder Studio was started in. Without such a folder both go to your home folder.
 - **A setting that is only switched on is told as a change.** What was changed between two runs left out gusts and the correction for curvature when they were switched on as they come, so two runs with different answers looked like the same case.
+- **A fire's CO is told apart from CO that the air carries.** Where a mixture has CO of its own, both it and the fire's own
+  were shown as *CO concentration*, and a probe or a report asked for that name read the carried gas alone: it could show zero
+  in smoke full of CO. The fire's own is *Fire CO concentration* there, as its CO₂ already was, and in both solvers.
 - **A box in the middle of a lattice tunnel is alike on both sides in the cells too.** With the sides of the tunnel at some
   distances from it, its own sides lay right on a row of cells: the row was in the box on one side and not on the other, and
   the flow round it leaned to one. A part in the middle has whole cells on each side now.

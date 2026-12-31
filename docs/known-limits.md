@@ -157,8 +157,8 @@ have to find them by trial. Each one is checked against the code or the docs of 
   density of the surroundings. Helium, hydrogen and flames of more than 900 °C start a little too slowly
   close to where they come out. With the Boussinesq model all of it has the inertia of the surroundings.
 * The plume over a [fire on the lattice](models/lattice-gas.md#fires) draws in too little air where the air is still. With eight
-  cells to D* it is 11 to 41 % too warm and rises between 2 % too slowly and 23 % too fast over a gas burner
-  ([validation](../validation/lbm-fire-mccaffrey-plume/README.md)), so its smoke is too thick right over the fire.
+  to ten cells to D* it is between 7 % too cold and 49 % too warm, and rises between 18 % too slowly and 28 % too fast, over
+  a gas burner ([validation](../validation/lbm-fire-mccaffrey-plume/README.md)), so its smoke is too thick right over the fire.
 * [Finer cells round a part](models/lattice-refinement.md) on the lattice are boxes inside each other, not cells
   that follow its surface, and a run with them saves nothing to go on from. With fewer than eight of the
   largest cells across the part its drag is about half a per cent off. Just inside a box a wind over rough
