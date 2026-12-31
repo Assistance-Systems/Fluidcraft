@@ -4491,8 +4491,8 @@ impl Setup {
                 BoundaryKind::Outlet { pressure } => In(pressure, "Pa").to_string(),
                 BoundaryKind::CalmSea { level, .. } => format!("level {}", In(level, "m")),
                 BoundaryKind::FreeStream { mach, .. } => format!("Mach {mach}"),
-                BoundaryKind::MassFlowInlet { mass_flow_rate, .. } => format!("{mass_flow_rate} kg/s"),
-                BoundaryKind::VolumeFlowInlet { volume_flow_rate, .. } => format!("{volume_flow_rate} m³/s"),
+                BoundaryKind::MassFlowInlet { mass_flow_rate, .. } => In(mass_flow_rate, "kg/s").to_string(),
+                BoundaryKind::VolumeFlowInlet { volume_flow_rate, .. } => In(volume_flow_rate, "m³/s").to_string(),
                 BoundaryKind::TotalPressureInlet { total_pressure, .. } => format!("{} total pressure", In(total_pressure, "Pa")),
                 BoundaryKind::Outflow { split } => format!("split {split}"),
                 _ => String::new(),
@@ -9057,7 +9057,10 @@ mod tests {
         // an inlet with a direction, whose flow is not known, gets its own values back
         let askew = BoundaryKind::inlet(33.0, [1.0, 0.1, 0.0]);
         give(&mut s, askew.clone());
-        assert_eq!(to(&mut s, BoundaryType::VolumeFlowInlet, None).0, volume(0.012, Some([0.0, 1.0, 0.0])));
+        let mut litres = crate::units::Preferred::default();
+        litres.set("volume flow", "L/min").unwrap();
+        let back = crate::units::preferring(litres, || to(&mut s, BoundaryType::VolumeFlowInlet, None));
+        assert_eq!(back, (volume(0.012, Some([0.0, 1.0, 0.0])), "720 L/min".into(), "the boundary's own last volume flow inlet values".into()));
         assert_eq!(to(&mut s, BoundaryType::Inlet, at(6.0)), (askew, "33 m/s along (1, 0.1, 0)".into(), own.into()));
         // and the other types have nothing to do with how much came in
         assert_eq!(to(&mut s, BoundaryType::TotalPressureInlet, at(3.0)).0, BoundaryKind::TotalPressureInlet { total_pressure: 100.0, direction: None, temperature: None });
