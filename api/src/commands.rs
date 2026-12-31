@@ -4517,6 +4517,9 @@ fn run_resume(s: &mut Session, p: RunResume) -> Result<Output, ApiError> {
             (info.path, info.step, info.time, damaged)
         }
     };
+    if let Some(why) = s.meshed_otherwise(&file) {
+        return Err(state(why));
+    }
     let budget = p.steps.map_or(crate::run::Budget::Criteria, crate::run::Budget::Exactly);
     if budget.criteria() {
         // a run past its limit already would end before its first step, and one that has settled soon after

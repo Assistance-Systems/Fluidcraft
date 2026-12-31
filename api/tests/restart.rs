@@ -358,6 +358,32 @@ fn a_refined_lattice_says_why_it_cannot_continue_instead_of_picking_another_grid
     assert!(!s.refined_lattice());
 }
 
+/// The flow of a run does not fit another mesh. That is said before the new mesh is made, with what was changed and how to
+/// give the case that run's set-up back. (It came when the mesh was there, minutes later on a fine one, and told neither.)
+#[test]
+fn a_run_on_another_mesh_says_what_was_changed_and_how_to_get_its_set_up_back() {
+    let dir = std::env::temp_dir().join(format!("fluidcraft-api-restart-mesh-{}", std::process::id()));
+    let mut s = ball(&dir, 3);
+    run(&mut s, "run.start", json!({}));
+    execute(&mut s, "object.patch", json!({"kind": "mesh", "name": "Block", "path": "cells", "value": [12, 5, 5]})).unwrap();
+    let refused = |s: &mut Session, p: Value| execute(s, "run.resume", p).expect_err("another mesh").message;
+    let why = refused(&mut s, json!({"run": 1, "steps": 2}));
+    assert!(why.starts_with("run 1 had another mesh than the case has now, and its flow does not fit there. Changed since: Cells of mesh \"Block\" "), "{why}");
+    assert!(why.contains("(10, 5, 5) → (12, 5, 5). To go on with it, give the case its set-up back: version.restore {\"name\": \"run 1\"}, or "), "{why}");
+    assert!(why.ends_with(". With the case as it is now, start a new run (run.start)"), "{why}");
+    // the same for its file, and no run was begun
+    let file = s.latest_restart(Some(1)).unwrap().1.path;
+    assert_eq!(refused(&mut s, json!({"file": file})), why);
+    assert_eq!(execute(&mut s, "results.list", json!({})).unwrap().json["runs"].as_array().unwrap().len(), 1);
+    // with its set-up it goes on, and with another speed on the same mesh too
+    execute(&mut s, "version.restore", json!({"name": "run 1"})).unwrap();
+    execute(&mut s, "case.set", json!({"speed": 1.2})).unwrap();
+    let g = run(&mut s, "run.resume", json!({"run": 1, "steps": 2}));
+    assert_eq!(g["manifest"]["steps"], 5, "{g}");
+    assert!(g["manifest"]["resumed_from"].as_str().unwrap().contains("restart-0000000003"), "{g}");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 /// Stop a run, change its turbulence model and continue: velocity and pressure carry over, the new model's fields are
 /// estimated from the old model's (STAR-CCM+'s "change the model and go on"), and the run goes on without a crash.
 #[test]
