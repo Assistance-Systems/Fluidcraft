@@ -947,6 +947,19 @@ impl Simple {
         })
     }
 
+    /// The cells on the two sides of a face where one of them takes under [`GREEN_GAUSS_BELOW`] of the way between the centres: they
+    /// take the Green-Gauss pressure gradient ([`Simple::pressure_gradient`]).
+    fn green_gauss_cells(&self) -> Vec<usize> {
+        let (own, nb) = (self.m.mesh.owner(), self.m.mesh.neighbour());
+        let mut cells: Vec<usize> = (0..self.m.n_internal())
+            .filter(|&f| self.m.weight[f] < GREEN_GAUSS_BELOW || self.m.weight[f] > 1.0 - GREEN_GAUSS_BELOW)
+            .flat_map(|f| [own[f], nb[f]])
+            .collect();
+        cells.sort_unstable();
+        cells.dedup();
+        cells
+    }
+
     /// Pressure gradient for the momentum equation: least squares. (The conservative
     /// skew-corrected Green–Gauss gradient diverged on triangles; see the notes in VALIDATION.md.)
     fn pressure_gradient(&self) -> Vec<V3> {
@@ -960,15 +973,11 @@ impl Simple {
         // trailing edge from the third iteration, a car's roof edges; steady runs broke down at step 30 to
         // 60, 2026-12-31). The two cells' gradients come from the sum of the pressure on their faces instead,
         // where the thin cell counts by its face.
-        if self.m.weight.iter().take(self.m.n_internal()).any(|&w| w < GREEN_GAUSS_BELOW || w > 1.0 - GREEN_GAUSS_BELOW) {
+        let cells = self.green_gauss_cells();
+        if !cells.is_empty() {
             let gg = grad::green_gauss(&self.m, &self.p);
-            let (own, nb) = (self.m.mesh.owner(), self.m.mesh.neighbour());
-            for f in 0..self.m.n_internal() {
-                let w = self.m.weight[f];
-                if w < GREEN_GAUSS_BELOW || w > 1.0 - GREEN_GAUSS_BELOW {
-                    g[own[f]] = gg[own[f]];
-                    g[nb[f]] = gg[nb[f]];
-                }
+            for c in cells {
+                g[c] = gg[c];
             }
         }
         g
@@ -998,7 +1007,12 @@ impl Simple {
             })
             .collect();
         // the operator of the cells' pressure gradient (see `iterate`)
-        let cell = self.density.as_ref().and_then(|d| d.rebuild_face_force(m, &self.p, &face)).unwrap_or_else(|| grad::least_squares_of_faces(m, &self.p, &face));
+        let mut cell = self.density.as_ref().and_then(|d| d.rebuild_face_force(m, &self.p, &face)).unwrap_or_else(|| grad::least_squares_of_faces(m, &self.p, &face));
+        // the cells whose pressure gradient is the Green-Gauss one hold the force of their own: what a pressure that
+        // balances a uniform force has as gradient there
+        for c in self.green_gauss_cells() {
+            cell[c] = given[c];
+        }
         Some(FaceForces { given, face, cell })
     }
 
