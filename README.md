@@ -121,9 +121,9 @@ The [changelog](CHANGELOG.md) has the rest.
 **Alpha.** FluidCraft works end to end, but it is young: expect rough edges, missing features
 and changes to the case file format. Bug reports are very welcome.
 
-**What has been checked.** The [catalogue](validation/README.md) lists 250 cases. Of these, 78 are
+**What has been checked.** The [catalogue](validation/README.md) lists 251 cases. Of these, 78 are
 verified against exact or manufactured solutions, 23 are validated against published data,
-42 are partial matches and 107 await validation or miss their targets.
+43 are partial matches and 107 await validation or miss their targets.
 [VALIDATION.md](VALIDATION.md) reports the results and the misses.
 
 **Written by AI: do not trust it, test it.** The code was written by AI agents directed by one

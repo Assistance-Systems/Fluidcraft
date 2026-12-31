@@ -1,0 +1,43 @@
+# Validation case definition. Read by `cargo xtask validate` and `cargo xtask catalog`.
+id = "lbm-silsoe-cube"
+title = "Mean wind pressures on the 6 m cube at Silsoe, on a lattice (Richards, Hoxey and Short 2001)"
+
+[harness]
+solver = "lbm"
+status = "partial"
+work_package = "PHYS-LATTICE-MEANS"
+tests = "The mean fields of a lattice Boltzmann run against a real building in real wind: the mean pressure, and how far it swings, up the front, over the roof and down the back of a 6 m cube on a field"
+doc = "docs/models/les-des.md"
+runner = "cargo-test"
+
+[[harness.run]]
+grid = "taps"
+tier = "quick"
+package = "fluidcraft-api"
+test = "lattice_means"
+filter = "the_taps_are_those_of_the_cube"
+
+[[harness.run]]
+grid = "8-cells-along-the-cube"
+tier = "standard"
+package = "fluidcraft-api"
+test = "lattice_means"
+filter = "the_mean_pressures_on_a_cube_on_coarse_cells"
+ignored = true
+
+[[harness.run]]
+grid = "16-cells-along-the-cube"
+tier = "full"
+package = "fluidcraft-api"
+test = "lattice_means"
+filter = "the_mean_pressures_on_a_cube_in_the_wind"
+ignored = true
+
+[setup]
+geometry = "a cube of 6 m on flat ground, a side square to the wind"
+inlet = "the wind over ground with a roughness length of 10 mm, 10 m/s at the height of the cube, with gusts of 20 % along the wind there"
+ground = "a wall with the same roughness length, which takes the law of the wall"
+domain = "5 heights of the cube before it, beside it and over it, and 10 behind"
+models = "large-eddy simulation with the cumulant collision; the wind passes through twenty times, and the solver's own mean fields are over the last ten"
+mesh = "cells of H/16 (0.375 m) on the cube in a box that reaches half a height to each side and one height into the wake, and twice that outside it"
+measured = "the mean pressure at 16 taps up the front, over the roof and down the back, against validation/fv-silsoe-cube/reference_taps.csv"

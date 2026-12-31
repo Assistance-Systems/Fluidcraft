@@ -4,7 +4,7 @@
 Which cases have been run, with what result, and which need a new run because the code they
 depend on has changed since. The full history is `results/validation_runs.jsonl`.
 
-**250 cases: 0 up to date, 246 stale, 4 never run.**
+**251 cases: 0 up to date, 246 stale, 5 never run.**
 
 *Up to date*: the source of the crates the case uses and its own folder are byte for byte what they were at the last recorded run. *Stale*: something changed since, so run it again (`cargo xtask status --run`). The "Declared" column is the status the case claims in its case.toml; "Last run" is the ledger.
 
@@ -187,6 +187,7 @@ depend on has changed since. The full history is `results/validation_runs.jsonl`
 | lbm-poiseuille | poiseuille | lattice Boltzmann | verified | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
 | lbm-prairie-grass | prairie-grass | lattice Boltzmann | partial | never run |  |  |  |  |  |  |
 | lbm-refinement | refinement | lattice Boltzmann | verified | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
+| lbm-silsoe-cube | silsoe-cube | lattice Boltzmann | partial | never run |  |  |  |  |  |  |
 | lbm-sphere-re100 | sphere-re100 | lattice Boltzmann | validated | STALE | PASS | full | 0.13.0 | 2026-12-26 06:02:56 | 1dad119+ | desktop |
 | lbm-square-cylinder-re22000 | square-cylinder-re22000 | lattice Boltzmann | not validated | STALE | known gap | full | 0.13.0 | 2026-12-26 05:47:14 | 1dad119+ | desktop |
 | lbm-surface-forces | surface-forces | lattice Boltzmann | verified | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
@@ -261,7 +262,7 @@ depend on has changed since. The full history is `results/validation_runs.jsonl`
 | vof-wedge-drop | wedge-drop | finite volume, free surface (VOF) | partial | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
 | waves-theory | theory | wave solver | verified | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
 
-## Phenomena checked by more than one case (10 of 232)
+## Phenomena checked by more than one case (11 of 232)
 
 The same physical problem validated with different solvers, models or set-ups. When code under one of them changes, compare the others.
 
@@ -289,6 +290,8 @@ The same physical problem validated with different solvers, models or set-ups. W
 | heated-cavity | lattice Boltzmann | lbm-heated-cavity | never run |  |  |
 | poiseuille | finite volume | fv-poiseuille | STALE | PASS | 0.13.0 |
 | poiseuille | lattice Boltzmann | lbm-poiseuille | STALE | PASS | 0.13.0 |
+| silsoe-cube | finite volume | fv-silsoe-cube | STALE | PASS | 0.13.0 |
+| silsoe-cube | lattice Boltzmann | lbm-silsoe-cube | never run |  |  |
 | sod-shock-tube | finite volume, density-based Euler (shock-tube) | euler-sod-shock-tube | STALE | PASS | 0.13.0 |
 | sod-shock-tube | finite volume, density-based Euler (transient-case) | euler-sod-transient-case | STALE | PASS | 0.13.0 |
 | square-cylinder-re22000 | finite volume, SAS | fv-sas-square-cylinder | STALE | PASS | 0.13.0 |

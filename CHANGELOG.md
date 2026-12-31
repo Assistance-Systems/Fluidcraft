@@ -65,7 +65,10 @@ From one answer to a choice: runs side by side, studies of any number in the cas
   turbulence they carry and its stresses, under the same names as in the finite volumes, and the mean temperature, gas, smoke and
   visibility. The mean begins when the flow has settled, or at the time that you set under **Time statistics**. It goes on when a run
   is made longer or taken up again, and moves with the finer boxes that follow the flow. On the processor and the graphics card.
-  See [Time statistics](docs/models/les-des.md#in-a-lattice-boltzmann-run).
+  See [Time statistics](docs/models/les-des.md#in-a-lattice-boltzmann-run). Held against two measured buildings: the mean wind at 105
+  places round a tower in a wind tunnel, and the mean pressures on the 6 m cube at Silsoe in England, which is a new validation case
+  ([`lbm-silsoe-cube`](validation/lbm-silsoe-cube/README.md)): the front is right to 5 %, and the suction over the roof a third too
+  weak, where a steady run is two fifths too weak.
 
 ### Changed
 - **Draft, Standard and Final have the cells they promise.** The largest cells of an automated mesh fill the domain a whole number of times. Where they came out a little larger than the base size, all finer ones were halved once more: a mesh could have four times the cells asked for, and lose them again when the part became a little larger. A mirror housing had 143 000 cells at Draft and 157 000 at Standard, and its drag at Draft moved by 17 % when it was made 4 % higher. The cells are now as large as asked for or a little smaller, and hardly change from one version of a part to the next: that housing has 79 000 at Draft and 292 000 at Standard, and over five heights from 0.74 to 1.14 of its own the drag at Draft rises without jumps. To make up for the cells that came by accident, the base size at Standard is a fifth of the part's length, where it was a quarter. Answers on automated meshes move, and a mesh with a base size of your own is coarser now if it had more cells than you asked for: make the size smaller to get those back.

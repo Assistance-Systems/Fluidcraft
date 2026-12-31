@@ -1,0 +1,4 @@
+# Runs as `cargo test --release -p fluidcraft-api --test lattice_means -- --ignored the_mean_pressures_on_a_cube`; the test asserts
+# its own tolerances (api/tests/lattice_means.rs, `holds`): the front within 15 % of the measured mean, the back within 40 %, the
+# roof within 45 % and the mean pressure away from the cube within 0.05 of the dynamic pressure. No [[check]] tables: the harness
+# reads the test's exit status.

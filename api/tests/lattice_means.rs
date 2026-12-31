@@ -120,6 +120,16 @@ fn cube(dir: &std::path::Path, [cells, boxes]: [usize; 2], passes: f64, gpu: boo
     s
 }
 
+/// Where a tap sits, as the far wall of the cell beside the wall it is on: the line goes up the middle of the front (0 to 1), over
+/// the roof (1 to 2) and down the back (2 to 3), and `half` is half a cell.
+fn tap_at(along: f64, half: f64) -> [f64; 2] {
+    match along {
+        a if a < 1.0 => [-0.5 * SIDE - half, a * SIDE],
+        a if a < 2.0 => [(a - 1.5) * SIDE, SIDE + half],
+        a => [0.5 * SIDE + half, (3.0 - a) * SIDE],
+    }
+}
+
 /// Runs it and prints the pressure along the line up the middle of the front (0 to 1), over the roof (1 to 2) and down the back (2 to 3),
 /// against `validation/fv-silsoe-cube/reference_taps.csv` (Richards, Hoxey & Short 2001): the mean and how far it swings, over the dynamic
 /// pressure of the wind at the height of the cube. Gives the means of the three faces, computed and measured.
@@ -140,26 +150,25 @@ fn pressures(of: [usize; 2], passes: f64, gpu: bool) -> [[f64; 2]; 3] {
     let q = 0.5 * s.case.tunnel.rho * WIND * WIND;
     // in the middle of the cells beside the wall
     let half = 0.5 * SIDE / of[0] as f64;
-    let at = |along: f64| match along {
-        a if a < 1.0 => [-0.5 * SIDE - half, a * SIDE],
-        a if a < 2.0 => [(a - 1.5) * SIDE, SIDE + half],
-        a => [0.5 * SIDE + half, (3.0 - a) * SIDE],
-    };
     let taps = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../validation/fv-silsoe-cube/reference_taps.csv")).unwrap();
     let taps: Vec<[f64; 2]> = taps.lines().filter(|l| !l.starts_with('#')).skip(1).map(|l| l.split_once(',').unwrap()).map(|(a, b)| [a.parse().unwrap(), b.parse().unwrap()]).collect();
     let mut faces = [[0.0; 3]; 3];
     for [along, measured] in taps {
-        let [x, z] = at(along);
+        let [x, z] = tap_at(along, half);
         let here = |of: &Sampler<1>| [-1.0, 1.0].map(|side| of.at([x, side * half, z]).expect("the point lies in the wind")[0] / q).iter().sum::<f64>() / 2.0;
         let (mean, swings) = (here(&mean), here(&swings));
         println!("  {along:.3}: {mean:+.3} and swings of {swings:.3}, measured {measured:+.3}");
         let face = &mut faces[along as usize];
         *face = [face[0] + mean, face[1] + measured, face[2] + 1.0];
     }
-    // (the pressures are over that of the outlet; that of the wind round the cube is what a measurement holds them against)
-    for p in [[-4.0, 0.0, 1.0], [-4.0, 4.0, 1.0], [0.0, 4.0, 1.0], [0.0, -4.0, 1.0], [4.0, 4.0, 1.0]] {
-        println!("  in the wind at {p:?} sides: {:+.3}", mean.at(p.map(|v| v * SIDE)).expect("the point lies in the wind")[0] / q);
-    }
+    // (the pressures are over that of the outlet; that of the wind round the cube is what a measurement holds them against, and
+    // away from the cube the two are the same within 0.05 of the dynamic pressure)
+    let away = [[-4.0, 0.0, 1.0], [-4.0, 4.0, 1.0], [0.0, 4.0, 1.0], [0.0, -4.0, 1.0], [4.0, 4.0, 1.0]].map(|p| {
+        let is = mean.at(p.map(|v| v * SIDE)).expect("the point lies in the wind")[0] / q;
+        println!("  in the wind at {p:?} sides: {is:+.3}");
+        is
+    });
+    assert!(away.iter().all(|v| v.abs() < 0.05), "the mean pressure away from the cube: {away:?}");
     let _ = std::fs::remove_dir_all(&dir);
     let faces = faces.map(|[mean, measured, n]| [mean / n, measured / n]);
     for (name, [mean, measured]) in ["front", "roof", "back"].iter().zip(faces) {
@@ -168,9 +177,45 @@ fn pressures(of: [usize; 2], passes: f64, gpu: bool) -> [[f64; 2]; 3] {
     faces
 }
 
+/// Runs it and holds the three faces against the measurements of `validation/lbm-silsoe-cube`: the front within 15 %, the back
+/// within 40 % and the roof within 45 %. That is what cells of this size give, and less than a study should ask for: the suction
+/// over the roof is a third too weak, because the bubble where the flow lets go of the front edge has two or three cells to stand
+/// in (the steady finite volumes are 41 % too weak there, `validation/fv-silsoe-cube`).
+fn holds(of: [usize; 2], passes: f64, gpu: bool) {
+    let faces = pressures(of, passes, gpu);
+    let off = |[is, was]: [f64; 2]| (is / was - 1.0).abs();
+    let [front, roof, back] = faces;
+    assert!(off(front) < 0.15 && off(roof) < 0.45 && off(back) < 0.40, "{faces:?}");
+}
+
+/// The taps are the sixteen of the cube, in order from the foot of the front, over the roof and down the back, and each one sits
+/// on the face it belongs to.
 #[test]
-#[ignore = "a trial"]
+fn the_taps_are_those_of_the_cube() {
+    let taps = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../validation/fv-silsoe-cube/reference_taps.csv")).unwrap();
+    let taps: Vec<[f64; 2]> = taps.lines().filter(|l| !l.starts_with('#')).skip(1).map(|l| l.split_once(',').unwrap()).map(|(a, b)| [a.parse().unwrap(), b.parse().unwrap()]).collect();
+    assert_eq!(taps.len(), 16);
+    assert!(taps.windows(2).all(|w| w[0][0] < w[1][0]), "{taps:?}");
+    // the front is pressed on and the roof and the back are sucked
+    let (pressed, sucked): (Vec<f64>, Vec<f64>) = taps.iter().map(|t| t[1]).partition(|v| *v > 0.0);
+    assert_eq!(pressed.len(), 6);
+    assert!(pressed.iter().all(|v| (0.5..0.9).contains(v)) && sucked.iter().all(|v| (-1.2..-0.3).contains(v)), "{taps:?}");
+    // a quarter of a cell is half a cell with 32 of them along the cube
+    let half = 0.5 * SIDE / 32.0;
+    let [[xf, zf], [xr, zr], [xb, zb]] = [0.105, 1.414, 2.757].map(|a| tap_at(a, half));
+    assert!((xf + 0.5 * SIDE + half).abs() < 1e-9 && (zf - 0.105 * SIDE).abs() < 1e-9, "{xf} {zf}");
+    assert!((xr + 0.086 * SIDE).abs() < 1e-3 && (zr - SIDE - half).abs() < 1e-9, "{xr} {zr}");
+    assert!((xb - 0.5 * SIDE - half).abs() < 1e-9 && (zb - 0.243 * SIDE).abs() < 1e-3, "{xb} {zb}");
+}
+
+#[test]
+#[ignore = "about half an hour on four cores: cargo xtask validate lbm-silsoe-cube --tier standard"]
+fn the_mean_pressures_on_a_cube_on_coarse_cells() {
+    holds([8, 1], 20.0, false);
+}
+
+#[test]
+#[ignore = "two and a half hours on four cores: cargo xtask validate lbm-silsoe-cube --tier full"]
 fn the_mean_pressures_on_a_cube_in_the_wind() {
-    let num = |name: &str, or: f64| std::env::var(name).map_or(or, |v| v.parse().unwrap());
-    pressures([num("CELLS", 16.0) as usize, num("BOXES", 1.0) as usize], num("PASSES", 20.0), false);
+    holds([16, 1], 20.0, false);
 }
