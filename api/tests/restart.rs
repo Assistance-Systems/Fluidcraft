@@ -256,3 +256,50 @@ fn a_refined_lattice_says_why_it_cannot_continue_instead_of_picking_another_grid
     execute(&mut s, "case.set", json!({"refinement": {"mode": "off"}})).unwrap_or_default();
     assert!(!s.refined_lattice());
 }
+
+/// Stop a run, change its turbulence model and continue: velocity and pressure carry over, the new model's fields are
+/// estimated from the old model's (STAR-CCM+'s "change the model and go on"), and the run goes on without a crash.
+#[test]
+fn a_run_goes_on_with_another_turbulence_model_than_the_one_it_was_stopped_with() {
+    let base = std::env::temp_dir().join(format!("fluidcraft-api-restart-switch-{}", std::process::id()));
+    for (n, to) in ["spalart_allmaras", "realizable_k_epsilon", "k_omega_sst_gamma", "k_omega"].into_iter().enumerate() {
+        let mut s = ball(&base.join(format!("m{n}")), 6);
+        execute(&mut s, "run.autosave", json!({"every_steps": 3, "every_minutes": 0, "keep": 2})).unwrap();
+        run(&mut s, "run.start", json!({}));
+        execute(&mut s, "physics.set", json!({"name": "Fluid", "time": "steady", "turbulence": to})).unwrap();
+        execute(&mut s, "stopping.enable", json!({"name": "Limit", "enabled": false})).unwrap();
+        execute(&mut s, "stopping.add", json!({"criterion": {"name": "Longer", "type": "steps", "steps": 10}})).unwrap();
+        let g = run(&mut s, "run.resume", json!({}));
+        assert_eq!(g["manifest"]["steps"], 10, "{to}: {g}");
+        assert!(g["manifest"]["resumed_from"].as_str().unwrap().contains("restart-0000000006"), "{to}: {g}");
+        let dir = std::path::PathBuf::from(g["folder"].as_str().unwrap()).join("restart");
+        let (_, r) = fluidcraft_case::restart::open(&fluidcraft_case::restart::RestartDir::new(dir, 1).path_for(10)).unwrap();
+        let nut = r.f64s("flow/nut").unwrap();
+        assert!(nut.iter().all(|x| x.is_finite() && *x >= 0.0), "{to}: eddy viscosity");
+        assert!(r.f64s("flow/u0").unwrap().iter().all(|x| x.is_finite()), "{to}: velocity");
+    }
+    std::fs::remove_dir_all(&base).ok();
+}
+
+/// The use that started it: a steady RANS run initialises the flow, then DES or LES continues it in time.
+#[test]
+fn a_steady_rans_run_initialises_a_transient_des_or_les_run() {
+    let base = std::env::temp_dir().join(format!("fluidcraft-api-restart-rans-to-les-{}", std::process::id()));
+    for (n, to) in ["des", "les"].into_iter().enumerate() {
+        let mut s = ball(&base.join(format!("m{n}")), 6);
+        execute(&mut s, "run.autosave", json!({"every_steps": 3, "every_minutes": 0, "keep": 2})).unwrap();
+        run(&mut s, "run.start", json!({}));
+        execute(&mut s, "solver.set", json!({"method": {"method": "fv_rans", "time": "transient", "turbulence": "k_omega_sst"}})).unwrap();
+        execute(&mut s, "physics.set", json!({"name": "Fluid", "time": "transient", "turbulence": to})).unwrap();
+        execute(&mut s, "value.set", json!({"node": "physics/Fluid", "field": "time_step", "value": 0.01})).unwrap();
+        execute(&mut s, "stopping.enable", json!({"name": "Limit", "enabled": false})).unwrap();
+        execute(&mut s, "stopping.add", json!({"criterion": {"name": "Longer", "type": "steps", "steps": 10}})).unwrap();
+        let g = run(&mut s, "run.resume", json!({}));
+        assert_eq!(g["manifest"]["steps"], 10, "{to}: {g}");
+        let dir = std::path::PathBuf::from(g["folder"].as_str().unwrap()).join("restart");
+        let (_, r) = fluidcraft_case::restart::open(&fluidcraft_case::restart::RestartDir::new(dir, 1).path_for(10)).unwrap();
+        assert!(r.f64s("flow/u0").unwrap().iter().all(|x| x.is_finite()), "{to}: velocity");
+        assert!(r.f64("flow/time").unwrap() > 0.0, "{to}: time");
+    }
+    std::fs::remove_dir_all(&base).ok();
+}
