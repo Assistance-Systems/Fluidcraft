@@ -3572,15 +3572,16 @@ sources' private memory per cell on a card (12 kB a thread at 40 classes in 64-b
 
 ## Rotating parts
 
-Three walls that turn in laminar flow, against published calculations ([a cylinder in a
-stream](#rotating-parts-a-cylinder-that-turns-in-a-stream), [a wheel on the
+Four laminar flows round walls and bodies that turn, against published calculations ([a cylinder in a
+stream](#rotating-parts-a-cylinder-that-turns-in-a-stream), [elliptic cylinders in a
+stream](#rotating-parts-elliptic-cylinders-that-turn-in-a-stream), [a wheel on the
 ground](#rotating-parts-a-wheel-that-rolls-along-the-ground) and [a shaft in its
-casing](#rotating-parts-taylors-vortices-between-a-shaft-and-its-casing)), and nine cases against measurements:
-a disk in a casing, a stirred tank with
+casing](#rotating-parts-taylors-vortices-between-a-shaft-and-its-casing)), and ten cases against measurements:
+a disk in a casing, a paddle in thick liquids, a stirred tank with
 baffles and one without, a ship propeller, an axial fan, a turbine of three blade rows, and a wind
-turbine with its blades in the grid, as a disk of force and as three lines of force. In the nine the parts stand in
+turbine with its blades in the grid, as a disk of force and as three lines of force. In the ten the parts stand in
 a rotating zone (frozen rotor: a steady flow in a frame that turns with them) or turn as walls, and one
-of the stirrers also turns past its baffles on a sliding mesh. All are run with k-ω SST on hexahedral
+of the stirrers also turns past its baffles on a sliding mesh. All but the laminar paddle are run with k-ω SST on hexahedral
 grids of their own, down to the wall where there are walls, and mostly one blade or half a tank between
 rotational periodic sides, so that what is tested is the solver and not the automated mesher. They were
 run with FluidCraft 0.14.0; the three blade rows, the disk of force, the tank with its surface free and the
