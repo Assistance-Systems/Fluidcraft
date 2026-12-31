@@ -1473,7 +1473,9 @@ the case). *FluidCraft*: left-drag turns, right- or middle-drag pans. *STAR-CCM+
 middle-drag zooms, right-drag pans. In every style Ctrl+left-drag rolls the view, the wheel zooms about the cursor, F
 or a double-click fits, **Save view** (the view's toolbar) keeps the view and **R** comes back to it.
 
-In the GPU geometry view, **Fit part** frames the solid while **Fit** restores the entire tunnel.
+The geometry view starts at the part when that is small in its tunnel, together with the zones that stand
+beside it, such as trees. An arrow in front of the part shows the way the flow goes. **Fit** shows the entire
+tunnel, and **Fit part** frames the part alone.
 A mesh or a scene in which the body is tiny, such as a wing section in the middle of a domain 200
 chords across, opens on the body, and has the same two buttons. Saved pictures start there too.
 The framing follows panel size and projection changes until you move the camera yourself.
