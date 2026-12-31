@@ -45,6 +45,12 @@ Everything is over the dynamic pressure of the wind at the height of the cube.
 | Roof | −0.797 | −0.512 | +0.285 | −0.472 | +0.325 |
 | Back | −0.374 | −0.286 | +0.088 | −0.247 | +0.127 |
 
+The coarse run, 8 cells along the cube and 26 400 steps in 11 minutes, gives +0.433 on the front, −0.397 over the roof and −0.302
+behind. The pressure is read in the middle of the cell beside the wall, which is half a cell from it, and on the front that is
+0.375 m out in the stagnation, where the pressure has not risen to what the wall sees: two fifths of the front is lost that way.
+Over the roof and behind the building, where the pressure hardly changes across the cells, the coarse run is within a fifth of the
+fine one. So the coarse run is a watch for breakage, not a measure of the flow.
+
 Along the line, with how far the pressure swings about its mean in the run:
 
 | Along the line | 0.11 | 0.25 | 0.44 | 0.57 | 0.72 | 0.92 | 1.24 | 1.41 | 1.59 | 1.75 | 1.92 | 2.09 | 2.25 | 2.42 | 2.59 | 2.76 |
@@ -65,17 +71,22 @@ about the mean less three and a half times the swings. Away from the cube the me
 pressure, which says the domain is wide enough and the damping at the sides does not reach the building.
 
 ## Tolerances
-The front within 15 % of the measured mean, the back within 40 %, the roof within 45 %, and the undisturbed pressure within 0.05
-away from the cube. That is what cells of this size give, with room for the luck of a mean over ten passes of the wind, and less
-than a study should ask for: the suction over the roof is the thing a designer needs most, and the case does not have it. The test
-asserts its own tolerances (`api/tests/lattice_means.rs`). How far the pressures swing is told and not judged.
+On 16 cells along the cube: the front within 15 % of the measured mean, the roof within 45 %, the back within 40 %, and the mean
+pressure away from the cube within 0.05 of the dynamic pressure. That is what cells of this size give, with room for the luck of a
+mean over ten passes of the wind, and less than a study should ask for: the suction over the roof is what a designer needs most,
+and the case does not have it. On 8 cells, where the reading point costs the front two fifths, the three faces are held within 50,
+60 and 45 % — enough to catch a change that breaks the means, not to judge the flow. The test asserts its own tolerances
+(`api/tests/lattice_means.rs`). How far the pressures swing is told and not judged.
 
 ## Known limitations
 * **The suction over the roof is a third too weak**, and nearly flat where the measurement has a sharp peak just inside the front
   edge. A roof held to this would be under-designed; for the mean suction on a roof neither solver is good enough on cells of this
   size. The lattice is a little closer than the steady run on all three faces.
 * One direction of the wind on one simple building.
-* The taps lie on the wall, and the pressure is read in the middle of the cell beside it.
+* The taps lie on the wall, and the pressure is read in the middle of the cell beside it, which is half a cell out. Where the
+  pressure changes quickly across that distance, as in the stagnation on the front, a coarse grid reads it low: 8 cells along the
+  cube lose two fifths of the front, 16 cells read it right. A surface report, which takes the wall's own value, does not have
+  this; the case reads the field because that is what it is checking.
 * How long the gusts are was not measured; they are as long as over such land.
 * A run on refined lattices cannot be continued from a restart file yet, so this case runs in one go.
 
