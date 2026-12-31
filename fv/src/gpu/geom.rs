@@ -177,7 +177,7 @@ impl GpuGeom {
             if bytes > limit {
                 Err(format!(
                     "{what} of this mesh ({n} cells, {nf} faces) take {} in {rs} bytes per number, over the {} a shader binds in one buffer on {}; \
-                     use 32-bit numbers or a smaller mesh",
+                     the geometry is kept in the precision of the kernels (in mixed mode 64-bit), so use full 32-bit numbers (--gpu-f32, not for every case) or a smaller mesh",
                     size(bytes),
                     size(limit),
                     ctx.adapter_name
