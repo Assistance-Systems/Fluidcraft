@@ -1,0 +1,7 @@
+case,metric,value,lo,hi,source
+# The same experiment as fv-silsoe-cube, read by the lattice case: the mean pressure coefficients
+# of the three faces, over the dynamic pressure of the wind at the height of the cube. The bounds
+# are the test's own, since each grid has its own (api/tests/lattice_means.rs).
+lbm-silsoe-cube,mean_pressure_coefficient_front,0.705,,,"P. J. Richards, R. P. Hoxey, L. J. Short, J. Wind Eng. Ind. Aerodyn. 89 (2001) 1553-1564, in full scale, wind square on; the mean over the taps in reference_taps.csv"
+lbm-silsoe-cube,mean_pressure_coefficient_roof,-0.797,,,"The same"
+lbm-silsoe-cube,mean_pressure_coefficient_back,-0.374,,,"The same"
