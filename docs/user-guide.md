@@ -1614,8 +1614,11 @@ Press **F1** with the mouse over a field's name or a node of the tree, or while 
 field: the Glossary opens at that word, with what it means and what STAR-CCM+ and Fluent call it.
 Without either, F1 explains the node selected in the tree, as **Help > What is this?** does. An
 entry this guide says more about has **Read more**, which opens the guide at that section in a
-window inside Studio; **Help > User guide** opens the whole guide there, and **Help > Tutorials** the lessons (the text without the pictures; the start page's **Learn** row too). Agents look words up
-with `help.glossary`; its answer gives the section of this guide as `guide`.
+window inside Studio; **Help > User guide** opens the whole guide there, and **Help > Tutorials** the
+lessons (the text, and in place of a picture what it shows; the start page's **Learn** row too). A link
+there opens the section or the lesson in the same window, with **Back** to return, and any other document
+in your browser. Agents look words up with `help.glossary`; its answer gives the section of this guide as
+`guide`.
 
 #### Keyboard shortcuts
 
