@@ -54,6 +54,7 @@ value in `reference.csv`, so a reference cannot drift in the code without its so
 | Before every merge | `cargo xtask check --fast` (includes the quick tier) and the standing tests, such as `cargo test --release -p fluidcraft-api --test sphere_fv` | the machine or cloud container the change was made on |
 | A change to a solver, its numerics or its mesher | that solver's cases at `--tier standard` | a machine with a GPU, when the cases need one |
 | Before a new version or Windows zip | everything at `--tier standard --gpu --record`, then build the zip with `scripts/package-windows.sh` | the maintainer's GPU workstation |
+| Before every release | the [stability gate](../docs/stability-gate.md): `cargo run --release -p fluidcraft-api --example stability_gate -- --tier standard` (typical shapes and meshes, at least 150 steps each) | any machine with 16 GB of memory, one gate at a time |
 | Before a published release, and at least monthly | `--tier full --gpu --record`; update VALIDATION.md and the case READMEs where numbers moved | the maintainer's GPU workstation |
 
 On a Windows workstation where Smart App Control stops unsigned programs, neither `cargo` nor the
