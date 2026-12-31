@@ -167,7 +167,7 @@ impl Within {
     }
 
     /// The solids that stand in the fluid, not those round it.
-    pub(super) fn standing(&self) -> Vec<Vec<usize>> {
+    pub fn standing(&self) -> Vec<Vec<usize>> {
         self.solids.iter().filter(|solid| !self.volumes.iter().flatten().any(|i| solid.contains(i))).cloned().collect()
     }
 
