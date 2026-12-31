@@ -10,6 +10,7 @@ use crate::run::{Plane, RunState};
 use crate::session::Session;
 use fluidcraft::model::TemplateInputs;
 use fluidcraft_case::setup::SetupEdit;
+use fluidcraft_case::units::{Dim, Quantity};
 use fluidcraft::case::{Basis, Case, Edit, Kind, MeshKind, Monitor, MeshSpec, Report, RunKind, Scene, SolverMethod, StopCriterion, StopKind};
 use fluidcraft::solver::Collision;
 use fluidcraft::tunnel::{level_cells, level_grids, memory_of, InitMode, PrecursorOpts, RefineOpts, MOST_DISTURBANCE};
@@ -123,6 +124,19 @@ impl CommandSpec {
     }
 }
 
+/// Why what a command was given cannot be read, in serde's words. A text with a unit where a number
+/// goes ("12 mm") is told as the number it is in SI units, which is what a command takes.
+fn misread(e: &serde_json::Error) -> String {
+    let words = e.to_string();
+    let text = words.split_once("invalid type: string \"").and_then(|(_, rest)| rest.split_once("\", expected f")).map(|(text, _)| text.trim());
+    // (an angle is in degrees in some commands and in radians in others: the schema says which)
+    let q = text.and_then(|t| Quantity::parse(t).ok()).filter(|q| q.dim != Dim::NONE && q.dim != Dim::ANGLE);
+    match (text, q) {
+        (Some(text), Some(q)) => format!("{words}: give the number alone, and in SI units {text} is {} {}", format!("{:.8e}", q.si).parse().unwrap_or(q.si), q.dim.si_unit()),
+        _ => words,
+    }
+}
+
 fn schema_of<P: JsonSchema>() -> Value {
     serde_json::to_value(schemars::schema_for!(P)).unwrap_or(json!({"type": "object"}))
 }
@@ -136,7 +150,7 @@ pub(crate) fn cmd<P: DeserializeOwned + JsonSchema + 'static>(id: &'static str, 
         schema: schema_of::<P>(),
         run: Box::new(move |s, v| {
             let v = if v.is_null() { json!({}) } else { v };
-            let p: P = serde_json::from_value(v).map_err(|e| bad(format!("{id}: {e}")))?;
+            let p: P = serde_json::from_value(v).map_err(|e| bad(format!("{id}: {}", misread(&e))))?;
             f(s, p)
         }),
     }
@@ -198,7 +212,7 @@ fn edit_commands() -> Vec<CommandSpec> {
         "Applies to the case's object tree, as the simulation tree's menus in Studio do; a running case takes new stopping criteria and reports at once.",
         edit_summary,
         |s, id, v| {
-            let mut e: Edit = serde_json::from_value(v.clone()).map_err(|e| bad(format!("{id}: {e}")))?;
+            let mut e: Edit = serde_json::from_value(v.clone()).map_err(|e| bad(format!("{id}: {}", misread(&e))))?;
             if let Edit::AddStop { criterion } = &mut e {
                 let run = s.case.solver.method.run_kind();
                 // a steady run counts iterations, so does a window that does not say what it counts
@@ -266,7 +280,7 @@ fn setup_commands() -> Vec<CommandSpec> {
             // that makes it follow the table
             let mut v = v;
             let follow = crate::given::split(s, id, &mut v)?;
-            let mut e: SetupEdit = serde_json::from_value(v).map_err(|e| bad(format!("{id}: {e}")))?;
+            let mut e: SetupEdit = serde_json::from_value(v).map_err(|e| bad(format!("{id}: {}", misread(&e))))?;
             crate::given::check(s, &mut e)?;
             // an inlet with nothing else to take its speed from takes a wind tunnel's
             if let SetupEdit::SetBoundaryType { case_speed, .. } = &mut e {
@@ -547,7 +561,7 @@ pub fn registry() -> &'static [CommandSpec] {
             cmd(
                 "object.patch",
                 false,
-                "Change one setting of an object (mesh, stop, report, monitor, scene, field function, derived part or table) by its place in the JSON object.get gives: `path` a JSON pointer (\"/passes\", \"/displayers/0/opacity\", \"/cells\") and `value` the new value, null for the setting's default; `changes` (a list of {path, value}) changes several settings of the object as one step. Checked as object.set checks the whole object, and nothing changes when it is refused. A number's value may be a text with a unit where the unit is known (\"2 min\", \"12 mm\") or an expression of parameters (\"${U_inf} * 2\": the number then follows it, as value.bind makes it). Studio's property fields run this when they are let go. While a run goes, stopping criteria, reports, plots, scenes, derived parts, field functions and tables can be changed; a mesh waits until it stops.",
+                "Change one setting of an object (mesh, stop, report, monitor, scene, field function, derived part or table) by its place in the JSON object.get gives: `path` a JSON pointer (\"/passes\", \"/displayers/0/opacity\", \"/cells\"; the plain name \"passes\" goes too) and `value` the new value, null for the setting's default; `changes` (a list of {path, value}, or a map of names and values) changes several settings of the object as one step. Checked as object.set checks the whole object, and nothing changes when it is refused. A number's value may be a text with a unit where the unit is known (\"2 min\", \"12 mm\") or an expression of parameters (\"${U_inf} * 2\": the number then follows it, as value.bind makes it). Studio's property fields run this when they are let go. While a run goes, stopping criteria, reports, plots, scenes, derived parts, field functions and tables can be changed; a mesh waits until it stops.",
                 crate::objectpatch::object_patch,
             ),
         ];
@@ -4018,7 +4032,7 @@ fn replace_checked<T: DeserializeOwned + fluidcraft::case::Named + Clone>(
     if let Value::Object(m) = &mut v {
         m.insert("name".into(), json!(name));
     }
-    let o: T = serde_json::from_value(v).map_err(|e| bad(format!("object: {e}")))?;
+    let o: T = serde_json::from_value(v).map_err(|e| bad(format!("object: {}", misread(&e))))?;
     check(&o).map_err(bad)?;
     *l.get_mut(i).unwrap() = o;
     Ok(())

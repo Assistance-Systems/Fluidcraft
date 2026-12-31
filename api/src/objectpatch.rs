@@ -6,7 +6,8 @@
 //!
 //! A value may be a number, a word, a list, or, where the setting is a number whose unit is known,
 //! a quantity with a unit ("2 min", "12 mm") or an expression of parameters (`${U_inf} * 2`),
-//! which makes the number follow it (`value.bind`).
+//! which makes the number follow it (`value.bind`). A setting is named by its JSON pointer
+//! ("/shape/radius") or as `value.set` names it ("shape.radius").
 //!
 //! [`commands_for`] works the other way round: from a case as a panel edited it to the commands
 //! that make the same change.
@@ -14,6 +15,7 @@
 use crate::commands::{bad, ApiError, ObjectRef, ObjectSet, Output};
 use crate::session::Session;
 use fluidcraft::case::{Case, Kind};
+use fluidcraft_case::params::{field_dim, fits, Values};
 use fluidcraft_case::units::Quantity;
 use schemars::JsonSchema;
 use serde::{Deserialize, Deserializer, Serialize};
@@ -23,7 +25,7 @@ use serde_json::{json, Value};
 #[derive(Deserialize, Serialize, JsonSchema, Clone, Debug, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Change {
-    /// JSON pointer into the object as object.get gives it: "/passes", "/displayers/0/opacity".
+    /// The setting's place in the object as object.get gives it: "/passes" (or "passes"), "/displayers/0/opacity".
     pub path: String,
     /// The new value: a number in SI units, a text, a list, true or false, or null for the setting's
     /// default, as an object has it that was made without it; or, for a number whose unit is known, a
@@ -36,21 +38,44 @@ fn given<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Value>, D::Error> {
     Value::deserialize(d).map(Some)
 }
 
+/// How the schema describes `changes`; [`several`] reads them.
+#[derive(JsonSchema)]
+#[serde(untagged)]
+#[allow(dead_code)]
+enum Several {
+    List(Vec<Change>),
+    /// The settings' names and their new values: {"base_size": 0.1, "/controls/growth": 1.2}.
+    Map(serde_json::Map<String, Value>),
+}
+
+/// Several changes: a list of {path, value}, or a map of names and values.
+fn several<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Vec<Change>>, D::Error> {
+    match Value::deserialize(d)? {
+        Value::Null => Ok(None),
+        // one change that was not put into a list
+        Value::Object(m) if m.len() == 2 && m.get("path").is_some_and(Value::is_string) && m.contains_key("value") => several(json!([m])).map_err(serde::de::Error::custom),
+        Value::Object(m) => Ok(Some(m.into_iter().map(|(path, value)| Change { path, value }).collect())),
+        list => serde_json::from_value(list).map(Some).map_err(serde::de::Error::custom),
+    }
+}
+
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ObjectPatch {
     pub kind: Kind,
     /// The object's name, as case.get lists it.
     pub name: String,
-    /// JSON pointer of one setting in the object as object.get gives it ("/passes", "/kind/cells").
+    /// One setting's place in the object as object.get gives it: "/passes" (or "passes"), "/kind/cells".
     #[serde(default)]
     pub path: Option<String>,
     /// Its new value (see `changes`); null for its default.
     #[serde(default, deserialize_with = "given")]
     #[schemars(with = "Option<Value>")]
     pub value: Option<Value>,
-    /// Several settings of the object at once, as one step: {"path": …, "value": …} each.
-    #[serde(default)]
+    /// Several settings of the object at once, as one step: a list of {"path": …, "value": …}, or a map
+    /// of the settings' names and their values.
+    #[serde(default, deserialize_with = "several")]
+    #[schemars(with = "Option<Several>")]
     pub changes: Option<Vec<Change>>,
 }
 
@@ -72,14 +97,21 @@ fn field_of(path: &str) -> String {
     path.trim_start_matches('/').split('/').map(|t| t.replace("~1", "/").replace("~0", "~")).collect::<Vec<_>>().join(".")
 }
 
-fn pointer_ok(path: &str) -> Result<(), ApiError> {
-    if !path.starts_with('/') || path == "/" {
-        return Err(bad(format!("object.patch: \"{path}\" is not a JSON pointer into the object: it starts with / and names a setting, e.g. \"/passes\" (object.get shows the object)")));
+/// The JSON pointer of the setting of `obj` that `path` names: a pointer already, or the name
+/// `value.set` has for it ("shape.radius").
+fn pointer(obj: &Value, path: &str) -> Result<String, ApiError> {
+    let path = path.trim();
+    let p = match path.strip_prefix('/') {
+        Some(_) => path.to_string(),
+        // a name that has a dot or a slash itself
+        None if obj.get(path).is_some() => format!("/{}", path.replace('~', "~0").replace('/', "~1")),
+        None => format!("/{}", path.replace('.', "/")),
+    };
+    match p.as_str() {
+        "/" => Err(bad(format!("object.patch: \"{path}\" names no setting; \"/passes\" and \"passes\" do (object.get shows the object)"))),
+        "/name" => Err(bad("object.patch does not rename: use object.rename")),
+        _ => Ok(p),
     }
-    if path == "/name" {
-        return Err(bad("object.patch does not rename: use object.rename"));
-    }
-    Ok(())
 }
 
 /// Set `v` at `path` of `obj`: an existing setting, or one that is not there. An optional setting
@@ -128,17 +160,20 @@ fn leave_out(obj: &mut Value, path: &str) {
     }
 }
 
-/// Apply object.patch's `changes` to the object's JSON; returns the expressions to bind
-/// afterwards (node, field, expression).
-fn apply_changes(kind: Kind, name: &str, obj: &mut Value, changes: &[Change]) -> Result<Vec<(String, String, String)>, ApiError> {
+/// Apply object.patch's `changes` to the object's JSON, with the case's parameters `values`; returns
+/// the expressions to bind afterwards (node, field, expression) and whether the object is another one.
+fn apply_changes(kind: Kind, name: &str, obj: &mut Value, changes: &[Change], values: &Values) -> Result<(Vec<(String, String, String)>, bool), ApiError> {
     let mut binds = vec![];
+    let mut set = false;
     for c in changes {
-        pointer_ok(&c.path)?;
         let field = field_of(&c.path);
         let node = folder(kind).map(|f| format!("{f}/{name}"));
-        let was_number = obj.pointer(&c.path).is_some_and(|v| v.is_number());
+        let dim = node.as_deref().and_then(|n| field_dim(n, &field));
+        // a number, or a setting left out at its default that is known to be one
+        let there = obj.pointer(&c.path).filter(|v| !v.is_null());
+        let (is_there, number) = (there.is_some(), there.map_or(dim.is_some(), Value::is_number));
         let value = match &c.value {
-            Value::String(text) if was_number => {
+            Value::String(text) if number => {
                 let t = text.trim();
                 // a number that follows an expression of parameters
                 if !fluidcraft_case::params::references(t).is_empty() {
@@ -146,9 +181,15 @@ fn apply_changes(kind: Kind, name: &str, obj: &mut Value, changes: &[Change]) ->
                         return Err(bad(format!("object.patch: {field} cannot follow an expression: only numbers of meshes, stopping criteria, reports, plots, scenes and derived parts can")));
                     };
                     binds.push((node.clone(), field.clone(), t.to_string()));
+                    // (one that is not in the object goes in first, as it can only then follow)
+                    if !is_there {
+                        let q = values.eval(t).map_err(|e| bad(format!("object.patch: {field} of {name} = {t}: {e}")))?;
+                        fits(q, dim).map_err(|e| bad(format!("object.patch: {field} of {name} = {t}: {e}")))?;
+                        put(obj, &c.path, json!(q.si))?;
+                        set = true;
+                    }
                     continue;
                 }
-                let dim = node.as_deref().and_then(|n| fluidcraft_case::params::field_dim(n, &field));
                 let si = match dim {
                     Some(d) => Quantity::parse_as(t, d).map_err(|e| bad(format!("object.patch: {field} of {name}: {e}")))?,
                     None => t.parse::<f64>().map_err(|_| bad(format!("object.patch: {field} of {name} is a number in SI units; \"{t}\" has a unit that cannot be checked here (give the number, or bind an expression of parameters)")))?,
@@ -164,8 +205,9 @@ fn apply_changes(kind: Kind, name: &str, obj: &mut Value, changes: &[Change]) ->
             _ => value,
         };
         put(obj, &c.path, value)?;
+        set = true;
     }
-    Ok(binds)
+    Ok((binds, set))
 }
 
 fn changes_of(p: &ObjectPatch) -> Result<Vec<Change>, ApiError> {
@@ -173,12 +215,12 @@ fn changes_of(p: &ObjectPatch) -> Result<Vec<Change>, ApiError> {
         (Some(path), Some(value), None) => Ok(vec![Change { path: path.clone(), value: value.clone() }]),
         (Some(path), None, None) => Err(bad(format!("object.patch: give the new `value` of \"{path}\" (null for its default)"))),
         (None, None, Some(list)) if !list.is_empty() => Ok(list.clone()),
-        _ => Err(bad("object.patch: give `path` and `value` (one setting), or `changes` (several settings of the object, each {path, value})")),
+        _ => Err(bad("object.patch: give `path` and `value` (one setting), or `changes` (several settings of the object: a list of {path, value}, or a map of names and values)")),
     }
 }
 
 pub(crate) fn object_patch(s: &mut Session, p: ObjectPatch) -> Result<Output, ApiError> {
-    let changes = changes_of(&p)?;
+    let mut changes = changes_of(&p)?;
     // a run takes stopping criteria, reports, plots, scenes, derived parts, field functions and
     // tables as it goes; the rest waits for the next run
     if s.running() && matches!(p.kind, Kind::Mesh | Kind::Parameter) {
@@ -188,11 +230,14 @@ pub(crate) fn object_patch(s: &mut Session, p: ObjectPatch) -> Result<Output, Ap
         )));
     }
     let mut obj = crate::commands::object_get(s, ObjectRef { kind: p.kind, name: p.name.clone() })?.json["object"].clone();
-    let binds = apply_changes(p.kind, &p.name, &mut obj, &changes)?;
+    for c in &mut changes {
+        c.path = pointer(&obj, &c.path)?;
+    }
+    let (binds, set) = apply_changes(p.kind, &p.name, &mut obj, &changes, &s.case.parameter_values())?;
     // all or nothing: a refused change leaves the case as it was
     let saved = s.case.clone();
     let r = (|| {
-        if changes.len() > binds.len() {
+        if set {
             // a setting its kind does not have is a misspelt one. One that is not in the object as
             // object.get gives it may still be a setting: one at its default is left out there
             if let Some(e) = crate::names::unknown_setting(p.kind, &obj) {
