@@ -855,6 +855,17 @@ impl<const N: usize> Sampler<N> {
         Some(self.value(l, p))
     }
 
+    /// The value of the cell whose centre is nearest global point `p`, wherever that is: what the finite-volume solver samples at
+    /// a point. Of the first zone, the flow's; None when that is a lattice.
+    pub fn nearest(&self, p: V3) -> Option<[f64; N]> {
+        let z = self.zones.first().filter(|z| z.zone == 0)?;
+        let Grid::Poly { mesh, .. } = &z.grid else { return None };
+        let x = z.frame.to_zone(p);
+        let away = |c: &V3| (0..3).map(|a| (c[a] - x[a]).powi(2)).sum::<f64>();
+        let (_, v) = mesh.cell_centres().iter().zip(&z.cells).min_by(|a, b| away(a.0).total_cmp(&away(b.0)))?;
+        Some(*v)
+    }
+
     /// Size of the cell `at` (lattice spacing, or the cube root of the cell volume).
     pub fn cell_size(&self, at: Location) -> f64 {
         self.zones[at.slot].cell_size(at.cell)
@@ -1129,6 +1140,20 @@ pub(crate) mod tests {
             }
             assert!(s.at([2.0, 0.1, 0.1]).is_none(), "outside the box");
         }
+    }
+
+    #[test]
+    fn a_point_takes_the_value_of_the_nearest_cell() {
+        let set = poly_set([4, 4, 4], [0.0; 3], [1.0; 3], 0.0, linear, |x| [x[1], -x[0], 0.5]);
+        let s = Sampler::scalar(&set, &set, &FieldRef::new("f")).unwrap();
+        // in a cell, near its edge, and outside the box, where nothing is interpolated
+        for (p, centre) in [([0.4, 0.6, 0.1], [0.375, 0.625, 0.125]), ([0.26, 0.49, 0.51], [0.375, 0.375, 0.625]), ([2.0, 0.1, 0.1], [0.875, 0.125, 0.125])] {
+            assert!((s.nearest(p).unwrap()[0] - linear(centre)).abs() < 1e-12, "{p:?}");
+        }
+        assert!(s.at([2.0, 0.1, 0.1]).is_none());
+        // a lattice's points are always interpolated
+        let lattice = lattice_set([8, 6, 5], [0.0; 3], 0.125, linear, |_| [0.0; 3]);
+        assert!(Sampler::scalar(&lattice, &lattice, &FieldRef::new("f")).unwrap().nearest([0.4, 0.6, 0.1]).is_none());
     }
 
     #[test]

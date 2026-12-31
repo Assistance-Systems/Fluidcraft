@@ -32,8 +32,9 @@ enum What {
     Surface { statistic: SurfaceStat, field: FieldRef, parts: Vec<String> },
     /// The average of `field` (by `statistic`) over `from` minus that over `to`.
     Drop { from: Vec<String>, to: Vec<String>, field: FieldRef, statistic: SurfaceStat },
-    /// A field at a point: given, or where the point derived part `part` is.
-    Probe { field: FieldRef, at: [f64; 3], part: Option<String> },
+    /// A field at a point: given, or where the point derived part `part` is. Interpolated, or that of
+    /// the cell whose centre is nearest (`by_cell`), as the finite-volume solver samples its points.
+    Probe { field: FieldRef, at: [f64; 3], part: Option<String>, by_cell: bool },
     /// A statistic of a field over the cells of regions and derived parts.
     Volume { statistic: VolumeStat, field: FieldRef, parts: Vec<String> },
     /// The force or moment on the surfaces the patterns match (all walls when none), the whole of
@@ -335,7 +336,7 @@ fn specs(case: &Case, reports: &ObjectList<Report>) -> Vec<Spec> {
                 let (from, to) = case.pressure_drop_sides(from, to);
                 What::Drop { from, to, field: FieldRef::new(pressure.field()), statistic: weighting.statistic() }
             }
-            ReportKind::Probe { at, field: Some(field), at_part, .. } => What::Probe { field: field.clone(), at: *at, part: at_part.clone() },
+            ReportKind::Probe { at, field: Some(field), at_part, .. } => What::Probe { field: field.clone(), at: *at, part: at_part.clone(), by_cell: false },
             ReportKind::Volume { statistic, field, parts, .. } => What::Volume { statistic: *statistic, field: field.clone(), parts: parts.clone() },
             ReportKind::CentreOfPressure { direction, plane, coordinate, .. } => {
                 What::Cop { direction: *direction, plane: *plane, coordinate: Report::cop_coordinate(*plane, *coordinate), surfaces: r.surfaces.clone(), part: r.part }
@@ -436,7 +437,7 @@ impl Recorder {
         for r in normalised(reports).iter() {
             let Some(slot) = Slot::of(r).filter(|s| s.held(last).is_none() && !of.iter().any(|x| x.0 == *s)) else { continue };
             let what = match &r.kind {
-                ReportKind::Probe { at, quantity, field: None, .. } => Some(What::Probe { field: quantity.as_field(), at: *at, part: None }),
+                ReportKind::Probe { at, quantity, field: None, .. } => Some(What::Probe { field: quantity.as_field(), at: *at, part: None, by_cell: true }),
                 _ => match r.surface_load() {
                     Some(l) => Some(What::Load { load: l.load, surfaces: l.surfaces, part: ForcePart::Total }),
                     None => self.specs.iter().find(|s| s.key == slot.key()).map(|s| s.what.clone()),
@@ -520,7 +521,7 @@ impl Recorder {
                         let side = |p: &[String]| sol.faces(p, Some(field), *statistic == SurfaceStat::MassFlowAverage).map(|f| statistic.of(&f));
                         side(from).and_then(|a| side(to).map(|b| a - b))
                     }
-                    What::Probe { field, at, part } => self.probe(&samplers, field, *at, part.as_deref()),
+                    What::Probe { field, at, part, by_cell } => self.probe(&samplers, field, *at, part.as_deref(), *by_cell),
                     What::Volume { statistic, field, parts } => self.volume(set, ev.as_ref(), *statistic, field, parts),
                     What::Load { load, surfaces, part } => load_of(loads, surfaces, *part).map(|(f, m)| SurfaceLoadSpec { surfaces: vec![], load: *load }.of_total(f, m)),
                     What::Cop { direction, plane, coordinate, surfaces, part } => {
@@ -540,7 +541,14 @@ impl Recorder {
     }
 
     /// A field at a point, or where the point part is.
-    fn probe(&self, samplers: &[(FieldRef, Result<fluidcraft_post::interp::Sampler<1>, String>)], field: &FieldRef, at: [f64; 3], part: Option<&str>) -> Result<f64, String> {
+    fn probe(
+        &self,
+        samplers: &[(FieldRef, Result<fluidcraft_post::interp::Sampler<1>, String>)],
+        field: &FieldRef,
+        at: [f64; 3],
+        part: Option<&str>,
+        by_cell: bool,
+    ) -> Result<f64, String> {
         let p = match part {
             Some(n) => match self.parts.iter().find(|d| d.name == n).map(|d| &d.shape) {
                 Some(PartShape::Point { at }) => *at,
@@ -550,7 +558,7 @@ impl Recorder {
             None => at,
         };
         match samplers.iter().find(|(f, _)| f == field).map(|(_, s)| s) {
-            Some(Ok(s)) => Ok(s.at(p).map_or(f64::NAN, |v| v[0])),
+            Some(Ok(s)) => Ok(s.nearest(p).filter(|_| by_cell).or_else(|| s.at(p)).map_or(f64::NAN, |v| v[0])),
             Some(Err(e)) => Err(e.clone()),
             None => Err("the solution's fields are not available".into()),
         }
