@@ -3572,9 +3572,13 @@ sources' private memory per cell on a card (12 kB a thread at 40 classes in 64-b
 
 ## Rotating parts
 
-Nine cases with parts that turn, against measurements: a disk in a casing, a stirred tank with
+Three walls that turn in laminar flow, against published calculations ([a cylinder in a
+stream](#rotating-parts-a-cylinder-that-turns-in-a-stream), [a wheel on the
+ground](#rotating-parts-a-wheel-that-rolls-along-the-ground) and [a shaft in its
+casing](#rotating-parts-taylors-vortices-between-a-shaft-and-its-casing)), and nine cases against measurements:
+a disk in a casing, a stirred tank with
 baffles and one without, a ship propeller, an axial fan, a turbine of three blade rows, and a wind
-turbine with its blades in the grid, as a disk of force and as three lines of force. The parts stand in
+turbine with its blades in the grid, as a disk of force and as three lines of force. In the nine the parts stand in
 a rotating zone (frozen rotor: a steady flow in a frame that turns with them) or turn as walls, and one
 of the stirrers also turns past its baffles on a sliding mesh. All are run with k-ω SST on hexahedral
 grids of their own, down to the wall where there are walls, and mostly one blade or half a tank between
@@ -4086,6 +4090,83 @@ Status: partial. The force on every row is within 7 % of the measured one at the
 But the case asks for pressures within 0.1, which only the first vanes meet, on the finest grid, and the second vanes
 have not settled on the grid.
 
+### Rotating parts: a cylinder that turns in a stream
+
+A cylinder that turns in a stream is pushed across it: the lift of Magnus, that Flettner's rotor ships sail by. The wall drags rounds of fluid along with it, and the lift
+hangs on how the friction carries its speed out into the stream. Above about twice the stream's speed at the surface no vortices are shed and the flow is steady. Two published
+calculations of it, by finite elements ([S. Mittal and B. Kumar, J. Fluid Mech. 476 (2003) 303–334](https://repository.ias.ac.in/24676/1/316.pdf)) and by finite volumes
+([J. C. Padrino and D. D. Joseph, J. Fluid Mech. 557 (2006) 191–223](https://dept.aem.umn.edu/~./faculty/joseph/archive/docs/921-JFM-FINAL.pdf)), have the same lift to 0.3 % at a
+Reynolds number of 200. Case files: [`validation/fv-cylinder-spinning/`](validation/fv-cylinder-spinning/), test `fv/tests/spinning_cylinder.rs`: rings of cells out to 400 diameters
+round a wall with **Motion: Rotating**, steady and laminar.
+
+| Re | Surface over stream | Cells | C_L | Published | C_D | Published | C_T | Published |
+|---|---|---|---|---|---|---|---|---|
+| 200 | 3 | 6 000 | 10.42 | 10.34 (+0.7 %), 10.37 (+0.5 %) | 0.002 | 0.012, 0.035 | 0.352 |  |
+| 200 | 3 | 13 680 | 10.36 | 10.34 (+0.1 %), 10.37 (−0.1 %) | 0.023 | 0.012, 0.035 | 0.348 |  |
+| 200 | 4 | 13 680 | 17.63 | 17.58 (+0.3 %), 17.60 (+0.2 %) | −0.086 | −0.124, −0.055 | 0.454 | 0.453 (+0.2 %) |
+| 400 | 4 | 13 680 | 18.11 | 18.06 (+0.3 %) | −0.050 | −0.084 | 0.277 | 0.275 (+0.6 %) |
+| 1000 | 3 | 13 680 | 10.63 | 10.60 (+0.2 %) | −0.011 | −0.016 | 0.120 | 0.118 (+1.6 %) |
+
+The first of two published numbers is that of Padrino and Joseph, the second that of Mittal and Kumar.
+
+(C_L = L/(½ρU²d), C_D = D/(½ρU²d) and C_T = T/(½ρU²d²) for a metre of cylinder.) The drag is the small rest of a pressure and a friction of about 0.7 each that pull against each
+other. The two published ones are 0.02 and 0.07 apart there, and the outer circle has a share in it: a body with that much lift bends the stream far out, by C_L d/(4πR) at a distance
+R, and a circle that holds it straight there gives a drag of C_L² d/(4πR). With four times the stream's speed that is 0.25 on a circle 100 diameters out and 0.06 at 400. The same runs on both circles
+were 0.182 apart in drag, as this says, with the same lift and torque. A body that lifts much needs a wide domain before its drag means anything.
+
+### Rotating parts: a wheel that rolls along the ground
+
+Seen from a car, the road and the wind come with the same speed, and the wheel turns with the road. The gap below it is a film where friction rules, and it alone gives a wide wheel a drag of
+4π/(Re √(G/d)) (G the gap, d the diameter) and as much moment against its rotation. S. J. Terrington, M. C. Thompson and K. Hourigan have calculated laminar flows of this kind with the film
+solved for by itself, in two dimensions ([J. Fluid Mech. 2023](https://doi.org/10.1017/jfm.2023.296)) and for a wheel as wide as it is high
+([J. Fluid Mech. 1010 (2025) A15](https://doi.org/10.1017/jfm.2025.329)). Here the film has cells of its own: 24 across the gap (34 for the wheel that sheds vortices), which is d/400 at a Reynolds number of 60 and d/100 at 100. The
+wheel is a wall with **Motion: Rotating**, the ground one with **Motion: Slides**. Case files: [`validation/fv-wheel-rolling/`](validation/fv-wheel-rolling/), test `fv/tests/rolling_wheel.rs`.
+
+| Wheel | Re | Cells | C_D | Published | C_L | Published | C_M | Published |
+|---|---|---|---|---|---|---|---|---|
+| Two dimensions, rolls, steady | 60 | 7 743 | 6.08 | 6.14 (−0.9 %), 6.01 (+1.2 %) | 1.91 | 1.91 (+0.1 %), 1.87 (+2.4 %) | −4.54 |  |
+| Two dimensions, rolls, sheds vortices: means | 100 | 19 690 | 3.16 | 3.16 (+0.1 %) | 1.49 | 1.49 (−0.2 %) | −1.57 | −1.57 (−0.2 %) |
+| As wide as high, rolls | 100 | 139 632 | 2.37 | 2.33 (+1.8 %) | 0.10 |  | −1.53 | −1.47 (+4.6 %) |
+| As wide as high, slides | 100 | 139 632 | 2.18 | 2.11 (+3.3 %) | 0.92 |  | −0.06 | −0.09 |
+
+(C_D = D/(½ρU²dW) and C_L = L/(½ρU²dW), C_M = M/(¼ρU²d²W) about the axis in the direction of rolling, W the width. The second published number at Re 60 is that of Merlen and Frankiewicz, 2011.)
+
+At Re 100 the wheel in two dimensions sheds a vortex every 14 diameters that it rolls (Strouhal number 0.0724, published 0.0722). The drag, the lift and the moment swing by 0.052, 0.081 and 0.0106 (RMS), published 0.047, 0.077 and 0.0105. That takes fine cells: on 9 990 the swings were 13 to 16 % too small and the means up to 0.9 % off.
+
+The wheel as wide as it is high has 2 % more drag and 5 % more moment than the paper's formula, and finer cells do not bring them closer (on 268 616 and 517 408 it has 2.5 and 3.7 % more drag and 5.8 and 6.7 % more moment). What is over is most likely
+friction on the two flat ends, which gives 0.13 of the drag and 0.15 of the moment here. The paper adds it with the factor d/W in front of its integral for both loads (its equation 2.11), where
+its own definitions of C_D and C_M ask for 2 d/W and 4 d/W. It also finds the ends' share negligible at Re 200, where a wide disk that turns as fast in fluid at rest is held back by a moment of 0.097 (von Kármán, 1921),
+a quarter of all that the paper has outside the film. Counted as the paper prints it, that friction leaves the drag here −0.9 % and the moment −3.1 % off (−0.2 and +1.0 % and −2.0 and −1.2 % on the finer cells).
+
+The lift of the wheel with ends is not compared: it goes on changing as the gap closes, and the published formula has it for no gap at all. Rolling takes nearly all of it away: 0.10 against 0.92 for the wheel that slides.
+The loads depend on the size of the room too. With twice as much of it ahead, behind and above the drag at Re 60 is 1.7 % lower, so each run has the room of the paper that it is held against.
+
+### Rotating parts: Taylor's vortices between a shaft and its casing
+
+The fluid between a shaft that turns and a casing at rest goes round in circles as long as the shaft is slow. Faster, it is thrown outwards from the shaft more strongly than friction
+can hold it, and rolls up into rings that lie on top of each other along the shaft and make it harder to turn. With a casing twice as wide as the shaft that happens at a Reynolds number
+ΩR₁d/ν of 68.2 (d the gap). C. A. Jones calculated how fast the rings throw the fluid out (J. Comput. Phys. 61 (1985) 321–344, in table 3 of
+[A. P. Willis and C. F. Barenghi, 2002](https://arxiv.org/pdf/astro-ph/0207560)), and R. D. Moser and others (J. Comput. Phys. 52 (1983) 524–544) and P. S. Marcus
+(J. Fluid Mech. 146 (1984) 65–113) the torque (both in table 1 of [K. Shariff, 2024](https://arxiv.org/pdf/2406.15611)). Case files:
+[`validation/fv-taylor-vortices/`](validation/fv-taylor-vortices/), test `fv/tests/taylor_vortices.rs`: a slice of the ring between rotational periodic sides, one of Taylor's rings high,
+round a wall with **Motion: Rotating**, steady and laminar.
+
+| R₁/R₂ | Re | What | 24 × 24 cells | 48 × 48 cells | Published |
+|---|---|---|---|---|---|
+| 0.5 | 60 | Torque | 1008, 1006 (+0.3 %, +0.1 %) |  | 1005 (circles, exact) |
+| 0.5 | 72.5 | Speed outwards | 4.52 (+6.7 %) | 4.30 (+1.6 %) | 4.23 |
+| 0.5 | 78.8 | Torque | 1503, 1497 (+1.1 %, +0.7 %) | 1487, 1489 (+0.0 %, +0.1 %) | 1487 |
+| 0.5 | 106 | Speed outwards | 18.23 (+1.5 %) | 18.04 (+0.4 %) | 17.97 |
+| 0.5 | 150 | Speed outwards | 34.11 (+1.3 %) | 33.81 (+0.4 %) | 33.68 |
+| 0.875 | 139 | Torque | 65 480, 65 610 (+0.7 %, +0.9 %) | 65 100, 65 140 (+0.2 %, +0.2 %) | 65 010 |
+
+(The speed in the middle of the gap where two rings meet and throw the fluid out, in ν/d; the torque on the shaft and on the casing for a unit of length, in ρν².) Below the threshold the stream
+that the run starts with dies out. Just above it the rings are weak and their speed grows as the root of how far above it the flow is, so a small error in when they come is a large one in how
+fast they turn: 7 % on 24 cells across the gap, 1.6 % on 48.
+
+The circles are an answer above the threshold too. A case that starts from a flow without any stream across the gap stays in them, and one that is stopped after a hundred iterations shows
+rings that have only begun to grow.
+
 ### Rotating parts: with the curvature correction
 
 k-ω SST does not feel that the flow turns. The
@@ -4171,6 +4252,9 @@ since.
 | Rotating zone and turning walls | `fv-mrf-solid-body` | Exact solid-body rotation, u = Ω × r | Velocity in a closed drum | **Verified** (32 × 8 cells: velocity within 2.5 % of the casing's speed with walls turning on their own, 0.23 % with the zone) |
 | Rotating zone and turning walls | `fv-couette-rotating` | Exact circular Couette flow and torque | Velocity profile and torque, rotating wall and rotating frame | **Verified** (velocity within 2.5 % of the wall's speed and torque within 1 % on 32 × 8 cells, 1.2 % and 0.4 % on 48 × 12) |
 | Turning walls | `fv-rotating-disk-enclosed` | Daily & Nece (1960), J. Basic Eng. 82 | Moment coefficient against Reynolds number and gap | **Validated** from Re 1e6 to 1e7 with k-ω SST (−1.4 to +7.2 %) and in laminar flow away from the regimes' borders; see [the disk](#rotating-parts-a-disk-in-a-closed-casing-daily--nece) |
+| Turning walls | `fv-cylinder-spinning` | Mittal & Kumar (2003), J. Fluid Mech. 476; Padrino & Joseph (2006), J. Fluid Mech. 557 | Lift, drag and torque of a cylinder that turns three and four times as fast as the stream | **Validated**: lift within 0.3 % and torque within 1.6 % of the two calculations at Re 200, 400 and 1000; see [the cylinder](#rotating-parts-a-cylinder-that-turns-in-a-stream) |
+| Turning and sliding walls | `fv-wheel-rolling` | Terrington, Thompson & Hourigan (2023; 2025), J. Fluid Mech. | Drag, lift and moment of a wheel that rolls or slides along the ground, in two dimensions and as wide as it is high | **Validated**: in two dimensions drag and lift within 2.4 % of two calculations at Re 60, and at Re 100, where it sheds vortices, the means within 0.2 % and their rhythm too; as wide as high, drag +2 and moment +5 %, most likely because the published formula counts the friction on the flat ends for less than its own definitions ask; see [the wheel](#rotating-parts-a-wheel-that-rolls-along-the-ground) |
+| Turning walls | `fv-taylor-vortices` | Jones (1985); Moser, Moin & Leonard (1983), J. Comput. Phys.; Marcus (1984), J. Fluid Mech. | Speed of the rings between a shaft and its casing, and the torque they cost, at five Reynolds numbers from 72 to 150 | **Validated**: on 48 cells across the gap the speed within 0.4 % of the calculations, just above the threshold within 1.6 %, and the torque within 0.2 %; see [the rings](#rotating-parts-taylors-vortices-between-a-shaft-and-its-casing) |
 | Rotating zone (frozen rotor, sliding mesh) | `fv-stirred-tank-rushton` | Rutherford et al. (1996), Trans. IChemE 74 A; Kysela et al. (2014), Chem. Process Eng. 35 | Power number against the blades' thickness; radial speed of the impeller's stream | **Partial**: power number +3 %, −4 % and −15 % for thick, middle and thin blades; −2 % with the middle blades turning past the baffles on a sliding mesh, and −13 to +19 % in the speed of the stream from them; see [the tank](#rotating-parts-a-stirred-tank-rushton-turbine) |
 | Rotating zone (frozen rotor, sliding mesh) | `fv-centrifugal-pump` | Ubaldi, Zunino, Barigozzi & Cattanei (1996), J. Turbomach. 118 (ERCOFTAC) | Impeller outlet flow, head | Not validated yet: set-up skeleton, data to be typed in |
 | Conjugate heat transfer | `fv-cht-composite-wall` | Exact 1D conduction through a composite wall, Incropera & DeWitt (2007) §3.1.2 | Interface temperatures and heat flux | **Verified** (heat flow within 1e-6, interface temperature within 1e-5 K) |

@@ -1,0 +1,34 @@
+# Validation case definition. Read by `cargo xtask validate` and `cargo xtask catalog`.
+id = "fv-taylor-vortices"
+title = "Taylor's vortices between a shaft that turns and its casing: speed of the rings and torque"
+
+[harness]
+solver = "fv"
+status = "validated"
+work_package = "VAL-MRF"
+tests = "Rings that a turning wall throws out into the gap round it, laminar and steady: when they come, how fast they turn and how much harder the shaft gets to turn, against published calculations, Re 60 to 150"
+doc = "VALIDATION.md#rotating-parts-taylors-vortices-between-a-shaft-and-its-casing"
+runner = "cargo-test"
+
+[[harness.run]]
+grid = "slice-24x24-three-flows"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "taylor_vortices"
+filter = "rings_come_above_the_threshold_with_the_published_speed_and_torque"
+
+[[harness.run]]
+grid = "slice-48x48-five-flows"
+tier = "standard"
+package = "fluidcraft-fv"
+test = "taylor_vortices"
+filter = "speed_and_torque_of_the_rings_in_five_flows"
+ignored = true
+
+[setup]
+geometry = "ring between a shaft of radius R1 and a casing of radius R2 (R1/R2 = 0.5 and 0.875): a slice of 3 degrees, two cells thick, and one of Taylor's rings high"
+flow = "the shaft turns, the casing stands still; Re = Omega R1 d/nu = 60 to 150 with the gap d = R2 - R1"
+domain = "rotational periodic pair on the slice's cut sides, symmetry above and below the ring"
+zone = "none: the shaft has its own motion (Motion: Rotating)"
+turbulence = "laminar"
+reports = "speed outwards in the middle of the gap in nu/d; torque on the shaft and on the casing for a unit of length in rho nu^2"

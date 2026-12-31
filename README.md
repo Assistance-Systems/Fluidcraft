@@ -121,9 +121,9 @@ The [changelog](CHANGELOG.md) has the rest.
 **Alpha.** FluidCraft works end to end, but it is young: expect rough edges, missing features
 and changes to the case file format. Bug reports are very welcome.
 
-**What has been checked.** The [catalogue](validation/README.md) lists 246 cases. Of these, 77 are
-verified against exact or manufactured solutions, 23 are validated against published data,
-41 are partial matches and 105 await validation or miss their targets.
+**What has been checked.** The [catalogue](validation/README.md) lists 249 cases. Of these, 77 are
+verified against exact or manufactured solutions, 26 are validated against published data,
+43 are partial matches and 103 await validation or miss their targets.
 [VALIDATION.md](VALIDATION.md) reports the results and the misses.
 
 **Written by AI: do not trust it, test it.** The code was written by AI agents directed by one
@@ -197,6 +197,8 @@ checked in an example, not yet a case that `cargo xtask validate` reruns.
 | Axial fan FAN-01; stirred tank with a Rushton turbine | FV RANS, SST, rotating zone (the tank also with a sliding mesh), a grid of its own | Fan: shaft power +1 to +8 %, pressure rise 8 % too high at the design flow and up to 21 % off away from it. Tank: power number +3, −4 and −15 % for thick, middle and thin blades, and +2, −6 and −7 % on a finer grid; −2 % for the middle ones turning past the baffles (sliding mesh) | Partial |
 | The same wind turbine without its blades in the grid: a disk on its blade elements, three turning lines of force | FV RANS, SST | Disk: power +5 % and thrust +1 % at the design point, +3 and −4 % at its slow end, +27 and +13 % at its fast one, on 181 000 cells. Lines: power +18 % on 68 000 cells and +10 % on 346 000 at the design point | Partial |
 | Turbine of three blade rows (UTRC, measured for NASA) | FV RANS, SST, rotating zone and two mixing planes, a grid of its own | Force round the axis on the three rows −4, +4 and +2 % at the design flow; the pressures round their airfoils 0.25 or less off on average, of a range of 5 to 7 | Partial |
+| Cylinder that turns in a stream (Mittal & Kumar; Padrino & Joseph); wheel that rolls along the ground (Terrington et al.) | FV, laminar, walls that turn and slide | Cylinder: lift within 0.3 % and torque within 1.6 % at three and four times the stream's speed. Wheel: means of drag, lift and moment within 0.2 % where it sheds vortices, two dimensions; as wide as high, drag +2 and moment +5 % | Validated |
+| Taylor's vortices between a shaft and its casing (Jones; Moser et al.; Marcus) | FV, laminar, a wall that turns, rotational periodic slice | Speed of the rings within 0.4 % (1.6 % just above the threshold), torque within 0.2 % | Validated |
 | Disk turning in a closed casing (Daily & Nece) | FV RANS, SST | Torque −1 to +7 % at Re 10⁶–10⁷, four gaps | Validated |
 | Supersonic flow: shock tube (Sod), oblique shock at Mach 2, bow shock on a cylinder at Mach 3 (Billig) | FV, density-based | Exact shock relations within 0.02 %; stagnation pressure within 0.6 % and temperature within 0.2 %; stand-off of the bow shock 7.5 % beyond Billig's correlation | Partial |
 | Dam break (Martin & Moyce) | FV, VOF | Water front within 4–5 % (time origin fitted, as in the paper) | Validated |

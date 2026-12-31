@@ -1,0 +1,5 @@
+# Runs as `cargo test --release -p fluidcraft-fv --test taylor_vortices`; the tests assert themselves (fv/tests/taylor_vortices.rs):
+#   quick:     Re 60: the rings die out, torque within 1 % of that in circles; Re 106: speed outwards within 2.5 % of Jones (1985);
+#              Re 78.8: torque on the shaft and on the casing within 2 % of Moser and others (1983)
+#   standard:  48 × 48 cells, speed outwards within 0.6 % of Jones (1985) at Re 106 and 150, within 2 % just above the threshold (Re 72.5);
+#              torque within 0.5 % of Moser and others (1983) at Re 78.8 and of Marcus (1984) in the narrow gap

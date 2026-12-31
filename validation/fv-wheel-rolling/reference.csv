@@ -1,0 +1,15 @@
+# Drag, lift and moment on a cylinder of diameter d and width W that rolls or slides along the ground, laminar. C_D = D/(0.5 rho U^2 d W), C_L = L/(0.5 rho U^2 d W),
+# C_M = M/(0.25 rho U^2 d^2 W), the moment about the axis in the direction of rolling. k is the surface's speed over the ground's (1 rolls, 0 slides), G the gap below.
+# Two dimensions: S. J. Terrington, M. C. Thompson and K. Hourigan, "The inner and outer solutions to the inertial flow over a rolling circular cylinder", J. Fluid Mech.
+# (2023), doi:10.1017/jfm.2023.296 (CC BY 4.0), table 2 (with the numbers of Merlen and Frankiewicz 2011 and Houdroge and others 2017 beside its own) and table 4, whose
+# drag and moment leave the film's share out: 4 pi/(Re sqrt(G/d)) is put back here (minus for the moment of the rolling wheel). Re 100 sheds vortices: means, Strouhal number 0.0722.
+# W/d = 1: the same authors, "Flow over a finite-span circular cylinder rolling along a plane wall: forces and moments", J. Fluid Mech. 1010 (2025) A15,
+# doi:10.1017/jfm.2025.329 (CC BY 4.0): table 6 for the flow outside the gap, equations 2.36 for the gap, with the film's factor f(W/d / sqrt(G/d)) = 0.68 at 10.
+source,W/d,Re,k,G/d,C_D,C_L,C_M
+Terrington and others 2023,inf,60,1,0.0025,6.1374,1.9089,
+Merlen and Frankiewicz 2011,inf,60,1,0.0025,6.0099,1.8660,
+Terrington and others 2023,inf,100,1,0.005,3.6767,1.6413,
+Houdroge and others 2017,inf,100,1,0.005,3.6973,1.6423,
+Terrington and others 2023,inf,100,1,0.01,3.1595,1.4916,-1.5698
+Terrington and others 2025,1,100,1,0.01,2.3309,,-1.4671
+Terrington and others 2025,1,100,0,0.01,2.1067,,-0.0850

@@ -445,6 +445,11 @@ blade is thinner than about one and a half of its surface cells
   baffles, Scargiali et al. 2013), `fv-propeller-p4119` (thrust and torque of a ship propeller),
   `fv-fan-fan01` (pressure rise, power and velocities of an axial fan) and `fv-turbine-ntnu-t1`
   (power and thrust of a model wind turbine).
+* Walls that turn on their own in a laminar stream, against published calculations: `fv-cylinder-spinning` (lift and torque
+  of a cylinder at three and four times the stream's speed, Mittal and Kumar 2003, Padrino and Joseph 2006) and
+  `fv-wheel-rolling` (drag and moment of a wheel that rolls or slides along a moving ground, Terrington et al. 2023 and 2025).
+* `fv-taylor-vortices`: the rings that a turning shaft throws out into the gap round it above a Reynolds number of 68 (their speed after Jones 1985, the
+  torque after Moser et al. 1983 and Marcus 1984).
 * A sliding mesh against measurements: `fv-stirred-tank-rushton` turns the turbine past the baffles
   for five revolutions, and compares its power and the stream that leaves its blades (Kysela et al.
   2014).
