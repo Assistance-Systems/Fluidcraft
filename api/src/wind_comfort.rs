@@ -31,8 +31,10 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 mod prepare;
+mod since;
 pub(crate) use prepare::of_template;
 pub use prepare::{Prepare, StudySolver};
+pub use since::Basis;
 
 fn bad(m: impl Into<String>) -> ApiError {
     crate::commands::bad(m)
@@ -66,6 +68,9 @@ pub struct Measured {
     /// Its standard deviation there, for the same wind: how gusty it is. None when the run had no measure of it.
     #[serde(default)]
     pub swings: Option<Vec<Vec<Option<f32>>>>,
+    /// The case it was run for, to say what was changed since. Not known of one that FluidCraft 0.14.0 ran.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub basis: Option<Basis>,
 }
 
 impl Measured {
@@ -223,6 +228,8 @@ pub struct Known {
     pub measured: Vec<Option<Arc<Measured>>>,
     /// The case each of those was measured in.
     cases: Vec<Option<PathBuf>>,
+    /// The folders they are kept in ([`folders`]).
+    folders: Vec<PathBuf>,
 }
 
 impl Known {
@@ -247,7 +254,7 @@ impl Known {
             })
         };
         let (measured, cases) = plan.bearings.iter().zip(&keys).map(read).map(Option::unzip).unzip();
-        Ok(Known { plan, keys, measured, cases })
+        Ok(Known { plan, keys, measured, cases, folders })
     }
 
     /// The directions that have been run, each with its case: that opens as any case and has the flow in it.
@@ -397,14 +404,14 @@ fn update(sh: &Shared, f: impl FnOnce(&mut StudyProgress)) {
 
 impl StudyHandle {
     /// Run the directions `todo` of `known` (their numbers in its plan) in the background, on copies of the case, and keep
-    /// what they measure in `out`. `notify` is called at every change.
-    fn start(known: &Known, todo: Vec<usize>, out: &Path, notify: Option<Arc<dyn Fn() + Send + Sync>>) -> StudyHandle {
+    /// what they measure in `out`, with the `basis` of the study. `notify` is called at every change.
+    fn start(known: &Known, basis: Basis, todo: Vec<usize>, out: &Path, notify: Option<Arc<dyn Fn() + Send + Sync>>) -> StudyHandle {
         let bearings: Vec<f64> = todo.iter().map(|i| known.plan.bearings[*i]).collect();
         let first = StudyProgress { todo: bearings, ended: vec![], step: (0, None), state: "running", elapsed_s: 0.0, seq: 0 };
         let shared: Shared = Arc::new((Mutex::new(first), Condvar::new()));
         let stop = Arc::new(AtomicBool::new(false));
         let jobs: Vec<(f64, String)> = todo.iter().map(|i| (known.plan.bearings[*i], known.keys[*i].clone())).collect();
-        let job = Job { plan: known.plan.clone(), dir: folder(out), shared: shared.clone(), stop: stop.clone(), started: Instant::now(), notify };
+        let job = Job { plan: known.plan.clone(), basis, dir: folder(out), shared: shared.clone(), stop: stop.clone(), started: Instant::now(), notify };
         // there from now on, for a case that is saved while the first direction runs ([`go_along`]); `run_one` says what is
         // wrong when it cannot be made
         let _ = std::fs::create_dir_all(&job.dir);
@@ -437,6 +444,7 @@ impl StudyHandle {
 /// A study as its thread has it.
 struct Job {
     plan: Arc<WindPlan>,
+    basis: Basis,
     /// The folder what it finds is kept in.
     dir: PathBuf,
     shared: Shared,
@@ -515,7 +523,19 @@ impl Job {
         // four decimals: a part in a thousand of the wind at a head's height
         let kept = |v: &[f32]| self.plan.shares(v).into_iter().map(|s| s.into_iter().map(|v| v.map(|v| (v * 1e4).round() / 1e4)).collect()).collect();
         let (share, swings) = (kept(&wind.speed), wind.deviation.as_deref().map(kept));
-        let m = Measured { from, key: key.into(), version: env!("CARGO_PKG_VERSION").into(), ended: ended.unwrap_or_default(), drift: wind.drift, samples: wind.samples, seconds, heights: self.plan.heights.clone(), share, swings };
+        let m = Measured {
+            from,
+            key: key.into(),
+            version: env!("CARGO_PKG_VERSION").into(),
+            ended: ended.unwrap_or_default(),
+            drift: wind.drift,
+            samples: wind.samples,
+            seconds,
+            heights: self.plan.heights.clone(),
+            share,
+            swings,
+            basis: Some(self.basis.clone()),
+        };
         let file = self.dir.join(stem + ".json");
         let text = serde_json::to_string(&m).map_err(|e| e.to_string())?;
         std::fs::write(&file, text).map_err(|e| format!("{}: {e}", file.display()))?;
@@ -567,7 +587,7 @@ pub fn commands() -> Vec<CommandSpec> {
         cmd(
             "wind_comfort.plan",
             true,
-            "What the study will run: the directions with the cells, the memory and the time of each, those that have been run already, the points of the map, and how the case is turned. Check it before wind_comfort.start.",
+            "What the study will run: the directions with the cells, the memory and the time of each, those that have been run already, the points of the map, and how the case is turned. changed_since: what was changed in the case since the directions were run, so that they are to be run again. Check it before wind_comfort.start.",
             plan,
         ),
         cmd(
@@ -869,7 +889,11 @@ fn plan(s: &mut Session, _: NoParams) -> Result<Output, ApiError> {
     if let Some(note) = without_gusts(&s.case) {
         r["note"] = json!(note);
     }
+    let changed = tell_changes(s, &k, &mut r);
     r["next"] = json!(match (k.missing().is_empty(), s.case.wind_comfort.as_ref().is_some_and(|w| w.climate.is_some())) {
+        (false, _) if changed => {
+            "wind_comfort.start runs the directions for the case as it stands. Those from before are kept, and count again when what changed_since names is set back"
+        }
         (false, _) => "wind_comfort.start runs the directions that are left",
         (true, true) => "wind_comfort.results says what it is like on the ground, wind_comfort.report draws the maps",
         (true, false) => "every direction has been run: give the study the wind of the place (wind_comfort.climate)",
@@ -920,7 +944,7 @@ fn start(s: &mut Session, p: Start) -> Result<Output, ApiError> {
         return Ok(json!({"started": false, "note": "every direction has been run for the case as it stands (again: true runs them once more)"}).into());
     }
     let r = json!({"started": true, "directions": todo.iter().map(|i| bearings[*i]).collect::<Vec<_>>(), "kept_in": folder(&s.output_dir()), "next": "call wind_comfort.status (with wait_s to wait) until state is finished"});
-    s.wind_comfort = Some(StudyHandle::start(&k, todo, &s.output_dir(), Some(s.notifier())));
+    s.wind_comfort = Some(StudyHandle::start(&k, Basis::of(&k.plan, &s.case, s.case_path.as_deref()), todo, &s.output_dir(), Some(s.notifier())));
     Ok(r.into())
 }
 
@@ -955,7 +979,21 @@ fn status(s: &mut Session, p: Status) -> Result<Output, ApiError> {
     }
     r["done"] = json!(k.measured.iter().flatten().map(|m| measured_json(m)).collect::<Vec<_>>());
     tell_other_versions(&k, &mut r);
+    tell_changes(s, &k, &mut r);
     Ok(r.into())
+}
+
+/// Have the answer `r` on the study `k` of the session's case say what was changed since its directions were run, when that is
+/// why they are to be run again. Whether it is.
+fn tell_changes(s: &Session, k: &Known, r: &mut Value) -> bool {
+    if s.wind_comfort.as_ref().is_some_and(|h| h.running()) {
+        return false;
+    }
+    let changed = k.changed(&s.case, s.case_path.as_deref());
+    if !changed.is_empty() {
+        r["changed_since"] = json!(changed);
+    }
+    !changed.is_empty()
 }
 
 /// Have the answer `r` on the study `k` say which directions another version of FluidCraft ran, and what to do about it.
@@ -1231,6 +1269,7 @@ mod folder_tests {
             heights,
             share,
             swings: None,
+            basis: Some(Basis::of(&plan, &s.case, s.case_path.as_deref())),
         };
         std::fs::create_dir_all(study).unwrap();
         std::fs::write(study.join(file_stem(from, &keys[i]) + ".json"), serde_json::to_string(&m).unwrap()).unwrap();
@@ -1242,7 +1281,7 @@ mod folder_tests {
         let Known { plan, keys, .. } = known_of(s);
         let (from, file) = (plan.bearings[i], study.join(file_stem(plan.bearings[i], &keys[i]) + ".json"));
         let was = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
-        let m = Measured { version: version.into(), key: key(&plan, from, Digest::as_in_0_14()), ..was };
+        let m = Measured { version: version.into(), key: key(&plan, from, Digest::as_in_0_14()), basis: None, ..was };
         std::fs::remove_file(&file).unwrap();
         std::fs::write(study.join(first_stem(from) + ".json"), serde_json::to_string(&m).unwrap()).unwrap();
         plan.case(from).save(&study.join(first_stem(from) + ".fluidcraft.toml")).unwrap();
@@ -1325,6 +1364,47 @@ mod folder_tests {
         // run once more, it is this version's
         keep(&s, &study, 3, 0.75);
         assert_eq!((found(&s)[1], known_of(&s).other_versions(Lang::En)), ((270.0, 0.75), None));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// When a change of the case asks for every direction again, the study says what it was. Set back, they count again.
+    #[test]
+    fn what_was_changed_since_the_directions_were_run_is_told() {
+        let dir = dir_for("since");
+        let mut s = house(&dir, 6.0);
+        let told = |s: &Session| known_of(s).changed(&s.case, s.case_path.as_deref()).iter().map(|c| c.text()).collect::<Vec<_>>();
+        run(&mut s, "case.save", json!({"path": dir.join("town/house.fluidcraft.toml")}));
+        assert_eq!(told(&s), [""; 0], "none has been run");
+        let study = folder(&s.output_dir());
+        (0..3).for_each(|i| keep(&s, &study, i, 0.5));
+        assert_eq!(told(&s), [""; 0], "the case is as it was, and one is left");
+        let was = s.case.clone();
+        for (id, p, says) in [
+            ("case.set", json!({"speed": 12.0}), &["Speed 10 → 12 m/s"][..]),
+            ("wind_comfort.prepare", json!({"level": "standard"}), &["Fidelity Draft → Standard"]),
+            (
+                "wind_comfort.prepare",
+                json!({"solver": "lattice"}),
+                &["Solver Finite volume RANS, steady, k-ω SST → Lattice Boltzmann, cumulant (D3Q27)", "Wind gusts of boundary \"Inlet\" switched on"],
+            ),
+            ("wind_comfort.set", json!({"y_axis": 20.0}), &["Y axis points to automatic → 20°"]),
+            ("wind_comfort.set", json!({"height": 2.0}), &["Height above the ground automatic → 2 m"]),
+            ("parts.set", json!({"name": "House", "values": {"rotate.z": 15.0}}), &["Part \"House\" turned about Z 0° → 15°"]),
+            ("parts.set", json!({"name": "House", "values": {"size.z": 7.0}}), &["Part \"House\" size along Z 6 → 7 m"]),
+        ] {
+            run(&mut s, id, p);
+            assert_eq!((found(&s), told(&s)), (vec![], says.iter().map(|x| x.to_string()).collect()), "{id}");
+            s.case = was.clone();
+            assert_eq!((found(&s).len(), told(&s).len()), (3, 0), "{id}");
+        }
+
+        // agents are told too; and it is not said of another case that keeps its study in the same folder
+        run(&mut s, "case.set", json!({"speed": 12.0}));
+        for id in ["wind_comfort.plan", "wind_comfort.status"] {
+            assert_eq!(run(&mut s, id, json!({}))["changed_since"], json!(["Speed 10 → 12 m/s"]), "{id}");
+        }
+        run(&mut s, "case.save", json!({"path": dir.join("town/other.fluidcraft.toml")}));
+        assert_eq!((folder(&s.output_dir()), told(&s).len()), (study, 0));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

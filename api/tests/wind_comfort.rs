@@ -195,9 +195,14 @@ fn a_study_runs_every_direction_and_judges_the_ground_by_any_standard() {
     let pictures: Vec<&str> = from_east.case.scenes.iter().map(|s| s.name.as_str()).collect();
     assert_eq!(pictures[..2], ["Geometry", "Wind where people walk"], "{pictures:?}");
     assert_eq!(fluidcraft_api::scenes::live_scene(&from_east.case, None).unwrap().name, "Wind where people walk");
-    // another wind at the inlet is another flow
+    // another wind at the inlet is another flow, and that it is another is said until the directions are being run again
     run(&mut again, "case.set", json!({"speed": 9.0}));
-    assert_eq!(run(&mut again, "wind_comfort.status", json!({}))["plan"]["to_run"], json!([0.0, 90.0, 180.0, 270.0]));
+    let r = run(&mut again, "wind_comfort.status", json!({}));
+    assert_eq!((&r["plan"]["to_run"], &r["changed_since"]), (&json!([0.0, 90.0, 180.0, 270.0]), &json!(["Speed 8 → 9 m/s"])), "{r}");
+    run(&mut again, "wind_comfort.start", json!({"from": [270]}));
+    let r = run(&mut again, "wind_comfort.status", json!({}));
+    assert_eq!((&r["state"], &r["changed_since"]), (&json!("running"), &Value::Null), "{r}");
+    run(&mut again, "wind_comfort.stop", json!({}));
     run(&mut again, "wind_comfort.set", json!({"remove": true}));
     assert!(refused(&mut again, "wind_comfort.status", json!({})).contains("wind_comfort.set"));
     std::fs::remove_dir_all(&dir).unwrap();

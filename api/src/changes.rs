@@ -17,7 +17,7 @@ use crate::site::bearing;
 use crate::surface_reports::{field_unit, worked_out_with};
 use fluidcraft::case::{Case, MeshKind, PolySource, RansModel, SolverMethod, TimeScheme};
 use fluidcraft::parts::{LengthUnit, Part, PartSource};
-use fluidcraft::preflight::{level_of, set_level};
+use fluidcraft::preflight::{level_of, set_level, Level};
 use fluidcraft_case::scene::DerivedPart;
 use fluidcraft_case::setup::{Phases, SetupKind};
 use fluidcraft_case::units::{self, Dim};
@@ -388,8 +388,13 @@ impl Telling {
             }
             (x, y) if x != y => {
                 self.tell("Solver", x.describe(), y.describe());
-                // with a mesh and a run's length of its own
+                // with a mesh, a start and a run's length of its own, which can be of the same fidelity
+                if let (Some(from), Some(to)) = (level_of(&self.a), level_of(&self.b)) {
+                    self.level(from.label(), to);
+                }
                 (self.a.meshes, self.a.solver.mesh) = (self.b.meshes.clone(), self.b.solver.mesh.clone());
+                (self.a.tunnel.refinement, self.a.tunnel.init) = (self.b.tunnel.refinement.clone(), self.b.tunnel.init.clone());
+                self.a.stopping = self.b.stopping.clone();
                 self.new_length = true;
             }
             _ => {}
@@ -409,6 +414,12 @@ impl Telling {
         physics.is_some_and(|p| p.turbulence_choice.as_ref().is_some_and(|c| c.is_auto()))
     }
 
+    fn level(&mut self, was: &str, now: Level) {
+        if was != now.label() {
+            self.out.push(Changed { bears: Bears::Cells, ..Changed::new(FIDELITY, was, now.label()) });
+        }
+    }
+
     /// The mesh the solver runs on, or its fidelity and with it the length of the run.
     fn fidelity(&mut self) {
         let (was, now) = (self.a.solver.mesh.clone(), self.b.solver.mesh.clone());
@@ -425,8 +436,7 @@ impl Telling {
         if was == Some(now) {
             return;
         }
-        let was = was.map_or("cells of your own", |l| l.label());
-        self.out.push(Changed { bears: Bears::Cells, ..Changed::new(FIDELITY, was, now.label()) });
+        self.level(was.map_or("cells of your own", |l| l.label()), now);
         if set_level(&mut self.a, now).is_err() {
             // a sea's mesh plan has a level of its own
             self.a.meshes = self.b.meshes.clone();

@@ -31,7 +31,8 @@ canopy does, and whether a taller building makes the street beside it worse.
    ground is in each class, the windiest places, the wind rose, and a map of the wind from each direction.
 
 Another weather station, other years or another standard need no new run, since the wind from each direction is
-kept. Changed buildings, zones or cells do need one, and the window says how many directions are left to run.
+kept. Changed buildings, zones or cells do need one: the window says what was changed since the directions were run,
+and what running them again takes. What they found is kept, and counts again if you set the change back.
 
 A case of your own can have a study too: open the window in it. **Make the tunnel ready** sets the tunnel up
 round the parts that are there; **It is ready as it is** leaves a tunnel that you have set up yourself alone.

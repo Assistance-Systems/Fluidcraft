@@ -19,7 +19,7 @@ use fluidcraft::reference::PartGeometry;
 use fluidcraft_case::fsi::{ModalSpec, Structure};
 use fluidcraft_case::restart::{RestartDir, RestartFile};
 use fluidcraft_case::results::{self, RunManifest};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
@@ -305,7 +305,7 @@ impl Session {
     }
 }
 
-fn file_name(p: &Path) -> Option<String> {
+pub(crate) fn file_name(p: &Path) -> Option<String> {
     Some(p.file_name()?.to_string_lossy().into_owned())
 }
 
@@ -313,7 +313,7 @@ fn file_name(p: &Path) -> Option<String> {
 
 /// The digests of what a run read from files. A file can hold something else later under the same name, and the same thing
 /// can go by another one.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Files {
     /// That of its part ([`RunManifest::shape`]).
     pub(crate) shape: Option<String>,
@@ -495,7 +495,7 @@ fn may_pass(s: &Session, step: u64) -> bool {
 }
 
 /// `reports`, and those that end a run of `case`.
-fn watched<'a>(case: &'a Case, reports: &[&'a str]) -> Vec<&'a str> {
+pub(crate) fn watched<'a>(case: &'a Case, reports: &[&'a str]) -> Vec<&'a str> {
     let end = case.stopping.iter().filter(|c| c.enabled).filter_map(|c| c.kind.report());
     reports.iter().copied().chain(end).collect()
 }

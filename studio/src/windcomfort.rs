@@ -10,6 +10,7 @@ use crate::preflight::{error_text, ok_text};
 use eframe::egui::{self, Color32, Pos2, Stroke, TextureHandle, TextureOptions};
 use fluidcraft::case::{Case, RunKind};
 use fluidcraft::preflight::{level_of, Level};
+use fluidcraft_api::changes::{self, Changed};
 use fluidcraft_api::wind_comfort::{all, outlook, shares, time_left, without_gusts, Known, Outlook, Shares, StudySolver};
 use fluidcraft_api::Session;
 use fluidcraft_case::wind::Land;
@@ -17,12 +18,14 @@ use fluidcraft_case::wind_comfort::{PointWind, WindComfort, WindStandard};
 use fluidcraft_report::wind_comfort::{bearing, danger_limit, limit, small_share, CLASS_COLOURS, RISK_COLOUR};
 use fluidcraft_report::Lang;
 use serde_json::{json, Value};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver};
 
 /// What is known of the study of a case.
 struct Study {
     known: Known,
+    /// What was changed in the case since its directions were run, which is why they are to be run again.
+    changed: Vec<Changed>,
     outlook: Vec<Outlook>,
     /// What it is like on the ground, or what is missing to say it.
     ground: Result<Ground, String>,
@@ -48,12 +51,15 @@ impl Study {
             let from = (0..points.len()).map(|i| known.plan.mostly_from(&settings, &winds, i)).collect();
             Ok(Ground { shares: shares(settings.standard, &points), open_land: known.plan.open_land(&settings), buildings, from, points, settings })
         });
-        Study { outlook: outlook(&known), known, ground }
+        Study { outlook: outlook(&known), known, changed: vec![], ground }
     }
 }
 
-fn study(case: &Case, out: &std::path::Path) -> Result<Study, String> {
-    Ok(Study::of(Known::of(case, out)?, case.wind_comfort.clone().unwrap_or_default()))
+/// The study of `case`, which is saved in `file`, with the results in `out`.
+fn study(case: &Case, out: &Path, file: Option<&Path>) -> Result<Study, String> {
+    let known = Known::of(case, out)?;
+    let changed = known.changed(case, file);
+    Ok(Study { changed, ..Study::of(known, case.wind_comfort.clone().unwrap_or_default()) })
 }
 
 /// What the study was found for: the case, where its results are, and how many directions the study had run.
@@ -129,9 +135,9 @@ impl WindComfortWindow {
         }
         let what: For = (s.case.clone(), out, ran);
         let (tx, rx) = channel();
-        let (theirs, ctx) = (what.clone(), ctx.clone());
+        let (theirs, file, ctx) = (what.clone(), s.case_path.clone(), ctx.clone());
         std::thread::spawn(move || {
-            let _ = tx.send(study(&theirs.0, &theirs.1));
+            let _ = tx.send(study(&theirs.0, &theirs.1, file.as_deref()));
             ctx.request_repaint();
         });
         self.finding = Some((what, rx));
@@ -417,6 +423,12 @@ impl WindComfortWindow {
                         ui.weak("looking again…");
                     }
                 });
+                if !running && !k.changed.is_empty() {
+                    let told = ui.colored_label(crate::preflight::warning_text(ui), since(&k.changed));
+                    if k.changed.len() > CHANGES {
+                        told.on_hover_text(k.changed.iter().map(Changed::text).collect::<Vec<_>>().join("\n"));
+                    }
+                }
                 if let Some(told) = k.known.other_versions(Lang::En) {
                     ui.horizontal_wrapped(|ui| {
                         ui.label(told);
@@ -471,6 +483,14 @@ impl WindComfortWindow {
     fn plan(&self) -> Option<&Known> {
         self.found.as_ref().and_then(|(_, r)| r.as_ref().ok()).map(|k| &k.known)
     }
+}
+
+/// How many changes the line about them has; all of them are in its hover text.
+const CHANGES: usize = 4;
+
+/// Why directions that have been run are to be run again, in a line.
+fn since(changed: &[Changed]) -> String {
+    format!("Changed since they were run: {}. What they found is kept, and counts again if you set that back.", changes::line(changed, CHANGES))
 }
 
 /// What the directions take, in a line.
@@ -698,7 +718,7 @@ fn key(ui: &mut egui::Ui, g: &Ground) {
 #[cfg(test)]
 pub fn all_run(s: &Session, out: PathBuf, wind: impl Fn(usize) -> (f32, f32)) -> WindComfortWindow {
     use fluidcraft_api::wind_comfort::Measured;
-    let mut known = study(&s.case, &out).unwrap().known;
+    let mut known = study(&s.case, &out, None).unwrap().known;
     let plan = known.plan.clone();
     let over = |of: fn((f32, f32)) -> f32| -> Vec<Vec<Option<f32>>> {
         let level = |inside: &Vec<bool>| inside.iter().enumerate().map(|(i, house)| (!house).then(|| of(wind(i)))).collect();
@@ -706,9 +726,9 @@ pub fn all_run(s: &Session, out: PathBuf, wind: impl Fn(usize) -> (f32, f32)) ->
     };
     let (share, swings) = (over(|w| w.0), over(|w| w.1));
     for (m, from) in known.measured.iter_mut().zip(&plan.bearings) {
-        let (key, version, ended) = Default::default();
+        let (key, version, ended, basis) = Default::default();
         let (heights, share, swings) = (plan.heights.clone(), share.clone(), Some(swings.clone()));
-        *m = Some(std::sync::Arc::new(Measured { from: *from, key, version, ended, drift: None, samples: 1, seconds: 60.0, heights, share, swings }));
+        *m = Some(std::sync::Arc::new(Measured { from: *from, key, version, ended, drift: None, samples: 1, seconds: 60.0, heights, share, swings, basis }));
     }
     let found = Study::of(known, s.case.wind_comfort.clone().unwrap());
     WindComfortWindow { found: Some(((s.case.clone(), out, ran(s)), Ok(found))), ..Default::default() }
@@ -786,7 +806,7 @@ mod tests {
         let (mut s, mut w) = (house(), WindComfortWindow::default());
         run(&mut s, "wind_comfort.prepare", json!({"level": "draft"}));
         let out = PathBuf::from("no such folder");
-        w.found = Some(((s.case.clone(), out.clone(), 0), Ok(study(&s.case, &out).unwrap())));
+        w.found = Some(((s.case.clone(), out.clone(), 0), Ok(study(&s.case, &out, None).unwrap())));
         let (ctx, mut seen) = (egui::Context::default(), vec![]);
         // (the first frames lay out)
         for _ in 0..3 {
@@ -843,7 +863,7 @@ mod tests {
         let (mut s, mut w) = (house(), WindComfortWindow::default());
         run(&mut s, "wind_comfort.prepare", json!({"level": "draft"}));
         let out = PathBuf::from("no such folder");
-        let find = |s: &Session| study(&s.case, &out).unwrap();
+        let find = |s: &Session| study(&s.case, &out, None).unwrap();
         w.found = Some(((s.case.clone(), out.clone(), 0), Ok(find(&s))));
         let t = says(&mut w, &s);
         assert!(t.contains("12 directions to run, ") && t.contains(" thousand cells") && t.contains("none yet") && !t.contains("All 12"), "{t}");
@@ -851,6 +871,12 @@ mod tests {
         assert!(t.contains("when every direction has been run and the wind of the place has been read") && !t.contains("wind_comfort."), "{t}");
         assert_eq!(click(&mut w, &s, "Run the directions"), vec![Asked::Run("wind_comfort.start", json!({}))]);
         assert!(!w.all_run(&egui::Context::default(), &s));
+        // directions that were run before the case was changed are to be run again
+        assert!(!t.contains("Changed since"), "{t}");
+        let speed = Changed { what: "Speed".into(), from: Some("10".into()), to: Some("12 m/s".into()), ..Default::default() };
+        w.found = Some(((s.case.clone(), out.clone(), 0), Ok(Study { changed: vec![speed], ..find(&s) })));
+        let t = says(&mut w, &s);
+        assert!(t.contains("Changed since they were run: Speed 10 → 12 m/s. What they found is kept, and counts again if you set that back."), "{t}");
 
         // the wind of the place, and each direction measured: calm to the west of the house, a gale to the east
         read_weather(&mut s, "wind");
