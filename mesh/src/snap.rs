@@ -112,6 +112,14 @@ const MIN_CHAIN: f64 = 6.0;
 /// this share of its wall faces' size from it.
 const CORNER_DISTANCE: f64 = 0.6;
 
+/// Two sharp edges that run side by side nearer to each other than this share of the distance between the wall points that
+/// belong there are the rim of a sheet: no point of it stays off its edge for being near to one across the rim.
+const RIM: f64 = 0.5;
+
+/// The same up to this share for a wall face that lies between the two, on a sheet or a bar one cell wide in the mesh (which can
+/// have up to twice that): with its points on both of them it has none that runs across it.
+const BAR: f64 = 2.0;
+
 impl Nearest {
     fn new(tris: &[[V3; 3]], features: FeatureLines) -> Nearest {
         let boxes = tris.iter().map(|t| Aabb::of_points(t.iter())).collect();
@@ -801,16 +809,16 @@ fn relax_wall(mesh: &mut PolyMesh, r: &Relax, motion: &mut Motion, rounds: usize
 /// corners on either side went onto the ridge along with its middle, a row of faces a thousandth of
 /// a cell wide. The point nearest to each corner goes onto the corner. A wall face is never left with
 /// three points on one line, or two diagonal ones (the line would run across the face): the farthest
-/// of its points then stay off the edge.
+/// of its points then stay off the edge. One that lies between two edges keeps them all.
 /// An edge or a corner in the plane of another boundary, where a box stands on the ground, gets none
 /// of them: it is for the feet of the walls ([`put_feet`]).
 ///
 /// The points between two named surfaces go before all others ([`BETWEEN_LOCK_DISTANCE`]), and all
 /// of them go: neighbours on the same place are moved apart after this ([`part_places`]), and a face
 /// at a corner of the steps may have three of its points on the edge, as faces have on a stepped
-/// wall anywhere.
+/// wall anywhere. The points round the rim of a sheet thinner than its cells go with them ([`RIM`]).
 ///
-/// Returns the points on an edge, whether each is at a corner, and those between two surfaces.
+/// Returns the points on an edge, whether each is at a corner, and those between two surfaces or on a rim.
 #[allow(clippy::too_many_arguments)]
 fn lock_features(
     mesh: &PolyMesh,
@@ -844,8 +852,12 @@ fn lock_features(
         let edges = on.iter().filter_map(|&i| nears[i].features.nearest(t, BETWEEN_LOCK_DISTANCE * h, MIN_CHAIN * h)).filter(shared);
         edges.min_by(|a, b| norm(sub(*a, t)).total_cmp(&norm(sub(*b, t))))
     };
-    // point → (the point of the edge it goes onto, its distance from it)
-    let mut cand: HashMap<usize, (V3, f64)> = HashMap::new();
+    let x = mesh.points();
+    // Do the edges that `p` and its neighbour `q` go onto, at `a` and `b`, run side by side, nearer to each other than this share
+    // of the distance between the two?
+    let beside = |(p, a): (usize, V3), (q, b): (usize, V3), share: f64| nears[patch_of[p]].features.beside(a, &nears[patch_of[q]].features, b, share * norm(sub(x[p], x[q])));
+    // the place on an edge nearest to that of each point where the wall turns a corner, unless it is between two surfaces
+    let mut turning: HashMap<usize, V3> = HashMap::new();
     let mut near_edge: Vec<(u8, f64, usize, V3)> = Vec::new();
     for p in 0..np {
         let (Some(t), idx) = (target[p], patch_of[p]) else { continue };
@@ -854,14 +866,31 @@ fn lock_features(
         }
         let h = 0.5 * reach[p];
         let turns = wall.turns(p);
-        let within = if turns { CORNER_LOCK_DISTANCE } else { LOCK_DISTANCE } * h;
-        let near = || nears[idx].features.nearest_where(t, within, MIN_CHAIN * h, |c| !held.has(c, ON_PLANE * h));
-        if let Some((first, c)) = between(p, t, h).map(|c| (0, c)).or_else(|| near().map(|c| (if turns { 1 } else { 2 }, c))) {
+        let near = |within: f64| nears[idx].features.nearest_where(t, within * h, MIN_CHAIN * h, |c| !held.has(c, ON_PLANE * h));
+        let two = between(p, t, h);
+        if turns && two.is_none() {
+            turning.extend(near(BETWEEN_LOCK_DISTANCE).map(|c| (p, c)));
+        }
+        let within = if turns { CORNER_LOCK_DISTANCE } else { LOCK_DISTANCE };
+        if let Some((first, c)) = two.map(|c| (0, c)).or_else(|| near(within).map(|c| (if turns { 1 } else { 2 }, c))) {
             near_edge.push((first, norm(sub(c, t)), p, c));
         }
     }
+    // The rim of a sheet that is thinner than its cells has an edge on either side, much nearer to each other than the points
+    // that belong there. The points of the faces between them go onto them, each to the one of its own side, like the points
+    // between two surfaces: one that stayed off since that across the rim was there already left a bite in the rim.
+    // (Not the far ones: at a step of the wall such a face has points a cell further in too.)
+    let across = |p: usize, q: usize| turning.get(&p).zip(turning.get(&q)).is_some_and(|(a, b)| beside((p, *a), (q, *b), RIM));
+    let of_a_rim = |pts: &&[usize]| (0..pts.len()).any(|i| across(pts[i], pts[(i + 1) % pts.len()]));
+    let by_the_rim = |p: &usize| turning.get(p).zip(target[*p]).is_some_and(|(c, t)| norm(sub(*c, t)) <= CORNER_LOCK_DISTANCE * 0.5 * reach[*p]);
+    let of_rims: HashSet<usize> = wall.faces.iter().map(|&f| mesh.face(f)).filter(of_a_rim).flatten().copied().filter(by_the_rim).collect();
+    if !of_rims.is_empty() {
+        near_edge.retain(|(_, _, p, _)| !of_rims.contains(p));
+        near_edge.extend(of_rims.iter().map(|&p| (0, norm(sub(turning[&p], target[p].unwrap())), p, turning[&p])));
+    }
+    // point → (the point of the edge it goes onto, its distance from it)
+    let mut cand: HashMap<usize, (V3, f64)> = HashMap::new();
     near_edge.sort_unstable_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)).then(a.2.cmp(&b.2)));
-    let x = mesh.points();
     let mut rim: HashSet<usize> = HashSet::new();
     for (first, d, p, c) in near_edge {
         let taken = |q: &usize| cand.get(q).is_some_and(|(there, _)| norm(sub(*there, c)) < 0.5 * norm(sub(x[p], x[*q])));
@@ -908,19 +937,28 @@ fn lock_features(
     for (_, p, c) in nearest {
         cand.insert(p, (c, 0.0));
         corners.insert(p);
+        // (the corner of a sheet goes with the edges of its rim)
+        if wall.nbrs[p].iter().any(|q| of_rims.contains(q)) {
+            rim.insert(p);
+        }
     }
-    // no wall face with three points on an edge, or two across its diagonal
+    // no wall face with three points on an edge, or two across its diagonal, unless it lies between two edges, as those of a
+    // sheet's rim and of a slender bar do
     for (name, faces) in patches {
         if !snapped.contains(&name.as_str()) {
             continue;
         }
         for f in faces.clone() {
             let pts = mesh.face(f);
+            let on_two = |cand: &HashMap<usize, (V3, f64)>| {
+                let place = |i: usize| cand.get(&pts[i % pts.len()]).map(|(c, _)| (pts[i % pts.len()], *c));
+                (0..pts.len()).any(|i| place(i).zip(place(i + 1)).is_some_and(|(a, b)| beside(a, b, BAR)))
+            };
             loop {
                 let on: Vec<usize> = (0..pts.len()).filter(|&i| cand.contains_key(&pts[i])).collect();
                 let across = on.len() == 2 && (on[1] - on[0]) % pts.len() != 1 && (on[0] + pts.len() - on[1]) % pts.len() != 1;
                 let corner = on.len() == 3 && pts.len() > 3 && on.iter().all(|&i| rim.contains(&pts[i]));
-                if corner || on.len() < 3 && !across {
+                if corner || on.len() < 3 && !across || on_two(&cand) {
                     break;
                 }
                 // (the points between two surfaces last)
@@ -1009,7 +1047,7 @@ fn width(pts: &[V3]) -> f64 {
 /// cell a millionth the size of its neighbours, and a plain building diverged on them. The ends now
 /// share the space up to the points on either side of them: each goes to the middle of the places
 /// round it, on the surface, or on the sharp edge it was put on. `rim`: the points between two
-/// named surfaces.
+/// named surfaces, and those round the rim of a thin sheet.
 ///
 /// So do all the points of a step that falls on a line ([`FLATTENED`]), as one does where the surface
 /// slopes along the step and hardly across it: its long sides meet, while the ends of its short ones lie
@@ -1033,7 +1071,16 @@ fn part_places(
 ) -> usize {
     let x = mesh.points();
     let near = |p: usize, q: usize| if rim.contains(&p) && rim.contains(&q) { PINCHED_ON_EDGE } else { PINCHED };
-    let meets = |p: usize, q: usize| matches!((target[p], target[q]), (Some(a), Some(b)) if norm(sub(a, b)) < near(p, q) * norm(sub(x[p], x[q])));
+    // (not the two on either edge of a sheet's rim, which are that near)
+    let across = |p: usize, q: usize| match (target[p], target[q]) {
+        (Some(a), Some(b)) if rim.contains(&p) && rim.contains(&q) => nears[patch_of[p]].features.beside(a, &nears[patch_of[q]].features, b, RIM * norm(sub(x[p], x[q]))),
+        _ => false,
+    };
+    let meets = |p: usize, q: usize| {
+        let (Some(a), Some(b)) = (target[p], target[q]) else { return false };
+        let apart = norm(sub(x[p], x[q]));
+        norm(sub(a, b)) < near(p, q) * apart && !across(p, q)
+    };
     let mut flattened: HashSet<usize> = HashSet::new();
     for face in wall.faces.iter().map(|&f| mesh.face(f)).filter(|face| !face.iter().any(|p| locked.contains_key(p))) {
         let (steps, places): (Vec<V3>, Vec<V3>) = face.iter().map(|&p| (x[p], target[p].unwrap_or(x[p]))).unzip();
