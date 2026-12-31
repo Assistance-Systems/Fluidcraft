@@ -160,9 +160,12 @@ fn leave_out(obj: &mut Value, path: &str) {
     }
 }
 
+/// An expression to bind to a field of an object: its node, the field and the expression.
+type Bound = (String, String, String);
+
 /// Apply object.patch's `changes` to the object's JSON, with the case's parameters `values`; returns
-/// the expressions to bind afterwards (node, field, expression) and whether the object is another one.
-fn apply_changes(kind: Kind, name: &str, obj: &mut Value, changes: &[Change], values: &Values) -> Result<(Vec<(String, String, String)>, bool), ApiError> {
+/// the expressions to bind afterwards and whether the object is another one.
+fn apply_changes(kind: Kind, name: &str, obj: &mut Value, changes: &[Change], values: &Values) -> Result<(Vec<Bound>, bool), ApiError> {
     let mut binds = vec![];
     let mut set = false;
     for c in changes {

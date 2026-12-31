@@ -728,7 +728,7 @@ impl CaseRun {
 
     /// What the flow it saved gives for the reports of `case` that it has no values of. (Not a number for all of them when that
     /// flow cannot be read.)
-    fn from_flow(&self, case: &Case) -> FromFlow {
+    fn its_flow_gives(&self, case: &Case) -> FromFlow {
         let now = self.with_reports_of(case);
         let st = StoredRun::load(&self.folder).ok().map(|mut st| {
             st.follow(&now);
@@ -1198,7 +1198,7 @@ impl Session {
 
 /// Have the reports of `case` read from the flow that `run` saved, and keep what they gave.
 fn read_flow(kept: &Mutex<Read>, run: &CaseRun, case: &Case) {
-    let values = run.from_flow(case);
+    let values = run.its_flow_gives(case);
     let Ok(mut read) = kept.lock() else { return };
     let all = read.from_flow.entry(run.its_flow()).or_default();
     all.extend(values);

@@ -34,7 +34,12 @@ enum What {
     Drop { from: Vec<String>, to: Vec<String>, field: FieldRef, statistic: SurfaceStat },
     /// A field at a point: given, or where the point derived part `part` is. Interpolated, or that of
     /// the cell whose centre is nearest (`by_cell`), as the finite-volume solver samples its points.
-    Probe { field: FieldRef, at: [f64; 3], part: Option<String>, by_cell: bool },
+    Probe {
+        field: FieldRef,
+        at: [f64; 3],
+        part: Option<String>,
+        by_cell: bool,
+    },
     /// A statistic of a field over the cells of regions and derived parts.
     Volume { statistic: VolumeStat, field: FieldRef, parts: Vec<String> },
     /// The force or moment on the surfaces the patterns match (all walls when none), the whole of

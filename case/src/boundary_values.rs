@@ -101,7 +101,14 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("fluidcraft-boundaries-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let info = |name: &str, unit: &str, components| FieldInfo { name: name.into(), unit: unit.into(), components };
-        let load = SurfaceLoad { surface: "Hull/Deck".into(), force: [1.0, 2.0, 3.0], moment: [4.0, 5.0, 6.0], pressure_force: [7.0, 8.0, 9.0], pressure_moment: [0.1, 0.2, 0.3], split: true };
+        let load = SurfaceLoad {
+            surface: "Hull/Deck".into(),
+            force: [1.0, 2.0, 3.0],
+            moment: [4.0, 5.0, 6.0],
+            pressure_force: [7.0, 8.0, 9.0],
+            pressure_moment: [0.1, 0.2, 0.3],
+            split: true,
+        };
         let of = BoundaryValues {
             fields: vec![(info("Pressure", "Pa", 1), vec![1.5, -2.25]), (info("Velocity", "m/s", 3), vec![0.0, 1.0, 2.0, 3.0, 4.0, 5.0])],
             loads: vec![load.clone(), SurfaceLoad { surface: "domain/z-".into(), split: false, ..load }],
