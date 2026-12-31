@@ -1107,7 +1107,7 @@ fn domain_change(case: &mut fluidcraft::case::Case, node: &str, field: &str, new
     let name = node.trim_matches('/').strip_prefix("regions/")?.to_string();
     let shown = case.setup.regions.by_name(&name).map(|r| shown_domain(case, r));
     let Some((r, shown)) = case.setup.regions.find(&name).and_then(|i| case.setup.regions.get_mut(i)).zip(shown) else {
-        return Some(Err(format!("there is no region \"{name}\"")));
+        return Some(Err(format!("there is no region named \"{name}\"")));
     };
     if r.domain.is_inside() {
         return Some(Err(format!("the fluid of region \"{name}\" is inside the parts: there is no box around them to size")));

@@ -318,9 +318,11 @@ parameter error (a value of the wrong shape, a missing or unknown field; also in
 `case_batch`) ends with where the full schema is: `see tool_schema {tool: "case_set"} for the
 full schema`. A field that a tool does not have is not left out in silence: nothing is done, and
 the error says where the field stands, also inside an object, and which one it may have meant
-(``unknown field `no_prism_layer` in `mesh.controls` (did you mean `no_prism_layers`?)``). A
-nested object or array that an agent sends as a string of JSON, also in the steps of a batch, is
-taken as the object or array it spells; a string where a string is valid stays a string.
+(``unknown field `no_prism_layer` in `mesh.controls` (did you mean `no_prism_layers`?)``). An
+object that the case does not have is told in the same way, with the one it may have meant or those
+there are (`no report named "drag force"; did you mean "Drag force"?`). A nested object or array that
+an agent sends as a string of JSON, also in the steps of a batch, is taken as the object or array it
+spells; a string where a string is valid stays a string.
 
 ### Paths and the working folder
 

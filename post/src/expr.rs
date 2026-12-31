@@ -1526,25 +1526,32 @@ fn unknown_field(name: &str, names: &[&str]) -> (String, Option<String>) {
 }
 
 /// The name in `names` that `typed` most likely means: the same but for case, the start of a name
-/// that goes on with a space or sign (`$Q-criterion` reads as `$Q`), or one or two letters off.
+/// that goes on with a space or sign (`$Q-criterion` reads as `$Q`), one or two letters off, or a
+/// name with more words after it ("velocity magnitude").
 pub fn suggest<'n>(typed: &str, names: &[&'n str]) -> Option<&'n str> {
     let t: Vec<char> = typed.to_lowercase().chars().collect();
     if t.is_empty() {
         return None;
     }
+    // `long` begins with `short`, as a whole word
+    let begins = |long: &[char], short: &[char]| long.len() > short.len() && long[..short.len()] == *short && !word_char(long[short.len()]);
     let mut best: Option<(usize, &str)> = None;
     for &name in names {
         let n: Vec<char> = name.to_lowercase().chars().collect();
         let score = if n == t {
             0
-        } else if n.len() > t.len() && n[..t.len()] == t[..] && !word_char(n[t.len()]) {
+        } else if begins(&n, &t) {
             1
         } else {
             let d = levenshtein(&t, &n);
-            if d > 1 + t.len() / 4 {
+            if d <= 1 + t.len() / 4 {
+                d + 1
+            } else if !n.is_empty() && begins(&t, &n) {
+                // (of two such, the one with more of the words)
+                1000 + t.len() - n.len()
+            } else {
                 continue;
             }
-            d + 1
         };
         if best.is_none_or(|(s, _)| score < s) {
             best = Some((score, name));
@@ -2506,6 +2513,11 @@ mod tests {
         assert_eq!(suggest("VELOCITY", &["Velocity"]), Some("Velocity"));
         assert_eq!(suggest("Q", &["Q-criterion", "Qx"]), Some("Q-criterion"));
         assert_eq!(suggest("Banana", &["Velocity", "Pressure"]), None);
+        let fields = ["Velocity", "Wall", "Wall shear stress", "Pressure", "Pressure coefficient"];
+        assert_eq!(suggest("velocity magnitude", &fields), Some("Velocity"));
+        assert_eq!(suggest("wall shear stress x", &fields), Some("Wall shear stress"));
+        assert_eq!(suggest("pressure coeficient", &fields), Some("Pressure coefficient"));
+        assert_eq!(suggest("Pressures", &["Velocity", "Temperature"]), None);
     }
 
     #[test]

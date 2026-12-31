@@ -5399,7 +5399,8 @@ impl Edit {
 }
 
 impl Case {
-    fn index_of(&self, kind: Kind, name: &str) -> Result<usize, String> {
+    /// Where the object is in its list, or that there is none.
+    pub fn index_of(&self, kind: Kind, name: &str) -> Result<usize, String> {
         let i = match kind {
             Kind::Mesh => self.meshes.find(name),
             Kind::Stop => self.stopping.find(name),
@@ -5411,7 +5412,7 @@ impl Case {
             Kind::Parameter => self.parameters.find(name),
             Kind::Table => self.tables.find(name),
         };
-        i.ok_or_else(|| format!("no {kind:?} named \"{name}\"").to_lowercase())
+        i.ok_or_else(|| format!("no {} named \"{name}\"", kind_word(kind)))
     }
 
     fn touched(&self, kind: Kind, index: usize) -> Touched {

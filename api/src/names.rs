@@ -5,9 +5,14 @@
 //! parameters, also inside their objects and lists, is looked up there before the command runs.
 //!
 //! Case files are read without this check, so that a file of a newer FluidCraft still opens.
+//!
+//! And names that the case does not have: an error that says so tells which objects there are ([`meant`]).
 
-use fluidcraft::case::Kind;
+use crate::meshstudy::and;
+use fluidcraft::case::{Case, Kind, ObjectList};
+use fluidcraft_case::objects::Named;
 use fluidcraft_case::params::closest;
+use fluidcraft_case::setup::Region;
 use serde_json::{Map, Value};
 
 /// Names that are read, but that the schemas do not tell of, as others took their place: the
@@ -194,10 +199,95 @@ fn words(name: &str, at: &str, known: &[&str]) -> String {
     format!("unknown field `{name}`{place}{near}, {expected}")
 }
 
+/// What an error that says the case has no object of a kind by some name can add: the one that may have been meant, or those
+/// there are. (`no report named "drag force"` gets `; did you mean "Drag force"?`.) None for other errors, and for one that
+/// goes on after the name, which has a hint of its own.
+pub(crate) fn meant(case: &Case, message: &str) -> Option<String> {
+    let (before, name) = message.strip_suffix('"')?.rsplit_once(" named \"").filter(|(_, name)| !name.contains('"'))?;
+    let (of, kind) = before.rsplit_once("no ")?;
+    // (`region "Fluid" has no boundary named …`)
+    let region = of.split_once("region \"").and_then(|(_, r)| Some(r.split_once('"')?.0));
+    let there = named(case, kind, region)?;
+    if let Some(n) = closest(name, there.iter().copied()) {
+        return Some(format!("; did you mean \"{n}\"?"));
+    }
+    const MOST: usize = 12;
+    let mut all: Vec<String> = there.iter().take(MOST).map(|n| format!("\"{n}\"")).collect();
+    if there.len() > MOST {
+        all.push(format!("{} more", there.len() - MOST));
+    }
+    Some(match there.len() {
+        0 => "; the case has none".into(),
+        1 => format!("; there is {}", all[0]),
+        _ => format!("; there are {}", and(&all)),
+    })
+}
+
+/// The names of the case's objects of `kind`, as the errors call it; of the boundaries those of `region`, where it is given.
+fn named<'a>(case: &'a Case, kind: &str, region: Option<&str>) -> Option<Vec<&'a str>> {
+    fn all<T: Named + Clone>(list: &ObjectList<T>) -> Vec<&str> {
+        list.iter().map(Named::name).collect()
+    }
+    let setup = &case.setup;
+    Some(match kind {
+        "report" => all(&case.reports),
+        "plot" => all(&case.monitors),
+        "scene" => all(&case.scenes),
+        "mesh" => all(&case.meshes),
+        "stopping criterion" => all(&case.stopping),
+        "derived part" => all(&case.derived_parts),
+        "field function" => all(&case.field_functions),
+        "parameter" => all(&case.parameters),
+        "table" => all(&case.tables),
+        "physics" => all(&setup.physics),
+        "region" => all(&setup.regions),
+        "boundary" | "zone" | "periodic pair" | "interface" => {
+            let of = |r: &'a Region| match kind {
+                "boundary" => all(&r.boundaries),
+                "zone" => all(&r.zones),
+                "interface" => all(&r.interfaces),
+                _ => all(&r.periodic),
+            };
+            setup.regions.iter().filter(|r| region.is_none_or(|n| n == r.name)).flat_map(of).collect()
+        }
+        "material" => all(&setup.materials),
+        "solid" => all(&setup.solids),
+        "body" => all(&setup.bodies),
+        "panel grid" => all(&setup.panels),
+        "frame" => all(&setup.frames),
+        "FSI coupling" => all(&setup.fsi),
+        "injector" => all(&setup.injectors),
+        "part" => case.tunnel.parts.iter().map(|p| p.name.as_str()).collect(),
+        _ => return None,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// An error that names an object the case does not have says which one may have been meant, or which there are.
+    #[test]
+    fn an_object_that_is_not_there() {
+        let mut s = crate::Session::default();
+        let mut says = |id: &str, p: Value| crate::execute(&mut s, id, p).map(|o| o.json).expect_err("refused").message;
+        let e = says("object.patch", json!({"kind": "report", "name": "drag force", "path": "/display_unit", "value": "kN"}));
+        assert_eq!(e, "no report named \"drag force\"; did you mean \"Drag force\"?");
+        assert_eq!(says("object.get", json!({"kind": "derived_part", "name": "Midplane"})), "no derived part named \"Midplane\"; the case has none");
+        assert_eq!(says("object.set", json!({"kind": "mesh", "name": "Grid", "object": {}})), "no mesh named \"Grid\"; there is \"Lattice\"");
+        let e = says("boundary.set", json!({"region": "Air", "name": "Inlet", "kind": {"type": "outlet", "pressure": 0.0}}));
+        assert_eq!(e, "no region named \"Air\"; there is \"Tunnel\"");
+        let e = says("boundary.set", json!({"region": "Tunnel", "name": "inlt", "kind": {"type": "wall"}}));
+        assert_eq!(e, "no boundary named \"inlt\"; did you mean \"Inlet\"?");
+        // (another error, and one that has a hint of its own)
+        let case = Case::default();
+        assert_eq!(meant(&case, "the part \"Hull\" is not closed"), None);
+        assert_eq!(meant(&case, "no material named \"honey\"; add it with material.add"), None);
+        // what one command says for another gets it once
+        let once = "no plot named \"Forces\"".to_string() + &meant(&case, "no plot named \"Forces\"").unwrap();
+        assert!(once.starts_with("no plot named \"Forces\"; there are \"") && meant(&case, &once).is_none(), "{once}");
+    }
 
     /// What the check says of command `id` with these parameters.
     fn says(id: &str, given: Value) -> Option<String> {

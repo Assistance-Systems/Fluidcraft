@@ -117,10 +117,14 @@ impl CommandSpec {
         if params.get("command").and_then(Value::as_str).and_then(find).is_some_and(|c| c.id == self.id) {
             params.as_object_mut().and_then(|p| p.remove("command"));
         }
-        match crate::names::unknown(&self.schema, &params) {
+        let r = match crate::names::unknown(&self.schema, &params) {
             Some(e) => Err(bad(format!("{}: {e}", self.id))),
             None => (self.run)(s, params),
-        }
+        };
+        r.map_err(|e| match crate::names::meant(&s.case, &e.message) {
+            Some(hint) => ApiError { message: e.message + &hint, ..e },
+            None => e,
+        })
     }
 }
 
@@ -3988,7 +3992,7 @@ pub struct ObjectRef {
 
 pub(crate) fn object_get(s: &mut Session, p: ObjectRef) -> Result<Output, ApiError> {
     let c = &s.case;
-    let missing = || bad(format!("no {:?} named \"{}\"", p.kind, p.name).to_lowercase());
+    let missing = || bad(format!("no {} named \"{}\"", fluidcraft::case::kind_word(p.kind), p.name));
     let v = match p.kind {
         Kind::Mesh => json!(c.meshes.by_name(&p.name).ok_or_else(missing)?),
         Kind::Stop => json!(c.stopping.by_name(&p.name).ok_or_else(missing)?),
@@ -4063,6 +4067,7 @@ pub(crate) fn object_set(s: &mut Session, p: ObjectSet) -> Result<Output, ApiErr
         return Err(bad(format!("object: {e}")));
     }
     let c = &mut s.case;
+    c.index_of(p.kind, &p.name).map_err(bad)?;
     match p.kind {
         Kind::Mesh => {
             // settings without a generated mesh keep the one there is (mesh.status says whether
@@ -4111,7 +4116,7 @@ pub(crate) fn object_set(s: &mut Session, p: ObjectSet) -> Result<Output, ApiErr
         // a file table's rows come from its file: the settings keep them (the columns stay as
         // they are); an extracted table is only what it reads. Neither turns into the other.
         Kind::Table => {
-            let was = c.tables.by_name(&p.name).cloned().ok_or_else(|| bad(format!("no object named \"{}\"", p.name)))?;
+            let was = c.tables.by_name(&p.name).cloned().ok_or_else(|| bad(format!("no table named \"{}\"", p.name)))?;
             replace_checked::<fluidcraft_case::table::Table>(&mut c.tables, &p.name, p.object, |t| match (&was.extract, &t.extract) {
                 (None, Some(_)) => Err("a table read from a file stays one: table.add makes an extracted table".into()),
                 (Some(_), None) => Err("an extracted table stays one: table.import reads a table from a file".into()),
