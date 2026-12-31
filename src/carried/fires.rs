@@ -239,8 +239,8 @@ impl Carries {
             (InSmoke::SootDensity, "Smoke density", "mg/m³"),
             (InSmoke::Extinction, "Extinction coefficient", "1/m"),
             (InSmoke::Visibility, "Visibility", "m"),
-            (InSmoke::CarbonMonoxide, "CO concentration", "ppm"),
-            // (a mixture with CO2 of its own has a field with that name)
+            // (a mixture with CO or CO2 of its own has a field with that name, and that one is the gas it carries)
+            (InSmoke::CarbonMonoxide, if has("CO") { "Fire CO concentration" } else { "CO concentration" }, "ppm"),
             (InSmoke::CarbonDioxide, if has("CO2") { "Fire CO2 volume percent" } else { "CO2 volume percent" }, "vol-%"),
         ];
         if self.in_air && !has("O2") {
@@ -290,7 +290,7 @@ mod tests {
     use fluidcraft_case::fire::{Growth, HrrCurve};
     use fluidcraft_case::setup::BoundaryKind;
     use fluidcraft_case::droplets::GAS_CONSTANT as R;
-    use fluidcraft_case::species::{library_gas, GasProperties, STANDARD_PRESSURE as P};
+    use fluidcraft_case::species::{library_gas, Component, GasProperties, Species, STANDARD_PRESSURE as P};
 
     /// Air, as a mixture has it.
     fn air() -> GasProperties {
@@ -376,6 +376,17 @@ mod tests {
     }
 
     /// A fire that grows lets out as much in its steps as its curve has over their time, in large cells and in small ones.
+    /// A mixture that carries CO or CO2 itself keeps those names for what it carries, and the fire's own are told apart.
+    #[test]
+    fn what_a_fire_makes_is_told_from_the_same_gas_carried() {
+        let mut c = burning(ball("Bin", HrrCurve::Constant { hrr: 2e6 }));
+        physics(&mut c).species = Some(Species { components: ["co", "co2"].iter().map(|g| Component::of(g)).collect(), ..Default::default() });
+        let names: Vec<String> = c.tunnel_opts().carries.shown().into_iter().map(|s| s.1).collect();
+        for name in ["CO concentration", "CO2 volume percent", "Fire CO concentration", "Fire CO2 volume percent"] {
+            assert_eq!(names.iter().filter(|n| *n == name).count(), 1, "{name} among {names:?}");
+        }
+    }
+
     #[test]
     fn a_fire_gives_as_much_as_its_curve_has() {
         let grows = HrrCurve::t_squared(Growth::UltraFast, 3e5);

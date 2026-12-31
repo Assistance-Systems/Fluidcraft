@@ -129,7 +129,7 @@ fires went in).
 | `Smoke density` | mg/m³ | the soot's mass per volume, ρ Y_soot |
 | `Extinction coefficient` | 1/m | K = K_m ρ Y_soot, K_m = 8700 m²/kg (Mulholland & Croarkin 2000) |
 | `Visibility` | m | V = C/K with C = 3 (signs that reflect light; C = 8 for signs that give light, Jin 1978), up to 30 m |
-| `CO concentration` | ppm | by volume |
+| `CO concentration` | ppm | by volume (`Fire CO concentration` when the mixture has CO of its own) |
 | `CO2 volume percent` | vol-% | the fires' CO₂ (`Fire CO2 volume percent` when the mixture has CO₂ of its own) |
 | `O2 volume percent` | vol-% | the oxygen left in the air (when the carrier is air) |
 | `Heat release rate per volume` | kW/m³ | where the fires' heat goes in |

@@ -49,6 +49,9 @@ format or the command layer. The Windows package carries the newest version's no
 - **A report shows its values in the unit it says.** A field that is kept in another unit than the SI one was shown as many times
   too high as the SI unit is larger: a draught rate of 12 % as 1200 %, smoke of 2 g/m³ as 2000 g/m³, a gas in ppm a million times
   too high. Reports from the finite volumes had it too.
+- **A fire's CO is told apart from CO that the air carries.** Where a mixture has CO of its own, both it and the fire's own
+  were shown as *CO concentration*, and a probe or a report asked for that name read the carried gas alone: it could show zero
+  in smoke full of CO. The fire's own is *Fire CO concentration* there, as its CO₂ already was, and in both solvers.
 - **A box in the middle of a lattice tunnel is alike on both sides in the cells too.** With the sides of the tunnel at some
   distances from it, its own sides lay right on a row of cells: the row was in the box on one side and not on the other, and
   the flow round it leaned to one. A part in the middle has whole cells on each side now.
