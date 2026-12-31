@@ -26,6 +26,8 @@ The exit code is 1 when a case that is not a known failure fails. The files go t
 (default: the temp folder): `gate.md` (the table), and per case `body.stl`, `cd.csv` (drag
 coefficient per step) and the run's own folder.
 
+`GATE_MESHER=trimmed|tet|polyhedral|advancing_layers` runs the same cases on another mesher than the default.
+
 Your own geometry, for example a DrivAer or a customer's car, with a known failure marked:
 
 ```sh

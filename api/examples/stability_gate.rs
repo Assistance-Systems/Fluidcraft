@@ -261,11 +261,15 @@ fn run_case(c: &Case, out_dir: &Path, steps_override: Option<usize>) -> Result<O
         ok(&mut s, "boundary.motion", json!({"region": "Tunnel", "name": floor, "motion": {"type": "slides", "velocity": [c.speed, 0.0, 0.0]}}))?;
     }
     let mesh = s.case.solver.mesh.clone();
+    let mut controls = json!({"surface_size": {"metres": c.surface}, "wake_size": {"metres": 2.0 * c.surface}, "no_prism_layers": c.layers == 0});
+    // GATE_MESHER=trimmed|tet|polyhedral|advancing_layers runs the case on another mesher than the default
+    if let Ok(m) = std::env::var("GATE_MESHER") {
+        controls["mesher"] = json!(m);
+    }
     ok(
         &mut s,
         "object.set",
-        json!({"kind": "mesh", "name": mesh, "object": {"type": "polyhedral", "source": "automated", "base_size": c.base, "prism_layers": c.layers,
-            "controls": {"surface_size": {"metres": c.surface}, "wake_size": {"metres": 2.0 * c.surface}, "no_prism_layers": c.layers == 0}}}),
+        json!({"kind": "mesh", "name": mesh, "object": {"type": "polyhedral", "source": "automated", "base_size": c.base, "prism_layers": c.layers, "controls": controls}}),
     )?;
     ok(&mut s, "report.add", json!({"report": {"name": "Drag", "type": "force", "direction": [1, 0, 0], "surfaces": ["Part/*"]}}))?;
     ok(&mut s, "report.add", json!({"report": {"name": "Cells", "type": "system", "quantity": "cell_count"}}))?;
