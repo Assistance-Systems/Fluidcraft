@@ -52,13 +52,12 @@ the yardstick is the dynamic pressure, ½ρv²: here ½ · 998 kg/m³ · (1 m/s)
 | So the bend itself | 44 Pa |
 
 A handbook has more. A smooth bend like this one costs about 0.21 times the dynamic pressure, 105 Pa, on
-top of the friction. Both are right, and the difference is worth knowing. Most of what a bend costs is not
-lost in the bend.
-It is lost in the straight pipe *after* it, over thirty diameters and more, while the flow evens out
-again ([K. H. Beij, 1938](https://nvlpubs.nist.gov/nistpubs/jres/21/jresv21n1p1_A1b.pdf) measured it on
-nine bends). This pipe ends three diameters after the bend, so the run has only the first of it. The same
-bend with 25 diameters of pipe after it, 1.25 m, gives 408 Pa. The friction is 318 Pa of that, and the
-bend 90 Pa.
+top of the friction. Both are right, and the difference is worth knowing. Most of what a bend costs is
+not lost in the bend. It is lost in the straight pipe *after* it, over thirty diameters and more, while
+the flow evens out again ([K. H. Beij,
+1938](https://nvlpubs.nist.gov/nistpubs/jres/21/jresv21n1p1_A1b.pdf) measured it on nine bends). This
+pipe ends three diameters after the bend, so the run has only the first of it. The same bend with 25
+diameters of pipe after it, 1.25 m, gives 408 Pa. The friction is 318 Pa of that, and the bend 90 Pa.
 
 **What you leave out of the part is left out of the answer.** When the flow in your part has an uneven
 stretch behind it, draw that pipe too.
