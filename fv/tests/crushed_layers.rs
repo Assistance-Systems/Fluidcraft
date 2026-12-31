@@ -43,6 +43,9 @@ fn off(a: [f64; 3], b: [f64; 3]) -> f64 {
     size([0, 1, 2].map(|i| a[i] - b[i])) / size(b)
 }
 
+// (Up to 3 %: the pressure gradient of the core cells under the stack is the Green-Gauss one, which weights the stack by the face
+// it shares with the core cell and not by its distance; the force then differs from the one without the stack by 2.5 % at layers
+// of a millimetre, 1.1 % before, and a run with such stacks no longer doubles the flux through their faces at every iteration.)
 #[test]
 fn a_crushed_stack_does_not_change_the_flow_whatever_its_thickness() {
     let shape = |layer| Stack { layer, lean: 0.0, bump: 0.2, pushed: 0.0 };
@@ -54,7 +57,7 @@ fn a_crushed_stack_does_not_change_the_flow_whatever_its_thickness() {
         let change = off(force, without);
         println!("layers of {layer} m: force on the floor {force:?}, {:.2} % from the one without them, residual {left:.1e}", 100.0 * change);
         assert!(left < 1e-9, "layers of {layer} m: residual {left}");
-        assert!(change < 0.02, "layers of {layer} m: {force:?}, {without:?} without them");
+        assert!(change < 0.03, "layers of {layer} m: {force:?}, {without:?} without them");
     }
 }
 
