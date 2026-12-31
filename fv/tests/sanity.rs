@@ -52,12 +52,19 @@ fn a_speed_no_flow_can_have_stops_the_run() {
     assert_eq!(e.fix.unwrap().params["field"], "momentum_relaxation");
 }
 
-/// What is no number is in the whole mesh after one solve of the pressure. The error then names no place.
+/// What is no number has got to a few cells when the run stops, and one of them is named. Where most of the mesh has none, no
+/// place is.
 #[test]
-fn a_flow_without_numbers_names_no_place() {
+fn a_flow_without_numbers_says_where_it_began() {
     let mut s = cylinder("laminar");
     step_coupled(&mut s, &mut [], 1.0, 1, 0.0).unwrap();
     s.flow.p.cells[1000] = f64::NAN;
+    let at = s.flow.m.mesh.cell_centres()[1000];
+    let e = step_coupled(&mut s, &mut [], 1.0, 1, 0.0).unwrap_err();
+    let off = fluidcraft_mesh::geom::norm(fluidcraft_mesh::geom::sub(e.position.unwrap(), at));
+    assert!(e.message == "the flow diverged" && off < 0.02, "{off} m from it: {e}");
+    assert!(e.hint.as_ref().unwrap().contains("near this point"), "{e}");
+    s.flow.p.cells.fill(f64::NAN);
     let e = step_coupled(&mut s, &mut [], 1.0, 1, 0.0).unwrap_err();
     assert_eq!((e.message.as_str(), e.position), ("the flow diverged", None), "{e}");
     assert!(!e.hint.as_ref().unwrap().contains("near this point"), "{e}");
