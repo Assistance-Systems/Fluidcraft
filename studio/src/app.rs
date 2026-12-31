@@ -6272,6 +6272,11 @@ impl Studio {
                 self.info(format!("{}: {} → {}{}", l.criterion.name, l.was, l.to, crate::undo::hint(&self.session)));
                 self.start_study(again);
             }
+            Some(Ask::Again) => {
+                if let Some(again) = self.session.study.as_ref().map(|h| h.progress(|p| p.spec.given())) {
+                    self.start_study(again);
+                }
+            }
             // (without waiting for the run to end, as study.stop does)
             Some(Ask::Stop) => {
                 if let Some(h) = &self.session.study {

@@ -1135,7 +1135,7 @@ pub fn registry() -> &'static [CommandSpec] {
             cmd(
                 "study.status",
                 true,
-                "Progress of the parameter study: the variant running, the time left, the results so far (each in the unit that `units` gives; still_changing names the values that had not settled), and for each goal the variants with the lowest and the highest value. `to_pick_one` says what to do before one of several designs is picked, where the cells are too large to tell the best of them, and `changed_since` what was changed in the case after its runs, whose values are of the case as it was then. The latest study is kept with the case's file and is there when the case is opened again. With wait_s, waits for the next variant to finish.",
+                "Progress of the parameter study: the variant running, the time left, the results so far (each in the unit that `units` gives; still_changing names the values that had not settled), and for each goal the variants with the lowest and the highest value. `to_pick_one` says what to do before one of several designs is picked, where the cells are too large to tell the best of them, and `changed_since` what was changed in the case after its runs, whose values are of the case as it was then. `reports_since` names the reports that were added to the case after them, and those that are taken at another point or by another formula now, with the runs it takes to have their values: study.start with the same parameters reads them from the flow that each steady run ended with. The latest study is kept with the case's file and is there when the case is opened again. With wait_s, waits for the next variant to finish.",
                 study_status,
             ),
             cmd("study.stop", false, "Stop the parameter study after stopping the variant that is running. Results so far are kept.", study_stop),
@@ -6239,7 +6239,7 @@ fn study_status(s: &mut Session, p: StudyStatus) -> Result<Output, ApiError> {
     let (now, left, parameters) = (h.run_now(), h.left(), h.progress(|p| p.spec.parameters.clone()));
     let pr = s.study_to_read().ok_or_else(|| state("no study: call study.start"))?;
     let words = |v: &fluidcraft_report::study::Variant| v.words(&pr.spec.parameters);
-    let next = s.study_longer().map(|l| {
+    let longer = s.study_longer().map(|l| {
         let to = json!({"kind": "stop", "name": l.criterion.name, "object": l.criterion});
         let runs = if l.runs == 1 { "the run".to_string() } else { format!("the {} runs", l.runs) };
         let (name, was, to_go) = (&l.criterion.name, &l.was, &l.to);
@@ -6249,6 +6249,23 @@ fn study_status(s: &mut Session, p: StudyStatus) -> Result<Output, ApiError> {
             false => format!("{do_it} make {runs} that \"{name}\" ended at {was} again, with {to_go}, and keep the others"),
         }
     });
+    let reports = s.reports_since_study();
+    let more = reports.as_ref().map(|r| {
+        use crate::study::quoted;
+        let how = match r.runs {
+            0 => "from the runs there are".to_string(),
+            1 => "with 1 run made again".to_string(),
+            n => format!("with {n} runs made again"),
+        };
+        let as_now = format!("as {} now", if r.changed.len() == 1 { "it is" } else { "they are" });
+        let what = match (&r.added[..], &r.changed[..]) {
+            (a, []) => format!("the values of {} too", quoted(a)),
+            ([], c) => format!("the values of {} {as_now}", quoted(c)),
+            (a, c) => format!("the values of {} too, and those of {} {as_now}", quoted(a), quoted(c)),
+        };
+        format!("study.start with these parameters gives {what}, {how}")
+    });
+    let next = longer.into_iter().chain(more).reduce(|a, b| format!("{a}. {b}"));
     let told: Vec<Value> = pr
         .outcomes
         .iter()
@@ -6277,6 +6294,7 @@ fn study_status(s: &mut Session, p: StudyStatus) -> Result<Output, ApiError> {
         "envelope": fluidcraft_report::study::envelope(&pr.outcomes, &pr.spec.senses),
         "to_pick_one": pr.to_pick_one,
         "changed_since": s.since_study(),
+        "reports_since": reports,
         "next": next,
     })
     .into())

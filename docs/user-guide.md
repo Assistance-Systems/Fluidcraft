@@ -212,7 +212,12 @@ others, with its flow and its set-up a click away. **Stop** leaves what there is
 makes the rest later. The run that was stopped goes on from where it was, and so does one that was cut
 off with the program, from the last state it saved. The values are of the case as it was when the
 study ran. When you change something else in it afterwards, the tab says what, until you run the study
-again. **Write a report…** puts the table and the charts on a page that opens in any browser.
+again. A result that you think of later, such as the force on one surface or the pressure between two,
+needs no new runs: add the report to the case and press **Add it to the table**. A steady run saves the
+flow it ended with, and the value is read from that. **Read it again** does the same for a report that
+you moved to another point, or whose formula you changed. What a run saves holds no mean over the run,
+and not the value of a flow that swings or goes in time. For those the button says how many runs it
+makes again. **Write a report…** puts the table and the charts on a page that opens in any browser.
 
 ![The Study tab after a house was tried with the wind from five directions: what to vary and the values, the chart of the drag force, and the table of all the answers](images/studio-study-dark.png)
 

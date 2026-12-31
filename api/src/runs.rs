@@ -8,17 +8,18 @@ use crate::changes::{between, Bears, Changed, Shape};
 use crate::commands::stl_part;
 use crate::mesh::Digest;
 use crate::report::StoredRun;
-use crate::report_table::{answer, number, on_its_way, rows, Answer, End, Row, Trend};
+use crate::report_table::{answer, number, on_its_way, rows, stored_rows, Answer, End, Row, Trend, FROM_SOLUTION};
 use crate::run::Budget;
 use crate::session::Session;
 use crate::states::{Listing, Meant};
-use fluidcraft::case::{Case, MeshKind, ObjectList, PolySource, RunKind, StopCriterion, StopKind};
+use fluidcraft::case::{Case, MeshKind, ObjectList, PolySource, Report, ReportKind, RunKind, StopCriterion, StopKind};
 use fluidcraft::parts::{Part, PartSource};
 use fluidcraft::preflight::level_of;
 use fluidcraft::reference::PartGeometry;
 use fluidcraft_case::fsi::{ModalSpec, Structure};
 use fluidcraft_case::restart::{RestartDir, RestartFile};
 use fluidcraft_case::results::{self, RunManifest};
+use fluidcraft_case::scene::{DerivedPart, FieldFunction};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 use std::io::Read as _;
@@ -38,6 +39,26 @@ pub struct CaseRun {
     pub case: Case,
     /// Its reports with their values.
     pub rows: Vec<Row>,
+}
+
+/// What the values of a run were read with, where some of its case's reports were made or changed after it: the reports,
+/// and the objects that they are taken on.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ReadWith {
+    pub reports: ObjectList<Report>,
+    pub derived_parts: ObjectList<DerivedPart>,
+    pub field_functions: ObjectList<FieldFunction>,
+}
+
+impl ReadWith {
+    pub(crate) fn of(case: &Case) -> ReadWith {
+        ReadWith { reports: case.reports.clone(), derived_parts: case.derived_parts.clone(), field_functions: case.field_functions.clone() }
+    }
+
+    /// `case`, the one a run was made from, with these in place of its own.
+    pub(crate) fn in_run(&self, case: &Case) -> Case {
+        Case { reports: self.reports.clone(), derived_parts: self.derived_parts.clone(), field_functions: self.field_functions.clone(), ..case.clone() }
+    }
 }
 
 /// A run in the table of the case's runs.
@@ -521,6 +542,30 @@ impl CaseRun {
         m.state == "finished" && (by_itself || steady && (self.settled() || !may_pass(s, m.steps)))
     }
 
+    /// Whether the run, made once more, would give each report that the session's case has now the value that
+    /// [`CaseRun::read_for`] finds in what this one saved, also a report that was made or changed since. A steady run would:
+    /// its values are of the flow it ended with. Those of a flow that swings are means, and only its last moment is saved.
+    pub(crate) fn can_be_read_for(&self, s: &Session) -> bool {
+        let steady = self.case.solver.method.run_kind() == RunKind::Steady && !self.rows.iter().any(|r| r.trend == Some(Trend::Swings));
+        let Some(mut st) = steady.then(|| StoredRun::load(&self.folder).ok()).flatten() else { return false };
+        st.follow(&s.case);
+        let (reports, rows) = (&s.case.reports, stored_rows(s, &st));
+        reports.iter().filter(|r| r.needs_run()).all(|r| given(reports, &rows, r, 0))
+    }
+
+    /// The run with the reports that the session's case has now. One that was made or changed since has its value in the flow
+    /// that the run ended with.
+    pub(crate) fn read_for(&self, s: &Session) -> Option<CaseRun> {
+        let st = StoredRun::load(&self.folder).ok()?.read_by(&s.case);
+        let case = ReadWith::of(&s.case.as_run(&self.case)).in_run(&self.case);
+        Some(CaseRun { case, rows: stored_rows(s, &st), ..self.clone() })
+    }
+
+    /// Whether it has a value of each report of `case`.
+    pub(crate) fn has_all_of(&self, case: &Case) -> bool {
+        case.reports.iter().filter(|x| x.needs_run()).all(|x| self.rows.iter().any(|y| y.name == x.name && value(y).is_some()))
+    }
+
     /// The restart file that a run of the session's case, which has `files`, goes on from to end where one made from the start
     /// does: this run had the same set-up, and it was stopped, was cut off, or came to a limit that the case has further on now.
     /// What the values of `reports` are worked out with counts as a part of the set-up, as in [`CaseRun::had`].
@@ -652,6 +697,22 @@ impl CaseRun {
             rows: self.rows.clone(),
         }
     }
+}
+
+/// Whether report `r` of `reports` has the value that the run would give it, `rows` being those of the stored run: from the run
+/// itself, or from the flow it ended with, which has no mean over some time of a report made since.
+fn given(reports: &ObjectList<Report>, rows: &[Row], r: &Report, depth: usize) -> bool {
+    let Some(row) = rows.iter().find(|x| x.name == r.name) else { return false };
+    let from_the_run = row.latest.is_some() && !row.made_after;
+    if from_the_run || r.average_over.is_some() || matches!(r.kind, ReportKind::Statistic { .. }) {
+        return from_the_run;
+    }
+    let needs: Vec<&Report> = fluidcraft::reports::needs(r).iter().filter_map(|n| reports.by_name(n)).collect();
+    if needs.is_empty() {
+        return row.latest.is_some() || row.pending == Some(FROM_SOLUTION);
+    }
+    // (a loop of reports has no values)
+    depth < 8 && needs.iter().all(|o| given(reports, rows, o, depth + 1))
 }
 
 /// The cells of a run's mesh, from what it said when it started ([`RunManifest::summary`]).
