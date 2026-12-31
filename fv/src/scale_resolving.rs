@@ -196,6 +196,16 @@ pub fn smallest_free_cell(mesh: &PolyMesh, walls: &[usize]) -> f64 {
     away_from_walls(mesh, walls).iter().zip(&sizes).filter(|(away, _)| **away).map(|(_, h)| *h).fold(f64::INFINITY, f64::min)
 }
 
+/// The cells whose Courant numbers limit a time step: those [`away_from_walls`], but for a wall-resolved LES all, since its eddies
+/// live in the thin cells at walls too and its time step ([`time_step`]) is set by the smallest of every cell.
+pub fn limiting_cells(mesh: &PolyMesh, walls: &[usize], les: bool) -> Vec<bool> {
+    if les {
+        vec![true; mesh.n_cells()]
+    } else {
+        away_from_walls(mesh, walls)
+    }
+}
+
 /// The Courant numbers that limit a time step of `dt` with the face fluxes `flux`: those of the cells `away` from the walls,
 /// single slivers aside ([`as_the_cells_around`]).
 pub fn limiting_courant(m: &FvMesh, flux: &[f64], dt: f64, away: &[bool]) -> Option<LimitingCourant> {
@@ -293,6 +303,21 @@ mod tests {
         assert!(all > 100.0 * l.largest && l.mean < l.largest && l.at.is_some_and(|x| x[1] > 0.1), "{all} {l:?}");
         let above = free.clone().filter(|&c| height(c) < 0.01).count() as f64 / free.count() as f64;
         assert!((l.above_one - above).abs() < 1e-12, "{l:?} {above}");
+    }
+
+    /// An LES counts the thin cells at a wall for its Courant number, where a RANS or DES run leaves them out.
+    #[test]
+    fn an_les_counts_the_cells_at_walls_for_its_courant_number() {
+        let mesh = BlockMesh::new_2d(10, 40, [0.0; 2], [1.0; 2], 0.1).grading([1.0, 1e4, 1.0]).side(2, "floor", PatchKind::Wall).build().unwrap();
+        let floor: Vec<usize> = mesh.patch("floor").unwrap().faces().collect();
+        assert!(limiting_cells(&mesh, &floor, false).contains(&false));
+        assert!(limiting_cells(&mesh, &floor, true).iter().all(|a| *a));
+        // flow along a thin, fast cell at the wall: the LES sees the Courant number the away rule hides
+        let m = FvMesh::new(mesh.clone());
+        let flux: Vec<f64> = mesh.face_areas().iter().map(|a| -a[1]).collect();
+        let les = limiting_courant(&m, &flux, 0.01, &limiting_cells(&mesh, &floor, true)).unwrap();
+        let rans = limiting_courant(&m, &flux, 0.01, &limiting_cells(&mesh, &floor, false)).unwrap();
+        assert!(les.largest > 100.0 * rans.largest, "{les:?} {rans:?}");
     }
 
     #[test]

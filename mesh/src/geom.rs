@@ -294,7 +294,10 @@ pub(crate) fn cell_centre_volume<S: CellSource>(src: &S, c: usize, faces: &[usiz
             }
         }
     }
-    if exact3 > 0.0 {
+    // A cell with fewer than four faces is no closed cell (the end of a prism stack that was pinched shut): its faces say
+    // nothing about thickness or width, and the rule below moved its centre by a sixth of its size, which sent a run on a
+    // DrivAer car (one such cell under the car) to 1e6 m/s in 42 iterations (0.14.0). Its pyramids' centroid stays.
+    if exact3 > 0.0 && faces.len() >= 4 {
         let (short, ways) = lengths(faces.iter().map(|&f| src.seen(f, c).1));
         // how thin along each way: 1 up to THIN_CELL, 0 from twice that
         let thin = short.map(|x| (2.0 - x / THIN_CELL).clamp(0.0, 1.0));
@@ -490,6 +493,24 @@ mod tests {
             vec![3, 0, 4, 7],
         ];
         build(pts, &[cell], &[PatchSpec::new("wall", PatchKind::Wall)], |_, _| 0).unwrap()
+    }
+
+    /// A cell with three faces is no closed cell (the end of a prism stack pinched shut). Its centre stays where the pyramids put it, as before
+    /// 0.14.0: the rule for thin cells took it a sixth of its size off, and a run with one such cell under a car diverged.
+    #[test]
+    fn a_cell_with_three_faces_keeps_the_centroid_of_its_pyramids() {
+        // the warped bottom, the top and one side of a slab 0.02 thick
+        let base = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.05], [1.0, 1.0, 0.45], [0.0, 1.0, 0.0]];
+        let mut pts: Vec<V3> = base.to_vec();
+        for (i, b) in base.iter().enumerate() {
+            pts.push([b[0], b[1], b[2] + 0.02 * (0.7 + 0.2 * i as f64)]);
+        }
+        let faces = vec![vec![0, 3, 2, 1], vec![4, 5, 6, 7], vec![0, 1, 5, 4]];
+        let patch = crate::Patch { name: "wall".into(), kind: PatchKind::Wall, start: 0, len: 3 };
+        let m = PolyMesh::new(pts, faces, vec![0, 0, 0], vec![], vec![patch]).unwrap();
+        let (x, v) = (m.cell_centres()[0], m.cell_volumes()[0]);
+        // the pyramids' centroid; the rule for thin cells put the centre 0.127 further along y
+        assert!(v.is_finite() && (x[1] - 0.3798).abs() < 1e-3 && (x[0] - 0.5098).abs() < 1e-3, "centre {x:?}");
     }
 
     /// A hexahedron over a warped quad, `t` thick (the top is the base lifted by `t`, with a slope).
