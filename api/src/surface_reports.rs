@@ -153,7 +153,7 @@ pub(crate) fn worked_out_with(case: &Case, names: &[&str]) -> HashSet<(&'static 
 }
 
 /// Where a run's sample keeps what the solver gives for a report, by the key it has there.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum Slot {
     /// A point probe ([`Sample::probes`]).
     Probe(u64),

@@ -38,6 +38,8 @@
 //! - `checks.json`: what the checks go by of a run that has ended (how far its residuals fell, how
 //!   much its reports still move, its y+), written by the session that ran it, so that a case
 //!   opened again is judged by its run and not as one that has not run.
+//! - `read_since.json`: values of reports that came after the run, read from the flow it ended with
+//!   when they were asked for. Written by the program that read them, for its own version.
 //!
 //! A run that is still going (or that crashed) has `finished_ms: null` and `state: "running"`.
 //!

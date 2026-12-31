@@ -190,8 +190,8 @@ that is from the run before it, and what was changed since. Click one to see mor
 **Columns** picks the reports the table shows. At first they are those of the answer; tick any other
 report of the case to see it for every run. When you add a report after the runs, or move a point, the
 table says so, and a button beside it reads the report from the flow that each run ended with, without
-a new run. A dash stands where that flow does not tell: for a mean over the run, and in a run whose
-flow swings or goes in time.
+a new run. What was read stays with the run for the next time you open the case. A dash stands where
+that flow does not tell: for a mean over the run, and in a run whose flow swings or goes in time.
 
 **Copy** takes the table to a spreadsheet. The runs of a case go with it when it is saved, and stay
 with it when its file is renamed or its folder is moved or copied. Agents have `results_list`, with

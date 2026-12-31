@@ -18,7 +18,7 @@ use fluidcraft::parts::{Part, PartSource};
 use fluidcraft::preflight::level_of;
 use fluidcraft::reference::PartGeometry;
 use fluidcraft_case::fsi::{ModalSpec, Structure};
-use fluidcraft_case::restart::{RestartDir, RestartFile};
+use fluidcraft_case::restart::{write_atomic, RestartDir, RestartFile};
 use fluidcraft_case::results::{self, RunManifest};
 use fluidcraft_case::scene::{DerivedPart, FieldFunction};
 use serde::{Deserialize, Serialize};
@@ -196,15 +196,32 @@ pub(crate) struct Read {
     pub(crate) study: Option<(ShownKey, Option<Arc<crate::meshstudy::MeshStudy>>)>,
     /// The case's reports, by the case and its revision.
     reports: Option<((u64, u64), Arc<ReadWith>)>,
-    /// What the flow that a run saved gives for the reports that came after it, where it was read for them ([`Reading`]). By the
-    /// run's folder and when it was started: another run can have the folder of one that was deleted.
-    from_flow: HashMap<(PathBuf, u64), FromFlow>,
+    /// What the flow that a run saved gives for the reports that came after it, where it was read for them ([`Reading`]), now or
+    /// in an earlier session ([`ReadSince`]).
+    from_flow: HashMap<ItsFlow, FromFlow>,
     /// Each run with those.
     later: HashMap<PathBuf, KeptLater>,
 }
 
+/// What the flow that a run saved is known by: the run's folder, when it was started and how far it had come. (Another run can have
+/// the folder of one that was deleted, and a run can go on.)
+type ItsFlow = (PathBuf, u64, u64);
+
 /// Values worked out from the flow that a run saved, by what each is of ([`crate::surface_reports::Lacking::wanted`]).
 type FromFlow = HashMap<(Slot, u64), f64>;
+
+/// The file in a run's folder that keeps a [`FromFlow`] for the next session that has the case open.
+const READ_SINCE: &str = "read_since.json";
+
+/// What that file holds. Values that another version worked out are read again.
+#[derive(Serialize, Deserialize)]
+struct ReadSince {
+    fluidcraft_version: String,
+    started_ms: u64,
+    steps: u64,
+    /// None where the flow has no value.
+    values: Vec<(Slot, u64, Option<f64>)>,
+}
 
 /// [`Later`], and what it was made from: the run as it is stored, the case's reports, and how many values were read from its flow.
 struct KeptLater {
@@ -492,8 +509,12 @@ pub fn stored(s: &Session, run: u32, dir: &Path) -> Result<Arc<CaseRun>, String>
     let reports = st.case.reports_with_parameters();
     let rows = rows(&reports, &st.samples, st.ctx.as_ref(), &format!("run {run}"), End::of_stored(&st.case, &st.manifest));
     let r = Arc::new(CaseRun { run, folder: dir.to_path_buf(), manifest: st.manifest, case: st.case, rows });
+    let before = r.read_before();
     if let Ok(mut read) = s.runs_read.lock() {
         read.runs.insert(dir.to_path_buf(), (now, r.clone()));
+        if let Some(before) = before {
+            read.from_flow.entry(r.its_flow()).or_insert(before);
+        }
     }
     Ok(r)
 }
@@ -687,9 +708,24 @@ impl CaseRun {
         self.restarts().list().pop().filter(|last| may_pass(s, last.step))
     }
 
-    /// Its folder, and when it was started.
-    fn made(&self) -> (PathBuf, u64) {
-        (self.folder.clone(), self.manifest.started_ms)
+    fn its_flow(&self) -> ItsFlow {
+        (self.folder.clone(), self.manifest.started_ms, self.manifest.steps)
+    }
+
+    /// What was read from its flow in an earlier session.
+    fn read_before(&self) -> Option<FromFlow> {
+        let kept: ReadSince = serde_json::from_slice(&std::fs::read(self.folder.join(READ_SINCE)).ok()?).ok()?;
+        let same = kept.fluidcraft_version == env!("CARGO_PKG_VERSION") && (kept.started_ms, kept.steps) == (self.manifest.started_ms, self.manifest.steps);
+        same.then(|| kept.values.into_iter().map(|(slot, of, v)| ((slot, of), v.unwrap_or(f64::NAN))).collect())
+    }
+
+    /// Keep `values`, all that was read from its flow, for [`CaseRun::read_before`]. (In a folder that takes no files they are
+    /// read again in the next session.)
+    fn keep(&self, values: &FromFlow) {
+        let mut values: Vec<_> = values.iter().map(|((slot, of), v)| (*slot, *of, Some(*v).filter(|v| v.is_finite()))).collect();
+        values.sort_by_key(|(slot, of, _)| (slot.key(), *of));
+        let kept = ReadSince { fluidcraft_version: env!("CARGO_PKG_VERSION").into(), started_ms: self.manifest.started_ms, steps: self.manifest.steps, values };
+        let _ = write_atomic(&self.folder.join(READ_SINCE), &serde_json::to_vec(&kept).unwrap_or_default());
     }
 
     /// Its restart files.
@@ -1033,7 +1069,7 @@ pub struct ReportsSince {
 fn later(s: &Session, run: &Arc<CaseRun>) -> Arc<Later> {
     let with = s.reports_now();
     let Ok(mut read) = s.runs_read.lock() else { return Arc::new(run.later(&s.case, None)) };
-    let from_flow = read.from_flow.get(&run.made()).cloned();
+    let from_flow = read.from_flow.get(&run.its_flow()).cloned();
     let values = from_flow.as_ref().map(HashMap::len);
     let same = |l: &&KeptLater| Arc::ptr_eq(&l.run, run) && Arc::ptr_eq(&l.with, &with) && l.values == values;
     if let Some(l) = read.later.get(&run.folder).filter(same) {
@@ -1046,7 +1082,7 @@ fn later(s: &Session, run: &Arc<CaseRun>) -> Arc<Later> {
 
 /// `run` as it stands in the table: with the case's reports as they are now, where its flow was read for them.
 fn with_later(s: &Session, run: Arc<CaseRun>) -> Arc<CaseRun> {
-    let asked = s.runs_read.lock().is_ok_and(|r| r.from_flow.contains_key(&run.made()));
+    let asked = s.runs_read.lock().is_ok_and(|r| r.from_flow.contains_key(&run.its_flow()));
     asked.then(|| later(s, &run).run.clone()).flatten().unwrap_or(run)
 }
 
@@ -1112,9 +1148,12 @@ impl Session {
 /// Have the reports of `case` read from the flow that `run` saved, and keep what they gave.
 fn read_flow(kept: &Mutex<Read>, run: &CaseRun, case: &Case) {
     let values = run.from_flow(case);
-    if let Ok(mut read) = kept.lock() {
-        read.from_flow.entry(run.made()).or_default().extend(values);
-    }
+    let Ok(mut read) = kept.lock() else { return };
+    let all = read.from_flow.entry(run.its_flow()).or_default();
+    all.extend(values);
+    let all = all.clone();
+    drop(read); // The file is flushed to the disk, which can take a while.
+    run.keep(&all);
 }
 
 /// Reads the reports that came after the case's runs from the flow that each of them saved, one run after the other on a thread

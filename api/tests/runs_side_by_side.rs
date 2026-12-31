@@ -167,8 +167,17 @@ fn a_report_that_came_after_the_runs_is_read_from_their_flows() {
     let moved = reports(&mut t, &names);
     assert_ne!(moved[0]["Speed there"]["value"], read[0]["Speed there"]["value"]);
     move_it(&mut t, 0.0);
-    assert_eq!((t.reports_since_runs(None).1, reports(&mut t, &names)), (0, read));
+    assert_eq!((t.reports_since_runs(None).1, reports(&mut t, &names)), (0, read.clone()));
     assert!(Reading::start(&t, &[]).is_none());
+    // the day after they are in the table as soon as the case is opened, but for a run whose values another version worked out
+    ok(&mut t, "case.save", json!({}));
+    let kept = dir.join("out/runs/001/read_since.json");
+    let other = std::fs::read_to_string(&kept).unwrap().replace(env!("CARGO_PKG_VERSION"), "0.1.0");
+    std::fs::write(&kept, other).unwrap();
+    let mut u = session(&dir);
+    ok(&mut u, "case.open", json!({ "path": file }));
+    let loss = table(&u).iter().map(|l| l.of("Loss").and_then(|v| v.latest)).collect::<Vec<_>>();
+    assert_eq!((loss, u.reports_since_runs(None)), (vec![read[1]["Loss"]["value"].as_f64(), None], (ReportsSince { runs: vec![1], ..since(&names, &[]) }, 0)));
     // one that the runs had is worked out in another way now
     let its_file = dir.join("whole/ball.fluidcraft.toml");
     ok(&mut whole, "case.save", json!({ "path": its_file }));
