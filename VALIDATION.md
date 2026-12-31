@@ -4138,6 +4138,27 @@ other. The two published ones are 0.02 and 0.07 apart there, and the outer circl
 R, and a circle that holds it straight there gives a drag of C_L² d/(4πR). With four times the stream's speed that is 0.25 on a circle 100 diameters out and 0.06 at 400. The same runs on both circles
 were 0.182 apart in drag, as this says, with the same lift and torque. A body that lifts much needs a wide domain before its drag means anything.
 
+### Rotating parts: elliptic cylinders that turn in a stream
+
+The wall of a round cylinder that turns only slides along itself. One that is not round pushes the fluid aside as it goes round, as the blades of a stirrer or of a turbine with an
+upright shaft do: its drag and its lift swing twice a turn by more than their means, and vortices leave its tips. Two calculations in two dimensions are published for a Reynolds number
+of 200 on the longer axis: K. B. Lua, H. Lu and T. T. Lim, [J. Fluids Struct. 78 (2018) 36–51](https://ir.lib.nycu.edu.tw/handle/11536/144672), and P. Gupta, S. Panda, A. K. Sahu and
+D. Kumar, [arXiv:2208.08669 (2022)](https://arxiv.org/pdf/2208.08669), whose table IV has the numbers of both. Case files: [`validation/fv-ellipse-turning/`](validation/fv-ellipse-turning/),
+test `fv/tests/turning_ellipse.rs`: a **sliding mesh** in time, laminar, with rings of cells out to 20 times the longer axis, about as far as in the second calculation.
+
+| Shorter axis over longer | Tips over stream | Cells | Steps a turn | C_D | Published | C_L | Published |
+|---|---|---|---|---|---|---|---|
+| 0.125 | 0.5 | 3 328 | 120 | 1.186 | 1.197 (−0.9 %), 1.165 (+1.8 %) | −1.251 | −1.263 (−0.9 %), −1.221 (+2.5 %) |
+| 0.125 | 0.5 | 7 488 | 360 | 1.180 | 1.197 (−1.4 %), 1.165 (+1.3 %) | −1.242 | −1.263 (−1.7 %), −1.221 (+1.7 %) |
+| 0.2 | 2 | 7 488 | 180 | 0.701 | 0.700 (+0.2 %), 0.705 (−0.5 %) | −2.678 | −2.684 (−0.2 %), −2.664 (+0.5 %) |
+| 0.6 | 1.5 | 7 488 | 180 | 0.950 | 0.954 (−0.4 %), 0.936 (+1.5 %) | −2.942 | −2.868 (+2.6 %), −2.889 (+1.8 %) |
+
+The first of two published numbers is that of Lua and others, the second that of Gupta and others. (C_D = D/(½ρU²2a) and C_L = L/(½ρU²2a) for a metre of cylinder with the longer axis 2a, means over whole
+rounds of the vortices; it turns anticlockwise in a stream from the left.)
+
+All three lie within 2.6 % of both calculations, which are up to 3.4 % apart themselves. The room counts: in one of 100 longer axes the same grids give 2 to 4 % less drag, for the lift bends the stream and the
+edge of the room straightens it again. So does the stretch that the mean goes over: the vortices behind the two thicker ellipses have a round of their own of 4.7 and 3.5 turns. Status: validated.
+
 ### Rotating parts: a wheel that rolls along the ground
 
 Seen from a car, the road and the wind come with the same speed, and the wheel turns with the road. The gap below it is a film where friction rules, and it alone gives a wide wheel a drag of
@@ -4277,6 +4298,7 @@ since.
 | Rotating zone and turning walls | `fv-couette-rotating` | Exact circular Couette flow and torque | Velocity profile and torque, rotating wall and rotating frame | **Verified** (velocity within 2.5 % of the wall's speed and torque within 1 % on 32 × 8 cells, 1.2 % and 0.4 % on 48 × 12) |
 | Turning walls | `fv-rotating-disk-enclosed` | Daily & Nece (1960), J. Basic Eng. 82 | Moment coefficient against Reynolds number and gap | **Validated** from Re 1e6 to 1e7 with k-ω SST (−1.4 to +7.2 %) and in laminar flow away from the regimes' borders; see [the disk](#rotating-parts-a-disk-in-a-closed-casing-daily--nece) |
 | Turning walls | `fv-cylinder-spinning` | Mittal & Kumar (2003), J. Fluid Mech. 476; Padrino & Joseph (2006), J. Fluid Mech. 557 | Lift, drag and torque of a cylinder that turns three and four times as fast as the stream | **Validated**: lift within 0.3 % and torque within 1.6 % of the two calculations at Re 200, 400 and 1000; see [the cylinder](#rotating-parts-a-cylinder-that-turns-in-a-stream) |
+| Rotating zone (sliding mesh, laminar) | `fv-ellipse-turning` | Lua, Lu & Lim (2018), J. Fluids Struct. 78; Gupta et al. (2022), arXiv:2208.08669 | Mean drag and lift of three elliptic cylinders that turn in a stream | **Validated**: drag and lift within 2.6 % of both; see [the ellipses](#rotating-parts-elliptic-cylinders-that-turn-in-a-stream) |
 | Turning and sliding walls | `fv-wheel-rolling` | Terrington, Thompson & Hourigan (2023; 2025), J. Fluid Mech. | Drag, lift and moment of a wheel that rolls or slides along the ground, in two dimensions and as wide as it is high | **Validated**: in two dimensions drag and lift within 2.4 % of two calculations at Re 60, and at Re 100, where it sheds vortices, the means within 0.2 % and their rhythm too; as wide as high, drag +2 and moment +5 %, most likely because the published formula counts the friction on the flat ends for less than its own definitions ask; see [the wheel](#rotating-parts-a-wheel-that-rolls-along-the-ground) |
 | Turning walls | `fv-taylor-vortices` | Jones (1985); Moser, Moin & Leonard (1983), J. Comput. Phys.; Marcus (1984), J. Fluid Mech. | Speed of the rings between a shaft and its casing, and the torque they cost, at five Reynolds numbers from 72 to 150 | **Validated**: on 48 cells across the gap the speed within 0.4 % of the calculations, just above the threshold within 1.6 %, and the torque within 0.2 %; see [the rings](#rotating-parts-taylors-vortices-between-a-shaft-and-its-casing) |
 | Rotating zone (frozen rotor, sliding mesh) | `fv-stirred-tank-rushton` | Rutherford et al. (1996), Trans. IChemE 74 A; Kysela et al. (2014), Chem. Process Eng. 35 | Power number against the blades' thickness; radial speed of the impeller's stream | **Partial**: power number +3 %, −4 % and −15 % for thick, middle and thin blades; −2 % with the middle blades turning past the baffles on a sliding mesh, and −13 to +19 % in the speed of the stream from them; see [the tank](#rotating-parts-a-stirred-tank-rushton-turbine) |

@@ -463,6 +463,8 @@ blade is thinner than about one and a half of its surface cells
   measurements, Kamei et al. 1995 and Hiraoka et al. 1974).
 * `fv-taylor-vortices`: the rings that a turning shaft throws out into the gap round it above a Reynolds number of 68 (their speed after Jones 1985, the
   torque after Moser et al. 1983 and Marcus 1984).
+* A body that is not round on a sliding mesh in a laminar stream, against published calculations: `fv-ellipse-turning` (mean drag and lift of three elliptic
+  cylinders).
 * A sliding mesh against measurements: `fv-stirred-tank-rushton` turns the turbine past the baffles
   for five revolutions, and compares its power and the stream that leaves its blades (Kysela et al.
   2014).

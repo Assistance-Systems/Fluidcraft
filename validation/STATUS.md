@@ -4,7 +4,7 @@
 Which cases have been run, with what result, and which need a new run because the code they
 depend on has changed since. The full history is `results/validation_runs.jsonl`.
 
-**249 cases: 3 up to date, 243 stale, 3 never run.**
+**251 cases: 3 up to date, 243 stale, 5 never run.**
 
 *Up to date*: the source of the crates the case uses and its own folder are byte for byte what they were at the last recorded run. *Stale*: something changed since, so run it again (`cargo xtask status --run`). The "Declared" column is the status the case claims in its case.toml; "Last run" is the ledger.
 
@@ -83,6 +83,7 @@ depend on has changed since. The full history is `results/validation_runs.jsonl`
 | fv-disk-momentum-theory | disk-momentum-theory | finite volume | verified | STALE | PASS | quick | 0.14.0 | 2026-12-30 21:48:06 | 81085e68+ | vm |
 | fv-disk-wake-lignarolo | disk-wake-lignarolo | finite volume | not validated | STALE | PASS | quick | 0.14.0 | 2026-12-30 21:48:06 | 81085e68+ | vm |
 | fv-earsm-square-duct | earsm-square-duct | finite volume | not validated | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
+| fv-ellipse-turning | ellipse-turning | finite volume | validated | never run |  |  |  |  |  |  |
 | fv-fan-fan01 | fan-fan01 | finite volume | partial | STALE | PASS | full | 0.14.0 | 2026-12-30 21:48:03 | 81085e68+ | vm |
 | fv-fire-heskestad-flame-height | fire-heskestad-flame-height | finite volume | not validated | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
 | fv-fire-mccaffrey-plume | fire-mccaffrey-plume | finite volume | not validated | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
@@ -158,6 +159,7 @@ depend on has changed since. The full history is `results/validation_runs.jsonl`
 | fv-species-stefan-tube | species-stefan-tube | finite volume | not validated | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
 | fv-species-thorney-island | species-thorney-island | finite volume | not validated | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
 | fv-stefan-melting | stefan-melting | finite volume | verified | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
+| fv-stirred-tank-paddle | stirred-tank-paddle | finite volume | partial | never run |  |  |  |  |  |  |
 | fv-stirred-tank-rushton | stirred-tank-rushton | finite volume | partial | STALE | PASS | full | 0.14.0 | 2026-12-30 21:48:02 | 81085e68+ | vm |
 | fv-t3a-gamma-retheta | t3a-gamma-retheta | finite volume | not validated | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
 | fv-t3b-gamma-retheta | t3b-gamma-retheta | finite volume | not validated | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
@@ -260,7 +262,7 @@ depend on has changed since. The full history is `results/validation_runs.jsonl`
 | vof-wedge-drop | wedge-drop | finite volume, free surface (VOF) | partial | STALE | PASS | quick | 0.14.0 | 2026-12-30 21:48:06 | 81085e68+ | vm |
 | waves-theory | theory | wave solver | verified | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
 
-## Phenomena checked by more than one case (8 of 233)
+## Phenomena checked by more than one case (8 of 235)
 
 The same physical problem validated with different solvers, models or set-ups. When code under one of them changes, compare the others.
 

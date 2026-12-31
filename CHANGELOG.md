@@ -17,6 +17,7 @@ format or the command layer. The Windows package carries the newest version's no
   (`fv-cylinder-spinning`, the lift that Flettner's rotor ships sail by): lift within 0.3 % and torque within 1.6 % at Reynolds numbers of 200, 400
   and 1000. A wheel that rolls along the ground (`fv-wheel-rolling`): in two dimensions the drag and lift are within 2.4 % at a Reynolds number of 60,
   and at 100, where it sheds vortices, their means are within 0.2 %; a wheel as wide as it is high has 2 % more drag and 5 % more moment than published.
+- **Bodies that are not round and turn in a stream, against published calculations** (`fv-ellipse-turning`): three elliptic cylinders on a sliding mesh, Reynolds number 200. Their mean drag and lift within 2.6 % of both calculations.
 - **Taylor's vortices, against published calculations** (`fv-taylor-vortices`): the rings that the fluid between a turning shaft and its casing rolls up
   into, which make the shaft harder to turn. On 48 cells across the gap the torque is within 0.2 % of the calculations of Moser and others (1983) and
   Marcus (1984), and the speed of the rings within 0.4 % of that of Jones (1985), or 1.6 % just above the threshold where they come.
