@@ -4774,17 +4774,25 @@ fn met_already_error(s: &Session, error: String, go_on: &GoOn) -> String {
     let n = &c.name;
     let first_flow = s.case.stopping.iter().find(|c| matches!(c.kind, StopKind::FlowThroughs { .. }));
     let patch = |path: &str, to: String| format!("object.patch {{\"kind\": \"stop\", \"name\": \"{n}\", \"path\": \"{path}\", \"value\": {to}}}");
-    let (what, raise) = match &c.kind {
-        StopKind::FlowThroughs { passes } if first_flow.is_some_and(|f| f.name == c.name) => (format!(" ({passes} flow-throughs)"), format!("case.set {{\"flow_throughs\": <more than {passes}>}}")),
-        StopKind::FlowThroughs { passes } => (format!(" ({passes} flow-throughs)"), patch("/passes", format!("<more than {passes}>"))),
-        StopKind::Steps { steps } => (format!(" ({steps} steps)"), patch("/steps", format!("<more than {steps}>"))),
-        StopKind::PhysicalTime { seconds } => (format!(" ({seconds} s)"), patch("/seconds", format!("<more than {seconds}>"))),
-        StopKind::WallTime { seconds } => (format!(" ({seconds} s of wall-clock time)"), patch("/seconds", format!("<more than {seconds}>"))),
-        StopKind::Residual { below, .. } => (format!(" (residuals below {below})"), patch("/below", format!("<less than {below}>"))),
-        _ => (String::new(), format!("change its settings with object.patch {{\"kind\": \"stop\", \"name\": \"{n}\", \"path\": ..., \"value\": ...}} (object.get shows them)")),
+    let more_than = |path: &str, v: &dyn std::fmt::Display| format!("raise it with {}", patch(path, format!("<more than {v}>")));
+    let less_than = |path: &str, v: f64| format!("tighten it with {}", patch(path, format!("<less than {v}>")));
+    let (what, change) = match &c.kind {
+        StopKind::FlowThroughs { passes } if first_flow.is_some_and(|f| f.name == c.name) => {
+            (format!("{passes} flow-throughs"), format!("raise it with case.set {{\"flow_throughs\": <more than {passes}>}}"))
+        }
+        StopKind::FlowThroughs { passes } => (format!("{passes} flow-throughs"), more_than("/passes", passes)),
+        StopKind::Steps { steps } => (format!("{steps} steps"), more_than("/steps", steps)),
+        StopKind::PhysicalTime { seconds } => (format!("{seconds} s"), more_than("/seconds", seconds)),
+        StopKind::WallTime { seconds } => (format!("{seconds} s of wall-clock time"), more_than("/seconds", seconds)),
+        StopKind::Residual { below, .. } => (format!("residuals below {below}"), less_than("/below", *below)),
+        k @ StopKind::Asymptotic { tolerance, .. } => (crate::cost::when(&s.case, k), less_than("/tolerance", *tolerance)),
+        k => (
+            crate::cost::when(&s.case, k),
+            format!("change its settings with object.patch {{\"kind\": \"stop\", \"name\": \"{n}\", \"path\": ..., \"value\": ...}} (object.get shows them)"),
+        ),
     };
     format!(
-        "the stopping criterion \"{n}\" is met already{what}, so Run has nothing to do: {more} runs N more steps whatever the criteria say; or raise the criterion with {raise} and {again} again; or switch it off with stopping.enable {{\"name\": \"{n}\", \"enabled\": false}}"
+        "the stopping criterion \"{n}\" is met already ({what}), so Run has nothing to do: {more} runs N more steps whatever the criteria say; or {change} and {again} again; or switch it off with stopping.enable {{\"name\": \"{n}\", \"enabled\": false}}"
     )
 }
 

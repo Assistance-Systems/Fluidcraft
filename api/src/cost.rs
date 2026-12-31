@@ -349,10 +349,10 @@ pub fn ends_sooner(case: &Case) -> bool {
     !sooner(case, &applicable(&case.stopping, case.solver.method.run_kind())).is_empty()
 }
 
-/// What ends a run of `case` before its limit, in words, from the criteria `list` that it checks.
-fn sooner(case: &Case, list: &ObjectList<StopCriterion>) -> Vec<String> {
+/// When a criterion of kind `k` ends a run of `case`, in words: "\"Drag coefficient\" stays within 0.5 % over 100 iterations".
+pub(crate) fn when(case: &Case, k: &StopKind) -> String {
     let percent = |v: f64| format!("{} %", (v * 100.0 * 1e6).round() / 1e6);
-    let when = |k: &StopKind| match k {
+    match k {
         StopKind::Asymptotic { report, window, tolerance, relative, basis, .. } => {
             let steady = *basis == Basis::Iterations;
             let rest = if steady && *relative { case.rest_within(report, *tolerance) } else { String::new() };
@@ -363,11 +363,15 @@ fn sooner(case: &Case, list: &ObjectList<StopCriterion>) -> Vec<String> {
         StopKind::Residual { equations, below } => format!("the residuals of {} are below {below:e}", equations.join(", ")),
         StopKind::ReportLimit { report, value, above, .. } => format!("\"{report}\" is {} {value}", if *above { "above" } else { "below" }),
         other => other.describe(),
-    };
+    }
+}
+
+/// What ends a run of `case` before its limit, in words, from the criteria `list` that it checks.
+fn sooner(case: &Case, list: &ObjectList<StopCriterion>) -> Vec<String> {
     let on = |l: Logic| list.iter().filter(move |c| c.enabled && c.logic == l && c.kind.ends_run());
     let limit = |k: &StopKind| matches!(k, StopKind::Steps { .. } | StopKind::WallTime { .. } | StopKind::PhysicalTime { .. } | StopKind::FlowThroughs { .. });
-    let mut out: Vec<String> = on(Logic::Or).filter(|c| !limit(&c.kind)).map(|c| when(&c.kind)).collect();
-    let and: Vec<String> = on(Logic::And).map(|c| when(&c.kind)).collect();
+    let mut out: Vec<String> = on(Logic::Or).filter(|c| !limit(&c.kind)).map(|c| when(case, &c.kind)).collect();
+    let and: Vec<String> = on(Logic::And).map(|c| when(case, &c.kind)).collect();
     if !and.is_empty() {
         out.push(and.join(" and "));
     }
