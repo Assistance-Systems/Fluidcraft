@@ -432,8 +432,8 @@ fn details(ui: &mut egui::Ui, l: &Line, mesh: Option<&MeshStudy>, is_base: bool)
         ui.label(format!("Made by a parameter study, with {v}. The case itself was not changed."));
     }
     if let Some(a) = &l.answer {
-        let over = a.over.as_ref().map(|o| format!("{o}. ")).unwrap_or_default();
-        ui.label(format!("{}. {over}{}", a.line(), a.in_words));
+        let more: String = [&a.over, &a.divided].into_iter().flatten().map(|x| format!("{x}. ")).collect();
+        ui.label(format!("{}. {more}{}", a.line(), a.in_words));
     }
     if let Some(m) = mesh {
         ui.label(&m.in_words).on_hover_text(crate::answer::how_far(m));
@@ -491,7 +491,7 @@ mod tests {
 
     fn line(run: u32, answered: &[&str], rows: &[&str]) -> Arc<Line> {
         let values = answered.iter().map(|n| Found { report: n.to_string(), value: "1".into() }).collect();
-        let answer = Answer { values, trend: None, in_words: String::new(), over: None, wrong: false };
+        let answer = Answer { values, trend: None, in_words: String::new(), over: None, divided: None, wrong: false };
         let rows = rows.iter().map(|n| Row { name: n.to_string(), latest: Some(1.0), ..Default::default() }).collect();
         Arc::new(Line {
             run,

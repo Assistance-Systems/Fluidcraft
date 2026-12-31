@@ -775,8 +775,12 @@ pub fn build(i: Inputs) -> Report {
                 let shown = fluidcraft::case::shown_as(&reports, rep);
                 let y: Vec<f64> = series.at(i).iter().map(|v| shown.of(*v)).collect();
                 let (light, mut standing) = standing(rep, row, going, kind, nb);
-                if let Some(over) = lead.first().filter(|f| f.report == rep.name).and_then(|_| crate::report_table::over(c, row)) {
-                    standing.sentence = format!("{} {}.", standing.sentence, over.in_words(nb));
+                if lead.first().is_some_and(|f| f.report == rep.name) {
+                    let over = crate::report_table::over(c, row).map(|o| o.in_words(nb));
+                    let divided = crate::report_table::divided(c, &rows).map(|d| crate::report_table::divided_in_words(&d, nb));
+                    for more in over.into_iter().chain(divided) {
+                        standing.sentence = format!("{} {more}.", standing.sentence);
+                    }
                 }
                 let [latest, mean, min, max] = [row.latest, row.mean, row.min, row.max].map(|v| v.map(|v| row.read(v)));
                 let stats = GoalStats { latest, mean, min, max, light, ..GoalStats::of(&at, &y, ConvergenceRule::default()) };

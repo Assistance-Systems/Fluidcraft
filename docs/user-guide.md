@@ -236,7 +236,7 @@ can be changed afterwards.
 | Start | You give | The answer |
 |---|---|---|
 | **Wind tunnel** | the part, the speed, the fluid, and whether it stands on the ground | the drag and the other forces |
-| **Flow inside a part** | the part, the speed at the inlet, the fluid | the pressure drop ([Internal flow](models/internal-flow.md)) |
+| **Flow inside a part** | the part, the speed at the inlet, the fluid | the pressure drop, and how the flow divides where it has several ways out ([Internal flow](models/internal-flow.md)) |
 | **Wind on a building** | the building, the wind, where it comes from, the terrain | the forces, the moment that tips it over, the highest pressure and the strongest suction on its walls |
 | **Wind comfort round buildings** | the buildings, from a map or a model, the terrain, a file of measured wind | how often it blows too hard for people on foot ([Wind comfort](models/wind-comfort.md)) |
 | **Cooling a hot part** | the part, its material, the heat it makes, the speed and the temperature of the air or water | how hot the part gets |

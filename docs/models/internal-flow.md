@@ -30,7 +30,10 @@ region > *Where the fluid is*). Either way, in one undo step this
   is named *Inlet*), the others pressure outlets, and everything else a wall,
 * switches from the lattice Boltzmann solver to the finite-volume solver, and the automated mesh to
   trimmed hexahedra, when they were on something else,
-* replaces the drag and lift reports by the **pressure drop** from inlets to outlets, with its plot.
+* replaces the drag and lift reports by the **pressure drop** from inlets to outlets, with its plot,
+* where the fluid can leave through several openings, reports how much goes through each (*Flow through
+  Opening 2*, …). The answer then says how the flow divides: "5 % leaves through Opening 2 and 95 %
+  through Opening 3".
 
 The Output says what was done. The region's panel then lists the openings with their boundaries, the
 volume of the fluid, its wall area and its mean hydraulic diameter, and the geometry scene shows the
@@ -50,7 +53,7 @@ wall to close it. *Around the parts* takes you back; the lids stay until you tak
 ```
 
 `template.apply` starts a new case, whose run ends when the pressure drop stands still. `region.set`
-moves the fluid of the case you have. `region.inside`
+moves the fluid of the case you have, and with `{"fluid": "around"}` back again. `region.inside`
 lists the openings (surface, boundary, middle, normal, area, hydraulic diameter) and the size of the
 fluid. **In the case file** the region has `domain = { fluid = "inside" }`, and the
 part's lids are one of its `surface_ops`: `{ op = "close_openings", name = "Opening" }`.

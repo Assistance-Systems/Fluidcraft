@@ -155,6 +155,68 @@ fn a_new_case_starts_with_the_fluid_inside_its_part() {
     let _ = std::fs::remove_dir_all(&d);
 }
 
+/// A block 100 mm long with a bore 20 mm square along x and a branch of the same up from its middle.
+fn tee_stl(dir: &Path) -> PathBuf {
+    std::fs::create_dir_all(dir).unwrap();
+    let solid = |c: [i32; 3]| {
+        let [x, y, z] = c;
+        (0..5).contains(&x) && (0..3).contains(&y) && (0..3).contains(&z) && (y, z) != (1, 1) && (x, y, z) != (2, 1, 2)
+    };
+    let mut tris: Vec<[[f64; 3]; 3]> = vec![];
+    for c in (0..45).map(|k| [k % 5, k / 5 % 3, k / 15]).filter(|c| solid(*c)) {
+        for (a, side) in [(0, 0), (0, 1), (1, 0), (1, 1), (2, 0), (2, 1)] {
+            let mut next = c;
+            next[a] += 2 * side - 1;
+            if solid(next) {
+                continue;
+            }
+            let corner = |u: i32, v: i32| {
+                let mut p = c;
+                p[a] += side;
+                p[(a + 1) % 3] += u;
+                p[(a + 2) % 3] += v;
+                p.map(|x| 0.02 * x as f64)
+            };
+            let q = if side == 1 { [corner(0, 0), corner(1, 0), corner(1, 1), corner(0, 1)] } else { [corner(0, 0), corner(0, 1), corner(1, 1), corner(1, 0)] };
+            tris.extend([[q[0], q[1], q[2]], [q[0], q[2], q[3]]]);
+        }
+    }
+    let stl = dir.join("tee.stl");
+    fluidcraft::stl::write_stl(&stl, &tris).unwrap();
+    stl
+}
+
+/// Who has a pipe with a branch wants to know how much goes each way. The case starts with a report of it for each outlet,
+/// the answer tells how the flow divides, and around the part again they are gone.
+#[test]
+fn a_part_with_several_outlets_is_told_how_the_flow_divides() {
+    let d = folder("tee");
+    let stl = tee_stl(&d);
+    let mut s = Session::default();
+    run(&mut s, "template.apply", json!({"inputs": {"template": "internal_flow", "part": stl, "scale": 1.0}}));
+    assert_eq!(boundaries(&s)[..2], [("Inlet".into(), vec!["Part/Opening 1".into()]), ("Outlet".into(), vec!["Part/Opening 2".into(), "Part/Opening 3".into()])]);
+    assert_eq!(names(&s.case.reports), ["Pressure drop", "Flow through Opening 2", "Flow through Opening 3"]);
+    assert_eq!(names(&s.case.monitors), ["Pressure drop monitor", "Flow through the outlets", "Residuals"]);
+    assert!(s.case.issues().iter().all(|i| !i.node.0.starts_with("reports/")), "{:?}", s.case.issues());
+    assert_eq!(s.case.headline_report().unwrap().name, "Pressure drop");
+    // some steps on large cells are enough to see where it goes
+    let mesh = format!("meshes/{}", s.case.solver.mesh);
+    run(&mut s, "value.set", json!({"node": mesh, "field": "base_size", "value": "10 mm"}));
+    run(&mut s, "stopping.add", json!({"criterion": {"name": "Enough", "type": "steps", "steps": 12}}));
+    run(&mut s, "case.save", json!({"path": d.join("tee.fluidcraft.toml")}));
+    run(&mut s, "run.start", json!({}));
+    let status = run(&mut s, "run.status", json!({"wait_s": 300, "until_end": true}));
+    let answer = &status["answer"];
+    assert_eq!(answer["values"].as_array().unwrap().len(), 1, "{answer}");
+    let says = answer["divided"].as_str().unwrap_or_else(|| panic!("{status}"));
+    let shares: Vec<f64> = says.split(" %").take(2).filter_map(|x| x.rsplit(' ').next()?.parse().ok()).collect();
+    assert!(says.contains("% leaves through Opening 2 and ") && says.ends_with("% through Opening 3"), "{says}");
+    assert!(shares.len() == 2 && (99.0..=101.0).contains(&(shares[0] + shares[1])) && shares.iter().all(|x| *x > 5.0), "{says}");
+    run(&mut s, "region.set", json!({"name": "Fluid volume", "domain": {"fluid": "around"}}));
+    assert!(!names(&s.case.reports).iter().chain(&names(&s.case.monitors)).any(|n| n.contains("Flow through")), "{:?}", names(&s.case.reports));
+    let _ = std::fs::remove_dir_all(&d);
+}
+
 #[test]
 fn lids_go_on_a_part_and_come_off_again() {
     let d = folder("lids");

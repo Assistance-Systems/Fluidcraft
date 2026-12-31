@@ -11,6 +11,7 @@ use crate::case::{
     automatic_criteria, converged_default, limits_run, Basis, Case, Kind, MeshKind, MeshSpec, MeshSurface, Monitor, Normalisation, PolySource, RansModel, Report, ReportKind,
     RunKind, SolverMethod, SolverSpec, StopCriterion, StopKind, TimeScheme,
 };
+use crate::reports::SurfaceStat;
 use crate::solver::Face;
 use crate::tunnel::{TunnelFaces, TunnelOpts};
 use fluidcraft_case::issue::NodePath;
@@ -642,15 +643,50 @@ fn made_inside(parts: &[crate::parts::Part], setup: Option<&Setup>) -> Result<st
     crate::inside::inside(&placed, std::path::Path::new("."))
 }
 
+/// A surface of the parts without the part's name: "Opening 2" of "Pipe/Opening 2".
+pub fn short_name(surface: &str) -> &str {
+    surface.rsplit('/').next().unwrap_or(surface)
+}
+
+/// The report `name` of how much flows through `opening`, a surface of the parts.
+fn flow_through(opening: &str, name: &str) -> Report {
+    let kind = ReportKind::Surface { statistic: SurfaceStat::VolumeFlow, field: crate::reports::pressure(), parts: vec![opening.into()], field_unit: String::new() };
+    Report::new(&format!("Flow through {name}"), kind)
+}
+
+/// The opening that `r` is a report of [`starting_reports`] for.
+fn flows_through(r: &Report) -> Option<String> {
+    let ReportKind::Surface { parts, field_unit, .. } = &r.kind else { return None };
+    let [opening] = parts.as_slice() else { return None };
+    let as_it_came = |name: &str| {
+        let mut made = flow_through(opening, name);
+        if let ReportKind::Surface { field_unit: unit, .. } = &mut made.kind {
+            unit.clone_from(field_unit);
+        }
+        made == *r
+    };
+    (as_it_came(short_name(opening)) || as_it_came(opening)).then(|| opening.clone())
+}
+
 /// The reports and plots a case starts with, but for its residuals: [`Case::from_tunnel`]'s for the
-/// flow around its parts, and those of a flow inside them.
-fn starting_reports(inside: bool) -> (Vec<Report>, Vec<Monitor>) {
+/// flow around its parts, and those of a flow inside them. Where that leaves through several openings, `outlets`, how
+/// much goes through each is what most want to know.
+fn starting_reports(inside: bool, outlets: &[String]) -> (Vec<Report>, Vec<Monitor>) {
     if !inside {
         let c = Case::from_tunnel(TunnelOpts::default());
         return (c.reports.0, c.monitors.0.into_iter().filter(|m| !m.residuals).collect());
     }
     let drop = ReportKind::PressureDrop { from: vec![], to: vec![], pressure: Default::default(), weighting: Default::default() };
-    (vec![Report::new("Pressure drop", drop)], vec![Monitor::of("Pressure drop monitor", &["Pressure drop"])])
+    let (mut reports, mut plots) = (vec![Report::new("Pressure drop", drop)], vec![Monitor::of("Pressure drop monitor", &["Pressure drop"])]);
+    if !outlets.is_empty() {
+        // (two parts may each have an "Opening 1")
+        let alone = |o: &String| outlets.iter().filter(|x| short_name(x) == short_name(o)).count() == 1;
+        let through = outlets.iter().map(|o| flow_through(o, if alone(o) { short_name(o) } else { o }));
+        let names: Vec<String> = through.clone().map(|r| r.name).collect();
+        reports.extend(through);
+        plots.push(Monitor::of("Flow through the outlets", &names.iter().map(String::as_str).collect::<Vec<_>>()));
+    }
+    (reports, plots)
 }
 
 const INLET: &str = "Inlet";
@@ -892,13 +928,22 @@ impl Case {
         self.fluid_inside().then(|| made_inside(&self.tunnel.parts, Some(&self.setup)))
     }
 
+    /// The surfaces of the parts that the fluid of the first region leaves through.
+    pub fn outlets(&self) -> Vec<String> {
+        let boundaries = self.setup.regions.get(0).into_iter().flat_map(|r| r.boundaries.iter());
+        boundaries.filter(|b| matches!(b.kind, BoundaryKind::Outlet { .. })).flat_map(|b| b.surfaces.iter().cloned()).collect()
+    }
+
     /// Bring the reports and plots a case starts with in step with where its fluid is: the forces
-    /// on the part for a flow around it, the pressure the flow loses on its way for one inside it.
+    /// on the part for a flow around it, the pressure the flow loses on its way for one inside it, and
+    /// where that leaves through several openings how much goes through each.
     /// Those of the other kind go while they are as the case started with them and nothing of yours
     /// uses them. Returns what came and went, in words.
     pub fn fit_reports(&mut self) -> Vec<String> {
         let inside = self.fluid_inside();
-        let ((old, old_plots), (new, new_plots)) = (starting_reports(!inside), starting_reports(inside));
+        // (one outlet has what comes in, and those of several go with them)
+        let outlets = if inside { Some(self.outlets()).filter(|o| o.len() > 1).unwrap_or_default() } else { self.reports.iter().filter_map(flows_through).collect() };
+        let ((old, old_plots), (new, new_plots)) = (starting_reports(!inside, &outlets), starting_reports(inside, &outlets));
         // the criterion that the fidelity gave a steady run watches one of them, and goes on to what
         // the run is made for now
         let level = crate::preflight::steady_level(self);

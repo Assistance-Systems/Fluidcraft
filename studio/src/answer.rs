@@ -217,7 +217,7 @@ fn lines(stand: &Stand, said: Said) -> Vec<(Tone, String)> {
     let answer = said.answer;
     // (the numbers of a wrong flow are drawn as those of a set-up that is no more: not to be used)
     let numbers = |tone| answer.map(|a| (if a.wrong { Tone::Old } else { tone }, String::new()));
-    let over = answer.and_then(|a| a.over.as_ref()).map(|o| (Tone::Plain, format!("{o}.")));
+    let more = answer.into_iter().flat_map(|a| [&a.over, &a.divided]).flatten().map(|x| (Tone::Plain, format!("{x}.")));
     let pick = |b: &Beside| b.to_pick_one.map(|p| format!(" {p}.")).unwrap_or_default();
     let beside = answer.and(said.beside).map(|b| (Tone::Changed, format!("{}.{}", b.line(CHANGES), pick(b))));
     let trust = answer.map(|a| {
@@ -230,7 +230,7 @@ fn lines(stand: &Stand, said: Said) -> Vec<(Tone, String)> {
         (tone, a.in_words.clone())
     });
     // how sure it is: whether it has settled, and how far the mesh decides it
-    let trust = over.into_iter().chain(trust).chain(answer.and(said.mesh).map(|m| (Tone::Mesh, m.in_words.clone())));
+    let trust = more.chain(trust).chain(answer.and(said.mesh).map(|m| (Tone::Mesh, m.in_words.clone())));
     let mut v = vec![];
     if let (true, Some(old)) = (said.outdated.is_some() || said.since.is_some(), numbers(Tone::Old)) {
         v.push(old);
@@ -393,7 +393,7 @@ mod tests {
 
     fn found(trend: Option<Trend>) -> Answer {
         let of = |report: &str, value: &str| report_table::Found { report: report.into(), value: value.into() };
-        Answer { values: vec![of("Drag coefficient", "1.139"), of("Drag force", "12.31 N")], over: None, trend, in_words: "It is so.".into(), wrong: false }
+        Answer { values: vec![of("Drag coefficient", "1.139"), of("Drag force", "12.31 N")], over: None, divided: None, trend, in_words: "It is so.".into(), wrong: false }
     }
 
     #[test]
@@ -403,6 +403,11 @@ mod tests {
         let numbers = (Tone::Numbers, String::new());
         assert_eq!(said(Stand::Done, Some(&settled), None), [numbers.clone(), (Tone::Good, "It is so.".into())]);
         assert_eq!(said(Stand::Running, Some(&settled), None), [(Tone::Good, "Running. So far:".into()), numbers.clone()]);
+        // what else the numbers tell stands between them and how sure they are
+        let (over, divided) = ("17 °C over the air: 0.85 °C/W", "28 % leaves through Opening 2 and 72 % through Opening 3");
+        let more = Answer { over: Some(over.into()), divided: Some(divided.into()), ..settled.clone() };
+        let plain = |x: &str| (Tone::Plain, format!("{x}."));
+        assert_eq!(said(Stand::Done, Some(&more), None), [numbers.clone(), plain(over), plain(divided), (Tone::Good, "It is so.".into())]);
         // still on its way at the end: the numbers stand, with a warning under them
         assert_eq!(said(Stand::Done, Some(&found(Some(Trend::Changing))), None)[1].0, Tone::Warn);
         // stopped: how to go on

@@ -10,6 +10,7 @@ use crate::run::{Progress, RunSpec};
 use crate::session::Session;
 use crate::surface_reports::Slot;
 use fluidcraft::case::{Case, Logic, ObjectList, ReferenceValues, Report, ReportContext, ReportKind, RunKind, StopCriterion, StopKind};
+use fluidcraft::reports::SurfaceStat;
 use fluidcraft::tunnel::Sample;
 pub use fluidcraft_advisor::Trend;
 use fluidcraft_advisor::{Ended, Settling};
@@ -500,6 +501,9 @@ pub struct Answer {
     /// How far the solid that makes heat is over the flow that comes in ([`Over`]).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub over: Option<String>,
+    /// How the flow divides between the openings it leaves through ([`divided`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub divided: Option<String>,
     /// Where the first of them stands at the end of the run; none when the flow is wrong.
     pub trend: Option<Trend>,
     /// The same in a sentence, or that the flow is wrong.
@@ -564,7 +568,45 @@ pub fn answer(case: &Case, rows: &[Row], going: bool, wrong: Option<&EnergySpot>
         Some(e) => (None, format!("Do not use this answer: {}.", wrong_in_words(e, false))),
         None => (first.trend, in_words(first, going)),
     };
-    Some(Answer { trend, in_words, wrong: wrong.is_some(), over: over(case, first).map(|o| o.in_words(false)), values: found.map(|f| f.1).collect() })
+    let divided = divided(case, rows).map(|d| divided_in_words(&d, false));
+    Some(Answer { trend, in_words, wrong: wrong.is_some(), over: over(case, first).map(|o| o.in_words(false)), divided, values: found.map(|f| f.1).collect() })
+}
+
+/// How the flow inside the parts divides between the openings it leaves through, where there are several and each has a
+/// report of how much goes through it: their names, each with its share. None where one of them draws fluid in.
+pub fn divided(case: &Case, rows: &[Row]) -> Option<Vec<(String, f64)>> {
+    let outlets = case.fluid_inside().then(|| case.outlets()).filter(|o| o.len() > 1)?;
+    let of_all = |stat: SurfaceStat| {
+        let through = |o: &String| {
+            let of = |r: &&Report| matches!(&r.kind, ReportKind::Surface { statistic, parts, .. } if *statistic == stat && parts.as_slice() == std::slice::from_ref(o));
+            let r = case.reports.iter().find(of)?;
+            let row = rows.iter().find(|x| x.name == r.name)?;
+            let v = if row.trend == Some(Trend::Swings) { row.mean } else { row.latest }?;
+            Some((fluidcraft::model::short_name(o).to_string(), fluidcraft::case::shown_as(&case.reports, r).si(v)))
+        };
+        outlets.iter().map(through).collect::<Option<Vec<_>>>()
+    };
+    let flows = of_all(SurfaceStat::VolumeFlow).or_else(|| of_all(SurfaceStat::MassFlow))?;
+    let all: f64 = flows.iter().map(|f| f.1).sum();
+    (all > 0.0 && flows.iter().all(|f| f.1 >= 0.0)).then(|| flows.into_iter().map(|(name, v)| (name, v / all)).collect())
+}
+
+/// [`divided`] in words: "28 % leaves through Opening 2, 26 % through Opening 3 and 46 % through Opening 4"; of many only
+/// the least and the most. In Norwegian with `nb`.
+pub fn divided_in_words(shares: &[(String, f64)], nb: bool) -> String {
+    const EACH: usize = 6;
+    let percent = |x: f64| format!("{:.0} %", 100.0 * x);
+    let by = |a: &&(String, f64), b: &&(String, f64)| a.1.total_cmp(&b.1);
+    if let (true, Some(least), Some(most)) = (shares.len() > EACH, shares.iter().min_by(by), shares.iter().max_by(by)) {
+        let (least, most, n) = (format!("{} ({})", percent(least.1), least.0), format!("{} ({})", percent(most.1), most.0), shares.len());
+        return if nb { format!("{least} til {most} går ut gjennom hver av de {n} åpningene") } else { format!("{least} to {most} leaves through each of the {n} openings") };
+    }
+    let (leaves, through, and) = if nb { ("går ut gjennom", "gjennom", "og") } else { ("leaves through", "through", "and") };
+    let each: Vec<String> = shares.iter().enumerate().map(|(i, (name, x))| format!("{} {} {name}", percent(*x), if i == 0 { leaves } else { through })).collect();
+    match each.split_last() {
+        Some((last, rest)) if !rest.is_empty() => format!("{} {and} {last}", rest.join(", ")),
+        _ => each.concat(),
+    }
 }
 
 /// How far the solid that makes heat is over the flow that comes in, as a heat sink's data sheet gives
@@ -928,6 +970,18 @@ mod tests {
     #[test]
     fn half_a_swing_has_two_digits() {
         assert_eq!([0.0517, 1.26, 12.6, 126.0, 0.00996, 6.2e-4, 3e-7, 0.0].map(|v| two_digits(v).0), ["0.052", "1.3", "13", "130", "0.010", "0.00062", "3.0e-7", "0.0e0"]);
+    }
+
+    #[test]
+    fn how_the_flow_divides_is_told_in_words() {
+        let of = |shares: &[f64]| shares.iter().enumerate().map(|(k, x)| (format!("Opening {}", k + 2), *x)).collect::<Vec<_>>();
+        let three = of(&[0.284, 0.256, 0.46]);
+        assert_eq!(divided_in_words(&three, false), "28 % leaves through Opening 2, 26 % through Opening 3 and 46 % through Opening 4");
+        assert_eq!(divided_in_words(&three, true), "28 % går ut gjennom Opening 2, 26 % gjennom Opening 3 og 46 % gjennom Opening 4");
+        assert_eq!(divided_in_words(&of(&[1.0, 0.0]), false), "100 % leaves through Opening 2 and 0 % through Opening 3");
+        // of many the two that differ most
+        let many = of(&[0.2, 0.1, 0.12, 0.13, 0.14, 0.15, 0.16]);
+        assert_eq!(divided_in_words(&many, false), "10 % (Opening 3) to 20 % (Opening 2) leaves through each of the 7 openings");
     }
 
     #[test]

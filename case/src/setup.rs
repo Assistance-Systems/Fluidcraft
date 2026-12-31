@@ -2544,17 +2544,19 @@ struct DomainIn {
     #[serde(default)]
     unit: DomainUnit,
     automatic: Option<bool>,
-    #[serde(default)]
-    fluid: FluidSide,
+    fluid: Option<FluidSide>,
 }
 
 impl<'de> Deserialize<'de> for Domain {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Domain, D::Error> {
         let f = DomainIn::deserialize(d)?;
-        if f.fluid == FluidSide::Inside {
+        if f.fluid == Some(FluidSide::Inside) {
             return Ok(Domain::inside());
         }
-        if f.automatic == Some(true) {
+        let lengths = [f.x_min, f.x_max, f.y_min, f.y_max, f.z_min, f.z_max, f.upstream, f.downstream, f.sides, f.above, f.below];
+        // "around" with nothing else is the way back from "inside"
+        let back = f.fluid.is_some() && lengths.iter().all(Option::is_none);
+        if f.automatic.unwrap_or(back) {
             // an automatic domain keeps nothing of its lengths but the floor at the parts
             return Ok(if f.z_min == Some(0.0) { Domain::automatic_on_ground() } else { Domain::automatic() });
         }
@@ -8327,8 +8329,13 @@ mod tests {
         }
         let around = serde_json::to_value(Domain::automatic()).unwrap();
         assert!(around.get("fluid").is_none() && around.as_object().unwrap().len() == 8);
-        let back: Domain = serde_json::from_value(serde_json::json!({"fluid": "around", "automatic": true})).unwrap();
-        assert_eq!(back, Domain::automatic());
+        for given in [serde_json::json!({"fluid": "around", "automatic": true}), serde_json::json!({"fluid": "around"})] {
+            assert_eq!(serde_json::from_value::<Domain>(given).unwrap(), Domain::automatic());
+        }
+        // lengths of your own are given together, and an empty domain says nothing
+        for given in [serde_json::json!({"fluid": "around", "x_min": 3.0}), serde_json::json!({"fluid": "around", "automatic": false}), serde_json::json!({})] {
+            assert!(serde_json::from_value::<Domain>(given).unwrap_err().to_string().contains("missing field"));
+        }
     }
 
     /// Its region has no sides, and says when nothing lets the fluid through.

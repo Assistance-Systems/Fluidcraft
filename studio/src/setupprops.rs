@@ -2803,7 +2803,7 @@ impl Panel<'_> {
             ui.end_row();
             return;
         }
-        let size = |v: &Value, unit: &str| v.as_f64().and_then(|x| fluidcraft_case::units::Quantity::format(x, unit).ok()).unwrap_or("–".into());
+        let size = |v: &Value, unit: &str| v.as_f64().map_or("–".into(), |x| fluidcraft_case::units::written(x, unit, fluidcraft_api::report_table::number));
         crate::app::field(ui, "Openings");
         ui.vertical(|ui| {
             let openings = made["openings"].as_array().map_or(&[][..], |a| a);
@@ -2815,10 +2815,16 @@ impl Panel<'_> {
                     let surface = o["surface"].as_str().unwrap_or_default();
                     match o["boundary"].as_str().and_then(|b| Some((b, boundary(self.s, region, b)?))) {
                         Some((b, bd)) => {
+                            // which one it is, where a boundary has several: a report of what goes through one has its name
+                            let (opening, word) = (fluidcraft::model::short_name(surface), boundary_type(bd).word.to_lowercase());
+                            if !opening.eq_ignore_ascii_case(b) {
+                                ui.label(opening).on_hover_text(surface);
+                            }
                             if ui.link(b).on_hover_text(surface).clicked() {
                                 self.go(SetupNode::Boundary(region.into(), b.into()));
                             }
-                            ui.weak(format!("{}, {} wide", boundary_type(bd).word.to_lowercase(), size(&o["hydraulic_diameter_m"], "m")));
+                            let word = if b.to_lowercase() == word { String::new() } else { format!("{word}, ") };
+                            ui.weak(format!("{word}{} wide", size(&o["hydraulic_diameter_m"], "m")));
                         }
                         None => {
                             ui.label(surface);
