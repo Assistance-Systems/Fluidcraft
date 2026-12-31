@@ -2230,8 +2230,8 @@ impl Render3d {
             for a in texts.into_iter().rev() {
                 let at = pos2(rect.left() + a.x.clamp(0.0, 1.0) * rect.width(), rect.top() + a.y.clamp(0.0, 1.0) * rect.height());
                 let words = fluidcraft_post::live::expand(&a.text, d.live.as_ref());
-                let g = ctx.fonts_mut(|f| f.layout_no_wrap(words, FontId::proportional(a.size.clamp(6.0, 96.0)), col.text));
                 let round = vec2(6.0, 2.0);
+                let g = note(ctx, words, a.size.clamp(6.0, 96.0), rect.width() - 2.0 * round.x, col.text);
                 let said = Align2::CENTER_CENTER.anchor_size(at, g.size() + 2.0 * round);
                 let mut place = said;
                 while let Some(t) = taken.iter().find(|t| t.intersects(place)) {
@@ -2244,13 +2244,40 @@ impl Render3d {
                     place = said;
                 }
                 panel_behind(&mut out, place, col);
-                out.push(Shape::galley(place.min + round, g, col.text));
+                out.push(Shape::galley(place.min + round - g.rect.min.to_vec2(), g, col.text));
             }
         }
         if show_axes {
             axes(ctx, &mut out, rect, cam);
         }
         out
+    }
+}
+
+/// A line of text of a scene in a view with `room` points for it: as it is, up to a third smaller
+/// where that makes it fit, else broken into lines of about the same length, as in a picture.
+fn note(ctx: &egui::Context, words: String, size: f32, room: f32, color: Color32) -> Arc<egui::Galley> {
+    let set = |size: f32, width: f32| {
+        let mut job = egui::text::LayoutJob::simple(words.clone(), FontId::proportional(size), color, width);
+        job.halign = egui::Align::Center;
+        ctx.fonts_mut(|f| f.layout_job(job))
+    };
+    let whole = set(size, f32::INFINITY);
+    let over = whole.size().x / room.max(1.0);
+    if over <= 1.0 {
+        return whole;
+    }
+    // (in steps of half a point: a view that is made narrower goes through few sizes of letters)
+    let smaller = (2.0 * size / over).floor() / 2.0;
+    if 3.0 * smaller >= 2.0 * size {
+        return set(smaller, f32::INFINITY);
+    }
+    let lines = set(size, room);
+    let even = set(size, 1.1 * whole.size().x / lines.rows.len() as f32);
+    if even.rows.len() == lines.rows.len() {
+        even
+    } else {
+        lines
     }
 }
 
@@ -3412,12 +3439,38 @@ mod tests {
         assert!(place("Time 2 s").bottom() < place("The wake").top(), "{:?} above {:?}", place("Time 2 s"), place("The wake"));
         assert!(place("Time 2 s").top() > 190.0, "no further than it takes: {:?}", place("Time 2 s"));
         // a line that is clear of it stays where it says
-        assert!((place("At the top").center() - pos2(200.0, 15.0)).length() < 1.0);
+        assert!((place("At the top").center() - pos2(200.0, 15.0)).length() < 1.0, "{:?}", place("At the top"));
         // and each reads over the scene, whatever is behind it: a panel under it, drawn first
         for words in ["Time 2 s", "The wake", "At the top"] {
             let written = shapes.iter().position(|s| matches!(s, Shape::Text(t) if t.galley.text() == words)).unwrap();
             assert!(matches!(&shapes[written - 1], Shape::Rect(b) if b.rect.contains_rect(place(words))), "{words}: {:?}", shapes[written - 1]);
         }
+    }
+
+    /// The text of a scene stays inside a narrow view, and can be read there.
+    #[test]
+    fn a_long_line_of_text_is_broken_in_two_in_a_narrow_view() {
+        let ctx = egui::Context::default();
+        let words = "10 W from the chip: through the paste into the heat sink, and into the air";
+        let mut seen = vec![];
+        let out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let of = |room: f32| {
+                let g = note(ui.ctx(), words.to_string(), 16.0, room, Color32::BLACK);
+                (g.size(), g.rows.len(), g.job.sections[0].format.font_id.size)
+            };
+            let (whole, ..) = of(f32::INFINITY);
+            seen = [2.0, 0.8, 0.6, 0.3].map(|part| (part * whole.x, of(part * whole.x))).to_vec();
+        });
+        out.drop_without_applying_deltas();
+        for (room, (size, ..)) in &seen {
+            assert!(size.x <= *room, "{size:?} in {room}");
+        }
+        let [wide, less, half, narrow] = [0, 1, 2, 3].map(|i| seen[i].1);
+        assert_eq!((wide.1, wide.2), (1, 16.0));
+        assert!(less.1 == 1 && (11.0..16.0).contains(&less.2), "a little smaller: {less:?}");
+        assert_eq!((half.1, half.2), (2, 16.0));
+        assert!(half.0.x < 0.56 * wide.0.x, "two lines of about the same length: {half:?} of {wide:?}");
+        assert!(narrow.1 > 2 && narrow.2 == 16.0, "{narrow:?}");
     }
 
     #[test]
