@@ -2842,22 +2842,39 @@ fn one_surface_part_with_a_force_report_is_offered_a_split_and_many_surfaces_a_b
     use crate::LoadPartFacts;
     let mut f = fv(Turbulence::KOmegaSst, 1e6);
     // no load report: nothing to say
-    f.load_parts = Some(LoadPartFacts { parts: vec![("Car".into(), 1, "Car".into())], total_only: vec![], loads: 0 });
+    f.load_parts = Some(LoadPartFacts { parts: vec![("Car".into(), 1, "Car".into())], ..Default::default() });
     assert!(!rules(&f).iter().any(|r| r.starts_with("bp.reports.")));
     // a report on a part that is one surface: split it, with a fix that runs
-    f.load_parts = Some(LoadPartFacts { parts: vec![("Car".into(), 1, "Car".into())], total_only: vec!["Drag".into()], loads: 1 });
-    let found = crate::rules::all(&f);
-    let i = found.iter().find(|i| i.rule == "bp.reports.split_parts").expect("split rule");
-    assert_eq!(i.severity, Severity::Info);
-    assert_eq!(i.fix.as_ref().unwrap().command, "part.surface.split");
-    assert!(!found.iter().any(|i| i.rule == "bp.reports.per_surface"));
+    let one = |apart: usize| LoadPartFacts { parts: vec![("Car".into(), 1, "Car".into())], apart, total_only: vec!["Drag".into()], loads: 1 };
+    let split = |f: &Facts| crate::rules::all(f).into_iter().find(|i| i.rule == "bp.reports.split_parts").expect("split rule");
+    // by angle where it hangs together, or is so many pieces that its triangles are not joined
+    for apart in [1, 5000] {
+        f.load_parts = Some(one(apart));
+        let i = split(&f);
+        assert_eq!(i.severity, Severity::Info);
+        assert_eq!(i.fix.as_ref().map(|x| (x.command.as_str(), x.params["by"].clone())), Some(("part.surface.split", "angle".into())), "{apart}");
+    }
+    assert!(!crate::rules::all(&f).iter().any(|i| i.rule == "bp.reports.per_surface"));
+    // three houses in one file, or a car's wheels beside its body: apart
+    f.load_parts = Some(one(3));
+    let i = split(&f);
+    assert!(i.message.contains("one surface made of 3 separate pieces"), "{}", i.message);
+    assert_eq!(i.fix.as_ref().unwrap().params["by"], "apart");
     // several surfaces and a total-only report: point at Per surface
-    f.load_parts = Some(LoadPartFacts { parts: vec![("Car".into(), 5, "Body_1".into())], total_only: vec!["Drag".into()], loads: 1 });
+    let five = |total_only: Vec<String>| LoadPartFacts { parts: vec![("Car".into(), 5, "Body_1".into())], apart: 0, total_only, loads: 1 };
+    f.load_parts = Some(five(vec!["Drag".into()]));
     let found = crate::rules::all(&f);
-    assert!(found.iter().any(|i| i.rule == "bp.reports.per_surface"));
+    let i = found.iter().find(|i| i.rule == "bp.reports.per_surface").expect("breakdown rule");
+    assert_eq!(i.fix.as_ref().map(|x| (x.command.as_str(), x.params["path"].clone())), Some(("object.patch", "/per_surface".into())));
     assert!(!found.iter().any(|i| i.rule == "bp.reports.split_parts"));
+    // the lattice solver gives no breakdown: a report for each surface
+    f.solver = SolverKind::Lbm;
+    let found = crate::rules::all(&f);
+    let i = found.iter().find(|i| i.rule == "bp.reports.per_surface").expect("breakdown rule");
+    assert!(i.fix.is_none() && i.message.contains("a report of its own"), "{i:?}");
+    f.solver = SolverKind::Fv;
     // already per surface: quiet
-    f.load_parts = Some(LoadPartFacts { parts: vec![("Car".into(), 5, "Body_1".into())], total_only: vec![], loads: 1 });
+    f.load_parts = Some(five(vec![]));
     assert!(!rules(&f).iter().any(|r| r.starts_with("bp.reports.")));
 }
 

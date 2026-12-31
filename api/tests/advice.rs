@@ -499,6 +499,33 @@ fn boxes_in_a_file(dir: &std::path::Path, boxes: &[[[f64; 3]; 2]]) -> std::path:
     stl
 }
 
+/// Three houses in one file are one surface, and a force is the one on all of them. Two buttons give the load on each.
+#[test]
+fn houses_in_one_file_get_a_load_each_with_two_buttons() {
+    let dir = std::env::temp_dir().join(format!("fluidcraft-advice-houses-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let houses = [[[0.0, 0.0, 0.0], [20.0, 12.0, 30.0]], [[30.0, 10.0, 0.0], [45.0, 25.0, 18.0]], [[5.0, -28.0, 0.0], [35.0, -18.0, 12.0]]];
+    let stl = boxes_in_a_file(&dir, &houses);
+    let mut s = Session::default();
+    execute(&mut s, "template.apply", json!({"inputs": {"template": "wind_on_building", "part": stl, "speed": 10.0}})).unwrap();
+    let press = |s: &mut Session, rule: &str| {
+        let i = find(&advice(s), rule).unwrap_or_else(|| panic!("{rule} is told")).clone();
+        execute(s, i["fix"]["command"].as_str().unwrap(), i["fix"]["params"].clone()).unwrap();
+        i["message"].as_str().unwrap().to_string()
+    };
+    let told = press(&mut s, "bp.reports.split_parts");
+    assert!(told.contains("made of 3 separate pieces"), "{told}");
+    let part = s.case.tunnel.parts[0].clone();
+    assert_eq!(part.surface_names(std::path::Path::new(".")).unwrap().len(), 3);
+    let told = press(&mut s, "bp.reports.per_surface");
+    assert!(told.contains("the body has 3 surfaces"), "{told}");
+    let split = s.case.reports.iter().find(|r| r.per_surface).expect("a report that tells the load on each").clone();
+    assert_eq!(s.case.breakdown_surfaces(&split).len(), 3);
+    // the others are left as they are, without being asked about one by one
+    assert!(find(&advice(&mut s), "bp.reports.per_surface").is_none());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Makes the case's part of `boxes` (the corners of each, m), a solid of aluminium in a flow of its own temperature.
 /// Returns the part's name.
 fn solid_of_boxes(s: &mut Session, dir: &std::path::Path, boxes: &[[[f64; 3]; 2]]) -> String {

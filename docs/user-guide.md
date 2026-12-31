@@ -261,6 +261,10 @@ logarithmic law of that ground, and the room that the guidelines ask for: 5 buil
 the building, to its sides and over it, and 15 behind it (COST Action 732, Franke et al. 2007), with
 more to the sides where the building would fill over 3 % of the wind's way.
 
+Several buildings in one file are one surface, and the forces are those on all of them together.
+*Best practice* (under **Study**) then offers **Split apart**, which gives each building a surface of its
+own, and after that the load on each of them besides the total.
+
 The run gives the mean wind and what it does. **Gusts are not in it**: the wind load of a design code
 has them on top, and this does not replace that. The cells near the ground are also too large for the
 wind that people feel at walking height. That is what the start *Wind comfort round buildings* is for,

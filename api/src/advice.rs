@@ -1716,7 +1716,7 @@ fn load_part_facts(c: &Case) -> Option<fluidcraft_advisor::LoadPartFacts> {
     use fluidcraft::case::ReportKind as K;
     let is_load = |k: &K| matches!(k, K::Force { .. } | K::ForceCoefficient { .. } | K::Moment { .. } | K::MomentCoefficient { .. });
     let loads: Vec<_> = c.reports.iter().filter(|r| is_load(&r.kind)).collect();
-    if loads.is_empty() {
+    if loads.is_empty() || for_its_temperature(c) {
         return None;
     }
     let names: Vec<String> = if c.tunnel.parts.is_empty() {
@@ -1735,9 +1735,13 @@ fn load_part_facts(c: &Case) -> Option<fluidcraft_advisor::LoadPartFacts> {
             Some((n, s.len(), s.first().cloned().unwrap_or_default()))
         })
         .collect();
+    // (counted for a part that is one surface: what there is to split)
+    let apart = matches!(parts.as_slice(), [(_, 1, _)]).then(|| crate::session::case_part_geometry(c)).flatten().map_or(0, |g| g.pieces_apart());
     Some(fluidcraft_advisor::LoadPartFacts {
         parts,
-        total_only: loads.iter().filter(|r| r.surfaces.is_empty() && !r.per_surface).map(|r| r.name.clone()).collect(),
+        apart,
+        // (one that has it shows how the load is shared)
+        total_only: if loads.iter().any(|r| r.per_surface) { vec![] } else { loads.iter().filter(|r| r.surfaces.is_empty()).map(|r| r.name.clone()).collect() },
         loads: loads.len(),
     })
 }
