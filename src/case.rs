@@ -4225,8 +4225,8 @@ impl Case {
         let of = |pick: &dyn Fn(&B) -> bool| -> Vec<String> {
             self.setup.regions.iter().flat_map(|r| r.boundaries.iter().filter(|b| pick(&b.kind) && self.on_mesh(b)).map(move |b| self.boundary_ref(&r.name, &b.name))).collect()
         };
-        let from = if from.is_empty() { of(&|k| matches!(k, B::Inlet { .. } | B::WaveInlet)) } else { from.to_vec() };
-        let to = if to.is_empty() { of(&|k| matches!(k, B::Outlet { .. } | B::CalmSea { .. })) } else { to.to_vec() };
+        let from = if from.is_empty() { of(&|k| k.lets_flow_in() || matches!(k, B::WaveInlet)) } else { from.to_vec() };
+        let to = if to.is_empty() { of(&|k| matches!(k, B::Outlet { .. } | B::Outflow { .. } | B::CalmSea { .. })) } else { to.to_vec() };
         (from, to)
     }
 
