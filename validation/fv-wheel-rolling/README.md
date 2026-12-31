@@ -47,13 +47,13 @@ they were 13 to 16 % smaller than published, the means 0.7 to 0.9 % off and the 
 The wheel with ends stays steady at this Reynolds number, as in the paper.
 
 **The ends.** The wheel as wide as it is high has 2 % more drag and 5 % more moment than the paper's formula when it rolls, and finer cells do not
-bring them closer: on 268 616 and 517 408 it has 2.5 and 3.7 % more drag and 5.8 and 6.7 % more moment. What is over is most likely friction on the
-two flat ends. It gives 0.13 of the drag and 0.15 of the moment here, the latter 10 % more than a wide disk that turns as fast in fluid at rest is
-held back by (von Kármán). The paper adds this friction with the factor d/W in front of its integral, for the drag and for the moment (equation 2.11).
-With the definitions above, which are the paper's (1.1), and stresses over ρU², as in its integral over the round side (2.10), the factors are 2 d/W
-and 4 d/W. The paper also finds the ends' share negligible at Re 200 (section 3.5.2), where the disk in fluid at rest alone gives a moment of 0.097, a
-quarter of the 0.39 that the paper has for all that is outside the film. Counted as the paper prints it, the friction on the ends leaves the drag here
-−0.9 % and the moment −3.1 % off, and −0.2 and +1.0 % and −2.0 and −1.2 % on the finer cells.
+bring them closer: on 268 616 it has 1.9 % more drag and 5.5 % more moment. What is over is most likely friction on the two flat ends. It gives 0.13
+of the drag and 0.15 of the moment here, the latter 10 % more than a wide disk that turns as fast in fluid at rest is held back by (von Kármán). The
+paper adds this friction with the factor d/W in front of its integral, for the drag and for the moment (equation 2.11). With the definitions above,
+which are the paper's (1.1), and stresses over ρU², as in its integral over the round side (2.10), the factors are 2 d/W and 4 d/W. The paper also
+finds the ends' share negligible at Re 200 (section 3.5.2), where the disk in fluid at rest alone gives a moment of 0.097, a quarter of the 0.39 that
+the paper has for all that is outside the film. Counted as the paper prints it, the friction on the ends leaves the drag here −0.9 % and the moment
+−3.1 % off, and −0.7 and −2.2 % on the finer cells.
 
 ## Tolerances
 See tolerances.toml (the tests assert them).

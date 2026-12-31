@@ -4157,10 +4157,10 @@ wheel is a wall with **Motion: Rotating**, the ground one with **Motion: Slides*
 
 At Re 100 the wheel in two dimensions sheds a vortex every 14 diameters that it rolls (Strouhal number 0.0724, published 0.0722). The drag, the lift and the moment swing by 0.052, 0.081 and 0.0106 (RMS), published 0.047, 0.077 and 0.0105. That takes fine cells: on 9 990 the swings were 13 to 16 % too small and the means up to 0.9 % off.
 
-The wheel as wide as it is high has 2 % more drag and 5 % more moment than the paper's formula, and finer cells do not bring them closer (on 268 616 and 517 408 it has 2.5 and 3.7 % more drag and 5.8 and 6.7 % more moment). What is over is most likely
+The wheel as wide as it is high has 2 % more drag and 5 % more moment than the paper's formula, and finer cells do not bring them closer (on 268 616 it has 1.9 % more drag and 5.5 % more moment). What is over is most likely
 friction on the two flat ends, which gives 0.13 of the drag and 0.15 of the moment here. The paper adds it with the factor d/W in front of its integral for both loads (its equation 2.11), where
 its own definitions of C_D and C_M ask for 2 d/W and 4 d/W. It also finds the ends' share negligible at Re 200, where a wide disk that turns as fast in fluid at rest is held back by a moment of 0.097 (von Kármán, 1921),
-a quarter of all that the paper has outside the film. Counted as the paper prints it, that friction leaves the drag here −0.9 % and the moment −3.1 % off (−0.2 and +1.0 % and −2.0 and −1.2 % on the finer cells).
+a quarter of all that the paper has outside the film. Counted as the paper prints it, that friction leaves the drag here −0.9 % and the moment −3.1 % off (−0.7 and −2.2 % on the finer cells).
 
 The lift of the wheel with ends is not compared: it goes on changing as the gap closes, and the published formula has it for no gap at all. Rolling takes nearly all of it away: 0.10 against 0.92 for the wheel that slides.
 The loads depend on the size of the room too. With twice as much of it ahead, behind and above the drag at Re 60 is 1.7 % lower, so each run has the room of the paper that it is held against.
