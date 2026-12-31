@@ -885,7 +885,8 @@ pub fn with_the_reports(r: &ReportsSince, count: usize, runs: &str) -> (String, 
     let since = said.map(|(what, names)| format!("{what} in the case since {runs}: {}.", quoted(names))).collect::<Vec<_>>().join(" ");
     let (button, tip) = match r.runs {
         0 if r.changed.is_empty() => (format!("Add {it} to the table"), "Read from the flow that each run ended with. No run is made again."),
-        0 => (format!("Read {it} again"), "Read from the flow that each run ended with, as the case has it now. No run is made again."),
+        0 if r.added.is_empty() => (format!("Read {it} again"), "Read from the flow that each run ended with, as the case has it now. No run is made again."),
+        0 => ("Put them in the table".into(), "Read from the flow that each run ended with, as the case has them now. No run is made again."),
         1 => (format!("Make 1 run again for {it}"), why),
         n if n >= count => (format!("Make all {count} runs again for {it}"), why),
         n => (format!("Make {n} of the {count} runs again for {it}"), why),
@@ -1075,6 +1076,7 @@ mod tests {
         let read = "Read from the flow that each run ended with";
         assert_eq!(told(&["Side force"], &[], 0), format!("New in the case since these runs: \"Side force\". [Add it to the table] {read}. No run is made again."));
         assert_eq!(told(&[], &["Gauge"], 0), format!("Changed in the case since these runs: \"Gauge\". [Read it again] {read}, as the case has it now. No run is made again."));
+        assert!(told(&["Loss"], &["Gauge"], 0).ends_with(&format!(" [Put them in the table] {read}, as the case has them now. No run is made again.")));
         let both = told(&["Side force", "Lift force", "Loss"], &["Gauge"], 1);
         let since = "New in the case since these runs: \"Side force\", \"Lift force\" and \"Loss\". Changed in the case since these runs: \"Gauge\".";
         assert!(both.starts_with(&format!("{since} [Make 1 run again for them] What a run saves is the flow it ended with.")), "{both}");
