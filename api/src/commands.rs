@@ -856,7 +856,7 @@ pub fn registry() -> &'static [CommandSpec] {
             cmd(
                 "units.get",
                 true,
-                "The preferred units (STAR-CCM+: Tools > Units; Fluent: Set Units): the unit each kind of quantity (length, speed, area, mass, temperature, force, pressure, angle) is shown in, with an example (\"1 m/s = 3.6 km/h\"), the units to choose from, the presets (SI; SI (mm, km/h, °C, kN); US (ft, kn, °F, lbf, psi)), and whether the case has units of its own. Values stay SI everywhere else.",
+                "The preferred units (STAR-CCM+: Tools > Units; Fluent: Set Units): the unit each kind of quantity (length, speed, area, mass, temperature, force, pressure, volume flow, mass flow, angle) is shown in, with an example (\"1 m/s = 3.6 km/h\"), the units to choose from, the presets (SI; SI (mm, km/h, °C, kN); US (ft, kn, °F, lbf, psi)), and whether the case has units of its own. Values stay SI everywhere else.",
                 crate::units::units_get,
             ),
             cmd(

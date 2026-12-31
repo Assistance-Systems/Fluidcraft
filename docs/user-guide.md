@@ -599,23 +599,26 @@ asks why one is what it is with `value.explain`, and sets or hands back one with
 
 ### Preferred units
 
-**Settings > Units** (Ctrl+, then Units) sets the unit each kind of quantity (length, speed, area, mass, temperature,
-force, pressure, angle) is shown and typed in, in every number box, in report values, on plot
-axes, in probe readouts and in the HTML report. Pick a unit system at once, **SI**, **SI (mm,
-km/h, °C, kN)** or **US (ft, kn, °F, lbf, psi)**, or a unit per kind from its drop-down, which
-shows an example (`1 m/s = 3.6 km/h`). Without a choice every box and report is shown as it is
-(SI). **Use these units for this case** saves the choice in the case file, so the case opens in
-its author's units; otherwise the units are yours and Studio keeps them for next time. Right-click
-any number box > **Show speeds in** (lengths, forces, …) changes one kind. A bare number typed in
-a box is in the unit shown; a number with a unit of its own (`36 km/h`) is always what it says. A
-report's own **Display unit** wins over the preferred one. A temperature in °C or °F counts from the
-zero of that unit, and how far one has moved is told in steps of it. The colour bar of a picture and
-the value under the pointer follow too; a displayer's **Display unit** gives it one of its own. So do the
-advice, the warnings and the questions before a run. Only what you see changes: values are stored and
-journaled in SI, and agents get reports in the unit that is shown, with its name. Agents use
-`units.get` (the units in force, an example and the choices for each kind) and `units.set` (`{"preset": "US"}`, or `{"quantity": "speed",
-"unit": "km/h"}`, with `"scope": "case"` for the case's own units); a preference is no undo step and
-has no journal entry. (STAR-CCM+: Tools > Units; Fluent: Set Units.)
+**Settings > Units** (Ctrl+, then Units) sets the unit each kind of quantity (length, speed, area,
+mass, temperature, force, pressure, volume flow, mass flow, angle) is shown and typed in, in every
+number box, in report values, on plot axes, in probe readouts and in the HTML report. Pick a unit
+system at once, **SI**, **SI (mm, km/h, °C, kN)** or **US (ft, kn, °F, lbf, psi)**, or a unit per
+kind from its drop-down, which shows an example (`1 m/s = 3.6 km/h`). The systems leave flows in
+m³/s and kg/s; the drop-downs have L/s, L/min, m³/h, ft³/min and gpm (US gallons a minute), and g/s,
+kg/h, t/h and lb/s. Without a choice every box and report is shown as it is (SI). **Use these units
+for this case** saves the choice in the case file, so the case opens in its author's units;
+otherwise the units are yours and Studio keeps them for next time. Right-click any number box >
+**Show speeds in** (lengths, forces, …) changes one kind. A bare number typed in a box is in the
+unit shown; a number with a unit of its own (`36 km/h`) is always what it says. A report's own
+**Display unit** wins over the preferred one. A temperature in °C or °F counts from the zero of that
+unit, and how far one has moved is told in steps of it. The colour bar of a picture and the value
+under the pointer follow too; a displayer's **Display unit** gives it one of its own. So do the
+advice, the warnings and the questions before a run. Only what you see changes: values are stored
+and journaled in SI, and agents get reports in the unit that is shown, with its name. Agents use
+`units.get` (the units in force, an example and the choices for each kind) and `units.set`
+(`{"preset": "US"}`, or `{"quantity": "speed", "unit": "km/h"}`, with `"scope": "case"` for the
+case's own units); a preference is no undo step and has no journal entry. (STAR-CCM+: Tools > Units;
+Fluent: Set Units.)
 
 ### Parameters and expressions
 

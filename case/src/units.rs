@@ -219,6 +219,8 @@ const UNITS: &[(&str, f64, Dim)] = &[
     ("kW", 1e3, Dim::POWER),
     ("MW", 1e6, Dim::POWER),
     ("L", 1e-3, Dim::VOLUME),
+    // US gallons a minute
+    ("gpm", 3.785411784e-3 / 60.0, Dim::VOLUME_FLOW),
     ("gn", 9.80665, Dim::ACCELERATION),
     // a fraction: turbulence intensity "5 %"
     ("%", 0.01, Dim::NONE),
@@ -675,6 +677,8 @@ pub const KINDS: &[Kind] = &[
     Kind { name: "temperature", plural: "temperatures", dim: Dim::TEMPERATURE, si: "K", choices: &["K", "°C", "°F"] },
     Kind { name: "force", plural: "forces", dim: Dim::FORCE, si: "N", choices: &["N", "kN", "MN", "lbf"] },
     Kind { name: "pressure", plural: "pressures", dim: Dim::PRESSURE, si: "Pa", choices: &["Pa", "kPa", "MPa", "bar", "psi", "atm"] },
+    Kind { name: "volume flow", plural: "volume flows", dim: Dim::VOLUME_FLOW, si: "m³/s", choices: &["m³/s", "m³/h", "L/s", "L/min", "ft³/min", "gpm"] },
+    Kind { name: "mass flow", plural: "mass flows", dim: Dim::MASS_FLOW, si: "kg/s", choices: &["kg/s", "g/s", "kg/h", "t/h", "lb/s"] },
     Kind { name: "angle", plural: "angles", dim: Dim::ANGLE, si: "rad", choices: &["rad", "°"] },
 ];
 
@@ -702,6 +706,9 @@ impl Kind {
             "mm2" => "mm²",
             "in2" => "in²",
             "ft2" => "ft²",
+            "m3/s" => "m³/s",
+            "m3/h" => "m³/h",
+            "ft3/min" | "cfm" => "ft³/min",
             other => other,
         };
         self.choices.iter().copied().find(|c| *c == alias).or_else(|| self.choices.iter().copied().find(|c| c.eq_ignore_ascii_case(alias)))
@@ -1174,9 +1181,12 @@ mod tests {
         p.set("Speeds", "KM/H").unwrap();
         p.set("temperature", "degF").unwrap();
         p.set("area", "ft2").unwrap();
+        p.set("volume flow", "l/min").unwrap();
+        p.set("mass flows", "KG/H").unwrap();
         assert_eq!(p.by_quantity["speed"], "km/h");
         assert_eq!(p.by_quantity["temperature"], "°F");
         assert_eq!(p.by_quantity["area"], "ft²");
+        assert_eq!([&p.by_quantity["volume flow"], &p.by_quantity["mass flow"]], ["L/min", "kg/h"]);
         let e = p.set("speed", "N").unwrap_err();
         assert!(e.contains("m/s, km/h, kn"), "{e}");
         let e = p.set("colour", "red").unwrap_err();
@@ -1217,5 +1227,7 @@ mod tests {
         assert_eq!(speed.example("km/h"), "1 m/s = 3.6 km/h");
         assert_eq!(kind_named("length").unwrap().example("ft"), "1 m = 3.281 ft");
         assert_eq!(kind_named("temperature").unwrap().example("°C"), "300 K = 26.85 °C");
+        let flow = kind_named("Volume flow").unwrap();
+        assert_eq!([flow.example("L/min"), flow.example("ft³/min"), flow.example("gpm")], ["1 m³/s = 60000 L/min", "1 m³/s = 2119 ft³/min", "1 m³/s = 15850 gpm"]);
     }
 }
