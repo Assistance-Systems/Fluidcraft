@@ -200,6 +200,7 @@ From a part to an answer in fewer steps, on the finite-volume solver that Studio
   A wind that is sheared all the way up drew them out over the whole ground.
 
 ### Fixed
+- **Runs on a car with a prism stack pinched shut no longer diverge in 0.14.0 (DrivAer, simplified, 293 k cells: it 42; 0.13.x ran 150).** The rule for the centres of thin cells (0.14.0) moved the centre of a cell with only three faces a sixth of its size, and that one cell sent the run to 1e6 m/s. Cells with fewer than four faces keep the pyramids' centroid again.
 - **A box keeps its edges in the finite-volume mesh, and each of its sides its own faces.** So does every part whose
   sides have names of their own: a box or a cylinder made in FluidCraft, a STEP or 3MF part with named faces, buildings
   from a map. The mesh followed the sharp edges inside one surface only and cut off those between two, by up to a cell,
