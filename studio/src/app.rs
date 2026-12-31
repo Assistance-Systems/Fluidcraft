@@ -2962,7 +2962,7 @@ impl Studio {
     /// the statuses the tree keeps, so it costs nothing).
     fn preflight_issues(&self) -> Vec<fluidcraft::case::CaseIssue> {
         let mut v = self.mesh_status.advice(&self.session).0;
-        v.extend(self.solver_mesh().map(|st| self.session.mesh_issues(st)).unwrap_or_default());
+        v.extend(self.solver_mesh().and_then(fluidcraft_api::mesh::stale_issue));
         v
     }
 
@@ -9162,6 +9162,41 @@ mod row_tests {
             "{wing}"
         );
         assert!(!wing.contains("mport part") && !wing.contains("mport the part"), "{wing}");
+    }
+
+    /// A mesh for which this computer has far too little memory: the box above the tree says so, and calls the case ready no
+    /// more. A mesh that fits is as before.
+    #[test]
+    fn a_run_too_large_for_the_memory_is_not_called_ready() {
+        let mut studio = Studio::new(&eframe::CreationContext::_new_kittest(egui::Context::default()), None);
+        // (the cells are counted on a thread of its own: until then the box tells of the mesh before)
+        let says = |studio: &mut Studio, cells: [usize; 3], count: &str| {
+            let mesh = serde_json::json!({"name": "Block", "type": "polyhedral", "source": "block", "cells": cells});
+            studio.exec("object.set", serde_json::json!({"kind": "mesh", "name": "Block", "object": mesh})).unwrap();
+            let ctx = egui::Context::default();
+            let mut said = String::new();
+            for _ in 0..500 {
+                studio.mesh_status.update(&studio.session.case, None, &ctx);
+                said = texts_on(330.0, |ui| drop(studio.tree_card(ui, &ctx, false))).into_iter().map(|t| t.0).collect::<Vec<_>>().join("\n");
+                if said.contains(count) {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            said
+        };
+        for (id, p) in [
+            ("parts.add", serde_json::json!({"name": "Ball", "source": {"type": "sphere", "radius": 0.5}})),
+            ("mesh.add", serde_json::json!({"mesh": {"name": "Block", "type": "polyhedral", "source": "block", "cells": [8, 4, 4]}})),
+            ("solver.set", serde_json::json!({"method": {"method": "fv_rans", "time": "steady", "turbulence": "k_omega_sst"}})),
+            ("solver.use_mesh", serde_json::json!({"mesh": "Block"})),
+        ] {
+            studio.exec(id, p).unwrap();
+        }
+        let small = says(&mut studio, [40, 20, 20], "16.0 k cells");
+        assert!(small.contains("16.0 k cells") && !small.contains("memory"), "{small}");
+        let large = says(&mut studio, [2_000, 1_000, 1_000], "2000.00 M cells");
+        assert!(large.contains("Next: too little memory to run 2000.00 M cells") && !large.contains("press Run"), "{large}");
     }
 
     /// While a study runs the case can start no run of its own: the box and the status bar say how

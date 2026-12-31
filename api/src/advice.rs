@@ -1488,19 +1488,16 @@ impl Session {
     pub fn prerun_issues(&self) -> Vec<CaseIssue> {
         let mut v = self.issues();
         if let Ok(st) = crate::mesh::status(&self.case, self.case_path.as_deref(), self.part_box(), &self.case.solver.mesh) {
-            v.extend(self.mesh_issues(&st));
+            v.extend(self.mesh_memory_issue(&st));
+            v.extend(crate::mesh::stale_issue(&st));
         }
         v
     }
 
-    /// What the state `st` of the solver's mesh tells before a run: that the mesh is out of date, and that the run does not fit
-    /// in the memory.
-    pub fn mesh_issues(&self, st: &crate::mesh::MeshStatus) -> Vec<CaseIssue> {
-        let memory = || {
-            let left = fluidcraft_mesh::memory::Left::now()?;
-            crate::cost::memory_issue(&st.mesh, &self.fv_estimate(Some(st))?, &self.fv_levels(Some(st)), left)
-        };
-        crate::mesh::stale_issue(st).into_iter().chain(memory()).collect()
+    /// What keeps a finite-volume run out of this computer's memory, with the cells that the state `st` of its mesh tells of.
+    pub fn mesh_memory_issue(&self, st: &crate::mesh::MeshStatus) -> Option<CaseIssue> {
+        let e = self.fv_estimate(Some(st))?;
+        crate::cost::memory_issue(&st.mesh, &e, || self.fv_levels(Some(st)), fluidcraft_mesh::memory::Left::now()?)
     }
 
     /// An error when the lattice's refinement boxes cannot be laid out around the part, such as

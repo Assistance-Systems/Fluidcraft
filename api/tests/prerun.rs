@@ -57,11 +57,11 @@ fn a_mesh_too_large_for_the_memory_cannot_run() {
     let (mut s, dir) = ball("memory");
     let block = |cells: [usize; 3]| json!({"kind": "mesh", "name": "Block", "object": {"name": "Block", "type": "polyhedral", "source": "block", "cells": cells}});
     assert!(issue(&execute(&mut s, "run.preflight", json!({})).unwrap().json, "mesh.memory").is_none());
-    execute(&mut s, "object.set", block([40_000, 4_000, 4_000])).unwrap();
+    execute(&mut s, "object.set", block([2_000, 1_000, 1_000])).unwrap();
     for id in ["run.preflight", "case.check"] {
         let p = execute(&mut s, id, json!({})).unwrap().json;
         let i = issue(&p, "mesh.memory").unwrap_or_else(|| panic!("{p}"));
-        assert!(i["message"].as_str().is_some_and(|m| m.ends_with("cannot run here")), "{i}");
+        assert!(i["message"].as_str().is_some_and(|m| m.starts_with("too little memory to run 2000.00 M cells: it takes about 9800 GB")), "{i}");
         assert_eq!((&p["can_run"], &i["fix"]), (&json!(false), &Value::Null), "{p}");
     }
     std::fs::remove_dir_all(&dir).ok();

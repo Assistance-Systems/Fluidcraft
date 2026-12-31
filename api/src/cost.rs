@@ -248,22 +248,23 @@ const BASE_MEMORY: u64 = 100_000_000;
 /// What is wrong when a run that costs `e`, on the mesh `mesh`, takes more memory than is `left`: an error when the run would
 /// be refused once its mesh is made (`memory_note` in [`crate::fv`]), else a warning. A fidelity of `levels` ([`levels`]) that
 /// fits is its fix.
-pub(crate) fn memory_issue(mesh: &str, e: &FvEstimate, levels: &[(Level, FvEstimate)], left: Left) -> Option<CaseIssue> {
+pub(crate) fn memory_issue(mesh: &str, e: &FvEstimate, levels: impl FnOnce() -> Vec<(Level, FvEstimate)>, left: Left) -> Option<CaseIssue> {
     let fit = left.fit(e.memory);
     if fit == Fit::Ram {
         return None;
     }
     let node = NodePath::new(&["meshes", mesh]);
-    let what = format!("a run on {} takes about {} of memory, and this computer has {} left", e.cells_text(), memory::size(e.memory), memory::size(left.ram));
+    // (up to the colon it says enough for the line above the tree)
+    let what = |much: &str| format!("{much} memory to run {}: it takes about {}, and this computer has {} left", e.cells_text(), memory::size(e.memory), memory::size(left.ram));
     let issue = if left.fit(e.least_memory) == Fit::No {
-        CaseIssue::error(node, format!("{what}, so it cannot run here"))
+        CaseIssue::error(node, what("too little"))
     } else if fit == Fit::No {
-        CaseIssue::warning(node, format!("{what}: if it runs out, the system ends the program with every case that is open in it"))
+        CaseIssue::warning(node, format!("{}. If it runs out, the system ends the program with every case that is open in it", what("hardly enough")))
     } else {
-        CaseIssue::warning(node, format!("{what}: the disk stands in for the rest, which makes the run many times slower"))
+        CaseIssue::warning(node, format!("{}, so the disk stands in for the rest, which makes the run many times slower", what("hardly enough")))
     }
     .rule("mesh.memory");
-    Some(match levels.iter().rev().find(|(l, x)| Some(*l) != e.level && x.memory <= left.ram) {
+    Some(match levels().into_iter().rev().find(|(l, x)| Some(*l) != e.level && x.memory <= left.ram) {
         Some((l, x)) => issue.fix(format!("Use the {} level ({})", l.label(), x.cells_text()), "case.level", serde_json::json!({ "level": l })),
         None => issue.hint("A mesh with larger cells, or a smaller domain, takes less."),
     })
@@ -776,11 +777,11 @@ mod tests {
         set_level(&mut c, Level::Standard).unwrap();
         let at = |cells: usize| estimate_for(&c, cells, false, None, none).unwrap();
         let levels = [(Level::Draft, at(2_800_000)), (Level::Standard, at(22_000_000)), (Level::Final, at(170_000_000))];
-        let told = |cells: usize, ram: u64, all: u64| memory_issue("Automated", &at(cells), &levels, Left { ram: ram * GB, all: all * GB });
+        let told = |cells: usize, ram: u64, all: u64| memory_issue("Automated", &at(cells), || levels.to_vec(), Left { ram: ram * GB, all: all * GB });
         assert!(told(2_800_000, 15, 15).is_none());
         let i = told(22_000_000, 15, 20).unwrap();
         assert_eq!((i.is_error(), i.node.0.as_str()), (true, "meshes/Automated"));
-        assert_eq!(i.message, "a run on about 22 M cells takes about 108 GB of memory, and this computer has 15.0 GB left, so it cannot run here");
+        assert_eq!(i.message, "too little memory to run about 22 M cells: it takes about 108 GB, and this computer has 15.0 GB left");
         let f = i.fix.unwrap();
         assert_eq!((f.label.as_str(), f.command.as_str(), &f.params), ("Use the Draft level (about 2.8 M cells)", "case.level", &serde_json::json!({"level": "draft"})));
         // it is refused by the least it can do with, as the run would be
