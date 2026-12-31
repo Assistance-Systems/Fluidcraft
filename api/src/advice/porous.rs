@@ -93,6 +93,7 @@ pub(super) fn porous_facts(case: &Case, part: Option<[f64; 3]>) -> Vec<PorousFac
                 screen: None,
                 twine_re: None,
                 zone_json: j,
+                free_surface: matches!(p.phases, Phases::FreeSurface { .. }),
                 ignored_by: ignored_by(matches!(z.model, ZoneModel::Net(_))),
             };
             match &z.model {

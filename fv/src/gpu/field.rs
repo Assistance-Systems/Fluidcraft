@@ -105,6 +105,8 @@ pub struct GpuField {
     pub boundary: GpuArray,
     /// One condition per patch (the host's copy of the table the kernels read).
     pub bcs: Vec<Bc>,
+    /// Whether the flow carries it ([`ScalarField::carried`]): stands in the table beside a fixed value, where there is no gradient.
+    pub(crate) carried: bool,
     pub(crate) bc_table: wgpu::Buffer,
     pub old: GpuArray,
     pub old_old: GpuArray,
@@ -122,6 +124,7 @@ impl GpuField {
             old_old: GpuArray::new(ctx, prec, &format!("{name}-old-old"), n_cells, 1)?,
             bc_table: ctx.storage(&format!("{name}-conditions"), (2 * bcs.len().max(1) * prec.bytes()) as u64),
             bcs: Vec::new(),
+            carried: false,
             has_old: false,
             has_old_old: false,
         };
@@ -133,10 +136,13 @@ impl GpuField {
     /// [`GpuField::set_boundary`]).
     pub fn set_conditions(&mut self, bcs: Vec<Bc>) {
         let prec = self.cells.prec;
-        let table: Vec<f64> = bcs.iter().flat_map(|b| {
-            let (k, g) = bc_code(b);
-            [k, g]
-        }).collect();
+        let table: Vec<f64> = bcs
+            .iter()
+            .flat_map(|b| {
+                let (k, g) = bc_code(b);
+                [k, if self.carried && *b == Bc::Fixed { 1.0 } else { g }]
+            })
+            .collect();
         if !table.is_empty() {
             self.cells.ctx.write(&self.bc_table, 0, &pack(prec, &table));
         }
@@ -177,6 +183,7 @@ impl GpuField {
         }
         self.cells.upload(&f.cells)?;
         self.boundary.upload(&f.boundary)?;
+        self.carried = f.carried;
         self.set_conditions(f.bcs.clone());
         self.has_old = f.old.is_some();
         self.has_old_old = f.old_old.is_some();

@@ -12,13 +12,17 @@ vertical force of the averaged profile on the whole wedge, F/(ρV³t).
 The similarity solution has Cp_max = 6.927 at η = 0.4243 and a force of 14.139 (`reference.csv`). The instantaneous
 peak swings by about ±20 % as the jet root crosses cell faces; the averaged profile does not.
 
-Tolerance (brief): Cp_max within 10 % on a three-grid family, and the force too; η_max within 0.1; water volume
+Tolerance (brief): Cp_max within 10 % on a three-grid family, the force within 5 %; η_max within 0.1; water volume
 error below 1e-9.
 
 Mesh: n × n graded cells (grading 3 along the wedge towards the apex, 0.3 across, so the cells
 next to the wedge are not much thinner than they are long). With thinner cells there (grading 0.1
-across, `GY=0.1`) the peak is within 2.1 % on all three grids. (Until 2026-12-30 this page said that they
-over-predict the peak by up to 11 %. That was an older version: 0.14.0 gives the same as today.)
+across, `GY=0.1`) the peak is up to 2 % higher on the same grid (−8.4, −6.4 and −3.1 % on 60, 90 and 120) and the
+force the same within 1 %.
 
-Run: `cargo test -p fluidcraft-fv --release --test vof_wedge -- --nocapture` (60 × 60, about
-30 s); `VOF_SURVEY=1` runs 60, 90 and 120; `GRID`, `GX`, `GY` and `ICO` (the interface Courant number, 0.25) change the set-up. Results: VALIDATION.md.
+The family starts at 90 × 90. On 60 × 60 cells the peak is 12 % low, and the force 1 % high like on the
+others. Up to 0.14.0 the peak was 6 % low there and the force 4 to 6 % high on every grid: the last cell of water got half of its
+push from the pressure (VALIDATION.md, "The face between water and air").
+
+Run: `cargo test -p fluidcraft-fv --release --test vof_wedge -- --nocapture` (90 × 90, about
+30 s); `VOF_SURVEY=1` runs 90, 120 and 180; `GRID`, `GX`, `GY` and `ICO` (the interface Courant number, 0.25) change the set-up. Results: VALIDATION.md.

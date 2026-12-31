@@ -11,7 +11,7 @@
 //! lost (the free surface sinks). One constant potential per group, on top of φ = 0, is
 //! chosen so that every group's net flux vanishes.
 
-use super::TwoPhase;
+use super::{on_the_faces, TwoPhase};
 use crate::field::ScalarField;
 use crate::matrix::LduMatrix;
 use crate::solve::{self, Controls};
@@ -42,10 +42,7 @@ impl TwoPhase {
     pub(super) fn projection(&self, before: Found) -> Projection {
         let m = &self.m;
         let inv_rho: Vec<f64> = self.rho.iter().map(|r| 1.0 / r).collect();
-        let mut ease = ops::interpolate(m, &inv_rho);
-        for f in m.n_internal()..m.mesh.n_faces() {
-            ease[f] = inv_rho[m.mesh.owner()[f]];
-        }
+        let ease = on_the_faces(m, &inv_rho);
         let frozen = self.constraint.as_ref().map(|c| c.frozen().to_vec());
         let groups = frozen.as_ref().map(|fr| frozen_groups(m, fr)).unwrap_or_default();
         Projection { ease, frozen, groups, answers: Vec::new(), fluxes: 0, found: Found::new(), before }

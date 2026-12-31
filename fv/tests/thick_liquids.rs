@@ -5,8 +5,8 @@
 //! times it looks at), and one a hundred times as thick stood still. See `fv/src/vof/inter/friction.rs`.
 //!
 //! The right numbers are this solver's own with steps of 0.01 to 0.1 ms, too short to leave out any friction. The code
-//! from before the correction gave the same with them. (Since the cells beside walls take their speed across the wall from the
-//! fluxes, `fv/src/vof/inter/walls.rs`, they are up to 0.3 mm others, and taken again.)
+//! from before the correction gave the same with them. They were taken again when the cells beside walls and the faces between
+//! water and air got new rules (`fv/src/vof/inter/walls.rs`, `Gain` in `fv/src/vof/inter.rs`), which moved them by up to 1.5 mm.
 
 #[path = "common/thick.rs"]
 mod thick;
@@ -38,15 +38,15 @@ fn spreads(name: &str, block: Block, right: [f64; 3], within: f64, fastest: f64)
 
 #[test]
 fn honey_spreads_as_fast_as_it_should() {
-    spreads("honey", Block::of(10.0), [108.32, 130.86, 154.72], 0.08, 1.069);
+    spreads("honey", Block::of(10.0), [107.58, 129.61, 153.26], 0.08, 0.943);
 }
 
 #[test]
 fn a_liquid_ten_times_as_thick_spreads_as_fast_as_it_should() {
-    let right = [101.81, 104.74, 108.44];
-    let flat = spreads("ten times honey", Block::of(100.0), right, 0.1, 0.338);
+    let right = [101.63, 104.27, 107.85];
+    let flat = spreads("ten times honey", Block::of(100.0), right, 0.1, 0.322);
     // a thin slice between two planes without friction is the same flow
-    let slice = spreads("ten times honey in a slice", Block { deep: 5e-4, ..Block::of(100.0) }, right, 0.1, 0.338);
+    let slice = spreads("ten times honey in a slice", Block { deep: 5e-4, ..Block::of(100.0) }, right, 0.1, 0.322);
     for (a, b) in flat.iter().zip(slice) {
         assert!((a - b).abs() < 1e-3, "{flat:?} and {slice:?} mm");
     }
@@ -54,21 +54,21 @@ fn a_liquid_ten_times_as_thick_spreads_as_fast_as_it_should() {
 
 #[test]
 fn a_liquid_a_hundred_times_as_thick_spreads_as_fast_as_it_should() {
-    spreads("a hundred times honey", Block::of(1000.0), [100.220, 100.448, 100.681], 0.08, 0.038);
+    spreads("a hundred times honey", Block::of(1000.0), [100.190, 100.393, 100.602], 0.08, 0.038);
     // cells on the floor 0.1 mm thin
-    spreads("on thin cells", Block { grade: 200.0, ..Block::of(1000.0) }, [100.197, 100.409, 100.631], 0.13, 0.031);
+    spreads("on thin cells", Block { grade: 200.0, ..Block::of(1000.0) }, [100.163, 100.353, 100.559], 0.13, 0.023);
 }
 
 #[test]
 fn a_thick_liquid_slides_on_a_floor_without_friction() {
-    spreads("on a slippery floor", Block { slippery: true, ..Block::of(100.0) }, [108.98, 123.59, 138.91], 0.08, 0.409);
-    spreads("on thin cells there", Block { grade: 20.0, slippery: true, ..Block::of(1000.0) }, [101.39, 102.83, 104.30], 0.08, 0.047);
+    spreads("on a slippery floor", Block { slippery: true, ..Block::of(100.0) }, [108.77, 122.85, 137.51], 0.09, 0.381);
+    spreads("on thin cells there", Block { grade: 20.0, slippery: true, ..Block::of(1000.0) }, [101.32, 102.73, 104.15], 0.08, 0.038);
 }
 
 /// The pressure on the floor carries the liquid, with long steps as with short ones.
 #[test]
 fn the_floor_carries_a_thick_liquid() {
-    for (mu, at, right) in [(10.0, [0.05, 0.1, 0.15], [0.7940, 1.0348, 1.0124]), (100.0, [0.025, 0.05, 0.075], [0.7951, 0.8435, 0.8582])] {
+    for (mu, at, right) in [(10.0, [0.05, 0.1, 0.15], [0.7972, 1.0383, 1.0210]), (100.0, [0.025, 0.05, 0.075], [0.8045, 0.8581, 0.8684])] {
         let mut s = Block::of(mu).start();
         for (t, right) in at.into_iter().zip(right) {
             run(&mut s, t, LONGEST);

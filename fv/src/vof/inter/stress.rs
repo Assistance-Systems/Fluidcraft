@@ -22,41 +22,72 @@
 //! the derivative along the line between the cell centres replaced by the compact difference of
 //! the two cells' velocities, (u_N − u_P)·d/|d|² along d, as in the Laplacian's own face
 //! gradient: the wide cell gradients alone see a velocity profile through three cells and spread
-//! the jump of μ over them with the cells' own gradients (a throw-away cell-centred form of the
-//! term overshot the exact decay rate of the standing wave by +29 % at 32 cells per wavelength;
-//! this form is within 3 %). A cell takes the difference form
+//! the jump of μ over them with the cells' own gradients (a cell-centred form of the term overshot the
+//! exact decay rate of the standing wave by 29 % at 32 cells per wavelength). A cell takes the difference form
 //!
 //! > Σ_f ± (μ_f − μ_c) T_f,
 //!
 //! over its internal faces (+ for the owner, − for the neighbour), with the Laplacian's own face
-//! viscosities μ_f (arithmetic) and the cell's μ_c: a uniform viscosity gives exactly zero, and
-//! so does a velocity field without strain (a rigid rotation, whose gradient is antisymmetric:
-//! the term cancels the Laplacian's spurious part exactly as the frozen rotor's cell-centred form
-//! does, [`TwoPhase::transpose_stress`], which this form replaces when both would apply). Faces
-//! of the boundary add nothing: the wall conditions already set the wall's shear.
+//! viscosities μ_f (arithmetic) and μ_c, the cell's own where it is full of one fluid: a uniform
+//! viscosity gives exactly zero, and so does a velocity field without strain (a rigid rotation, whose
+//! gradient is antisymmetric: the term cancels the Laplacian's spurious part exactly as the frozen
+//! rotor's cell-centred form does, [`TwoPhase::transpose_stress`], which this form replaces when both
+//! would apply). Faces of the boundary add nothing: the wall conditions already set the wall's shear.
+//!
+//! Taking μ_c off is free as long as Σ_f ± T_f, which is ∇(∇·u), is nothing. Across the surface it is not:
+//! the two fluids slip past each other there, and the gradient of a cell on the surface takes that slip for a
+//! shear. So a cell that holds both fluids takes for μ_c the viscosity of the thinner one, that is, it feels the
+//! stress of its faces as it is ([`TwoPhase::held_against`]). With the mixture's viscosity there the standing wave died
+//! out 14, 11 and 9 % too slowly on 32, 64 and 128 cells to a wavelength. Now it is within 1.5 % on all of them, and on 16.
 //!
 //! The term is explicit (the velocity of the latest iteration), and the cell sums gather their
 //! faces in face order, so the result does not depend on the number of threads ([`crate::par`]).
 
+use super::gravity::cut;
 use super::TwoPhase;
 use crate::grad;
 use crate::{par, V3};
 
 impl TwoPhase {
+    /// The viscosity that [`Self::interface_stress`] takes off that of a cell's faces: the cell's own (`mu_cells`) where one
+    /// fluid fills it, and that of the thinnest of its fluids where it holds more.
+    fn held_against(&self, mu_cells: &[f64]) -> Vec<f64> {
+        let nut = self.turbulence.as_ref().map(|t| t.nut());
+        let laws = self.heat.as_ref().and_then(|h| h.laws.as_ref().filter(|l| l.viscosity_acts()).map(|l| (l, &h.t.cells)));
+        let ph = self.settings.phases;
+        par::map(mu_cells.len(), |c| {
+            let eddies = nut.map_or(0.0, |x| x[c]);
+            if let Some(mp) = &self.multiphase {
+                let there = || mp.fluids.iter().zip(&mp.fractions).filter(|(_, f)| f.cells[c] > 1e-10).map(|(fluid, _)| fluid);
+                return if there().count() > 1 { there().map(|f| f.mu + f.rho * eddies).fold(f64::INFINITY, f64::min) } else { mu_cells[c] };
+            }
+            if !cut(self.alpha.cells[c]) {
+                return mu_cells[c];
+            }
+            let (liquid, gas) = laws.map_or((ph.mu_water, ph.mu_air), |(l, t)| (l.viscosity(0, t[c]), l.viscosity(1, t[c])));
+            (liquid + ph.rho_water * eddies).min(gas + ph.rho_air * eddies)
+        })
+    }
+
     /// ∇·(μ (∇u)ᵀ) per cell (N, one vector per velocity component) with the cells' viscosities
     /// `mu_cells` and the momentum equation's face viscosities `mu_f`, see the module's text.
-    /// Zero in every cell whose faces all have the same viscosity on both sides.
+    /// Zero in every cell that has one viscosity on both sides of all its faces.
     pub(super) fn interface_stress(&self, mu_f: &[f64], mu_cells: &[f64]) -> [Vec<f64>; 3] {
         let m = &self.m;
         let (own, nb, sf) = (m.mesh.owner(), m.mesh.neighbour(), m.mesh.face_areas());
         let (n, ni) = (m.n_cells(), m.n_internal());
         let gu: Vec<Vec<V3>> = (0..3).map(|j| grad::least_squares(m, &self.u[j])).collect();
+        let against = self.held_against(mu_cells);
+        let even = |f: usize| {
+            let (mu, there) = (mu_cells[own[f]], [own[f], nb[f]]);
+            there.iter().all(|&c| mu_cells[c] == mu && against[c] == mu)
+        };
         // the transposed flux T_i = Σ_j ∂_i u_j S_j of every face with a jump of μ across it
         let tf: Vec<V3> = par::map(ni, |f| {
-            let (p, q) = (own[f], nb[f]);
-            if mu_cells[p] == mu_cells[q] {
+            if even(f) {
                 return [0.0; 3];
             }
+            let (p, q) = (own[f], nb[f]);
             let w = m.weight[f];
             let d = m.delta[f];
             let dd = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
@@ -92,14 +123,10 @@ impl TwoPhase {
         let src: Vec<V3> = par::map(n, |c| {
             let mut a = [0.0; 3];
             for &f in m.mesh.cell_faces(c) {
-                if f >= ni {
+                if f >= ni || even(f) {
                     continue;
                 }
-                let (sign, other) = if own[f] == c { (1.0, nb[f]) } else { (-1.0, own[f]) };
-                if mu_cells[other] == mu_cells[c] {
-                    continue;
-                }
-                let k = sign * (mu_f[f] - mu_cells[c]);
+                let k = if own[f] == c { mu_f[f] - against[c] } else { against[c] - mu_f[f] };
                 for i in 0..3 {
                     a[i] += k * tf[f][i];
                 }

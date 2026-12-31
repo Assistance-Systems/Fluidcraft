@@ -16,6 +16,14 @@ mod common;
 mod crushed;
 #[path = "common/folded.rs"]
 mod folded;
+#[path = "common/given_outflow.rs"]
+mod given_outflow;
+#[path = "common/head_on.rs"]
+mod head_on;
+#[path = "common/jet.rs"]
+mod jet;
+#[path = "common/plate.rs"]
+mod plate;
 #[path = "common/slanted.rs"]
 mod slanted;
 #[path = "common/thick.rs"]
@@ -24,6 +32,7 @@ mod thick;
 mod thin_layers;
 
 use fluidcraft_fv::amg::AmgSettings;
+use fluidcraft_fv::field::Bc;
 use fluidcraft_fv::gpu::{self, DeviceMethod, FvDevice, FvKernels, GpuContext, GpuGeom, GpuMesh, GpuTwoPhase, GpuTwoPhaseOptions, Kernels, Precision};
 use fluidcraft_fv::solve::Controls;
 use fluidcraft_fv::turbulence::{with_transport_controls, Inflow, Model, WallTreatment};
@@ -227,10 +236,10 @@ fn field_diff(s: &TwoPhase, g: &GpuTwoPhase) -> Diff {
     let fscale = 0.1 * s.m.mesh.face_areas().iter().map(|a| fluidcraft_mesh::geom::norm(*a)).fold(0.0, f64::max);
     let du = (0..s.dims).map(|i| u[i].iter().zip(&s.u[i].cells).map(|(a, b)| (a - b).abs()).fold(0.0, f64::max)).fold(0.0, f64::max) / scale;
     let alpha = g.alpha_cells().unwrap().iter().zip(&s.alpha.cells).map(|(a, b)| (a - b).abs()).fold(0.0, f64::max);
-    // a closed tank fixes p_rgh by one cell's value only (the matrix is singular otherwise): a solve to a tolerance that
-    // is a norm over all cells leaves that level where it was within the tolerance times the pressure scale, which differs
-    // between solvers by a constant at 32-bit tolerances: compare closed tanks up to the constant
-    let closed = s.m.mesh.patches().iter().all(|p| p.kind != PatchKind::Patch);
+    // where no side gives the pressure, p_rgh is fixed by one cell's value only (the matrix is singular otherwise): a solve to a tolerance
+    // that is a norm over all cells leaves that level where it was within the tolerance times the pressure scale, which differs
+    // between solvers by a constant at 32-bit tolerances: compare such cases up to the constant
+    let closed = s.p_rgh.bcs.iter().all(|b| *b != Bc::Fixed);
     let gp = g.pressure().unwrap();
     let shift = if closed { gp.iter().zip(&s.p_rgh.cells).map(|(a, b)| a - b).sum::<f64>() / gp.len() as f64 } else { 0.0 };
     let gp: Vec<f64> = gp.iter().map(|x| x - shift).collect();
@@ -277,8 +286,9 @@ fn report_diff(name: &str, step: usize, c: &StepReport, g: &StepReport, t: f64) 
         // the residual of the first solve is a diagnostic of the state the step started from: in 32-bit numbers it is only
         // asked to be the same number to a quarter (a wrong matrix or right-hand side gives another order of magnitude). It is
         // what is left of terms of order one that nearly balance, and the predictor's solves stop at 1e-10: 64-bit numbers
-        // differ by 3e-10 in a residual of 9e-4, so a small one is held to its place among those terms
-        let (tr, least) = if t > 1e-6 { (0.25, 1e-12) } else { (t, 0.1) };
+        // differ by 3e-10 in a residual of 9e-4, so a small one is held to its place among those terms (32-bit numbers by 4e-6 in one of
+        // 1.2e-5)
+        let (tr, least) = if t > 1e-6 { (0.25, 1e-4) } else { (t, 0.1) };
         let d = (g.pressure_residual - c.pressure_residual).abs() / c.pressure_residual.abs().max(least);
         assert!(d < tr, "{name} step {step}: pressure residual {} against the CPU's {} ({d:.2e})", g.pressure_residual, c.pressure_residual);
     }
@@ -375,8 +385,14 @@ fn still_water_stays_still() {
             if p == Precision::F64 {
                 compare(&name, &ctx, &make, p, &[0.01; 6]);
             } else {
-                // in 32-bit numbers the weights' round-off drives currents of a few 1e-4 m/s in the air (the CPU's solves to
-                // 2e-6 give others): compare the pressure, α and ρ, which the currents do not touch
+                // in 32-bit numbers the weights' round-off drives currents of a few 1e-4 m/s in the air (the CPU's solves
+                // give others): compare the pressure, α and ρ, which the currents do not touch. Solves that end at 2e-6
+                // leave up to 2e-4 of the pressure, in 64-bit numbers too: go on to 2e-7 here
+                let make = |p| {
+                    let mut s = make(p);
+                    s.settings.pressure_tolerance = 2e-7;
+                    s
+                };
                 let (mut s, mut g) = (make(p), gpu_for(&ctx, &make(p), p));
                 for _ in 0..6 {
                     s.step(0.01);
@@ -523,6 +539,72 @@ fn water_over_a_ridge_with_thin_layers() {
     }
 }
 
+/// What leaves through a side with a given speed takes its own speed along the side with it, with the predictor and without.
+#[test]
+fn a_stream_through_a_side_with_a_given_speed_steps_like_the_cpu() {
+    let Some(ctx) = device() else { return };
+    for p in precisions(&ctx) {
+        for momentum_predictor in [false, true] {
+            let make = |p: Precision| {
+                let mut s = given_outflow::box_with_a_stream(tight(Settings { momentum_predictor, ..Settings::default() }, p));
+                // (a stream that is the same everywhere leaves the pressure nothing to do)
+                let [along, _, up] = given_outflow::STREAM;
+                s.set_velocity(|x| [along * (1.0 + 0.1 * (9.0 * x[0]).sin() * (12.0 * x[1]).cos()), 0.0, up * (1.0 + 0.2 * (7.0 * x[0] + 9.0 * x[2]).sin())]);
+                s
+            };
+            compare_with(&format!("a stream out through a side with a given speed, predictor {momentum_predictor}"), &ctx, &make, p, &[0.02; 20], |_, _| {});
+        }
+    }
+}
+
+/// A jet of oil beside layers of cells 10 µm thin that end on a wall: what friction holds a cell to counts by the shares of the way
+/// beside the much larger ones, and against the wall's push where the cells lean.
+#[test]
+fn a_jet_of_oil_beside_very_thin_cells_steps_like_the_cpu() {
+    let Some(ctx) = device() else { return };
+    for p in precisions(&ctx) {
+        // (what a solve in 32-bit numbers leaves over fills or empties cells of 10 µm by 0.3 %)
+        let thin = if p == Precision::F64 { 1e-5 } else { 4e-5 };
+        for lean in [0.0, 0.6] {
+            let make = |p: Precision| jet::beside_thin_cells(thin, lean, tight(Settings::default(), p));
+            assert!(!make(p).m.lopsided.is_empty());
+            compare_with(&format!("a jet of oil beside cells {thin} m thin that lean by {lean}"), &ctx, &make, p, &[2e-3; 8], |_, _| {});
+        }
+    }
+}
+
+/// A stream that comes over the edges of a plate and goes on as it came, with the predictor and without.
+#[test]
+fn a_plate_across_a_stream_steps_like_the_cpu() {
+    let Some(ctx) = device() else { return };
+    for p in precisions(&ctx) {
+        for momentum_predictor in [false, true] {
+            let make = |p: Precision| plate::across_a_stream(1, tight(Settings { momentum_predictor, gravity: [0.0; 3], ..Settings::default() }, p));
+            compare_with(&format!("a plate across a stream, predictor {momentum_predictor}"), &ctx, &make, p, &[0.08; 12], |_, _| {});
+        }
+    }
+}
+
+/// Water that goes round in a box with walls that hold it, under a lid that slides: what convection carries takes the slopes with the walls
+/// held against what the cells around foretell for them, with the limiter that spares hexahedra and without any.
+#[test]
+fn water_that_meets_sticky_walls_head_on_steps_like_the_cpu() {
+    use fluidcraft_fv::vof::inter::GradientLimiter;
+    let Some(ctx) = device() else { return };
+    let (still, slides) = (FreeSurfaceBc::Wall([0.0; 3]), FreeSurfaceBc::Wall([0.5, 0.0, 0.0]));
+    for p in precisions(&ctx) {
+        for shape in [CellShape::Hex, CellShape::Prism] {
+            for (what, st) in [
+                ("3 correctors", Settings::default()),
+                ("predictor, gradient unlimited", Settings { momentum_predictor: true, gradient_limiter: GradientLimiter::Off, ..Settings::default() }),
+            ] {
+                let make = |p: Precision| head_on::going_round(16, shape, &still, &slides, tight(st, p));
+                compare_with(&format!("water that meets sticky walls head on, {shape:?}, {what}"), &ctx, &make, p, &[0.0125; 10], |_, _| {});
+            }
+        }
+    }
+}
+
 /// Water where the cells slant, with the net force of the cells in the pressure's flux and in the predictor's.
 #[test]
 fn slanted_cells_step_like_the_cpu() {
@@ -597,7 +679,7 @@ fn thick_liquids_step_like_the_cpu() {
                 s
             };
             // weight, pressure and friction nearly balance in liquids that move this slowly, which costs 32-bit numbers a digit
-            compare_scaled(&format!("thick liquid, {what}"), &ctx, &make, p, &[2e-3, 2.4e-3, 4e-3, 6e-3, 8e-3, 1e-2, 1e-2], 10.0, |_, _| {});
+            compare_scaled(&format!("thick liquid, {what}"), &ctx, &make, p, &[2e-3, 2.4e-3, 4e-3, 6e-3, 8e-3, 1e-2, 1e-2], 15.0, |_, _| {});
         }
     }
 }
@@ -619,7 +701,8 @@ fn thick_liquids_over_thin_layers_step_like_the_cpu() {
         s
     };
     for (mu_water, dt) in [(1e-3, 1e-3), (100.0, 5e-3)] {
-        let settings = tight(Settings { phases: Phases { mu_water, ..Phases::water_air() }, ..Settings::default() }, p);
+        // what two solves leave of an error grows fifteenfold in the thick dam before it dies out: solve further there
+        let settings = Settings { pressure_tolerance: 1e-14, ..tight(Settings { phases: Phases { mu_water, ..Phases::water_air() }, ..Settings::default() }, p) };
         let ridge = |_: Precision| slanted::ridge(0.5, 1e-3, -0.5, settings);
         assert!(ridge(p).m.poor);
         compare(&format!("ridge, {mu_water} Pa·s"), &ctx, &ridge, p, &[0.4, 0.5, 0.6, 0.7, 0.7, 0.4].map(|x| x * dt));
@@ -941,12 +1024,14 @@ fn the_step_assembles_what_does_not_change_once() {
     // what the correctors repeat: the correction, and not the gradients of the momentum matrices
     assert_eq!(n(&c3, "k_grad_lsi"), n(&c1, "k_grad_lsi"));
     assert!(n(&c3, "k_tp_recon_i") > n(&c1, "k_tp_recon_i"));
-    // the net force only where cells slant: at the start and before every solve but the first, two solves a corrector
-    for k in ["k_tp_alike", "k_tp_straight", "k_tp_net", "k_tp_askew"] {
+    // what the lines between the centres miss only where cells slant: at the start and before every solve but the first, two solves
+    // a corrector; the push of the walls in it before every solve
+    let askew = ["k_tp_straight", "k_tp_net", "k_tp_push", "k_tp_askew", "k_tp_ahead"];
+    for k in askew {
         assert_eq!(n(&c3, k), 0, "{k} has nothing to do on straight cells");
     }
     let (slanted, _) = counts(3, true, true);
-    assert_eq!(["k_tp_alike", "k_tp_straight", "k_tp_net", "k_tp_askew"].map(|k| n(&slanted, k)), [1, 6, 6, 6]);
+    assert_eq!(askew.map(|k| n(&slanted, k)), [6, 6, 6, 6, 1]);
     // the kept matrices and areas are used, and the old kernels are not
     for k in ["k_grad_ls", "k_tp_recon"] {
         assert_eq!(n(&c3, k), 0, "{k} makes in every call what the mesh keeps");

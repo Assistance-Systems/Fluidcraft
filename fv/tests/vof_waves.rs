@@ -123,7 +123,7 @@ fn tank(
             3 => fluidcraft_fv::ops::Convection::LimitedLinear,
             _ => fluidcraft_fv::ops::Convection::LinearUpwind,
         },
-        // Level-potential gravity term (default); LG=0 for the face mixture term.
+        // The water level in its cell for gravity (default); LG=0 with it spread over the cell.
         level_gravity: env("LG", 1.0) > 0.5,
         correctors: env("NCORR", 3.0) as usize,
         time_scheme: if env("TS", 2.0) > 1.5 {

@@ -1005,7 +1005,7 @@ pub const CATALOG: &[RuleInfo] = &[
         id: "bp.porous.cell_loss",
         category: Category::Mesh,
         title: "A porous zone that takes much of the pressure drop in each cell",
-        why: "Where the resistance jumps at a porous zone's faces, the collocated pressure–velocity coupling cannot follow the kink in the pressure: the velocities in the cells at the faces wiggle and the zone's pressure drop comes out low by about one cell's share. The error is small while each cell along the flow takes less than about two dynamic pressures and shrinks as the cells get finer: through a packed bed in a channel the reported pressure drop is 6 % low with 20 cells along the bed (16 dynamic pressures per cell) and 1 % low with 80.",
+        why: "Where the resistance jumps at a porous zone's faces, the collocated pressure–velocity coupling cannot follow the kink in the pressure: the velocities in the cells at the faces wiggle and the zone's pressure drop comes out low by about one cell's share. The error is small while each cell along the flow takes less than about two dynamic pressures and shrinks as the cells get finer: through a packed bed in a channel the reported pressure drop is 6 % low with 20 cells along the bed (16 dynamic pressures per cell) and 1 % low with 80. A run with a free surface loses nothing there: its solver has the resistance on the cells' faces, like the pressure.",
         source: "FluidCraft numerics, measured in validation/fv-packed-bed-ergun (fv/tests/porous.rs); a discontinuous force on a collocated grid: Mencinger & Žun (2007), J. Comput. Phys., doi:10.1016/j.jcp.2006.06.021",
     },
     RuleInfo {

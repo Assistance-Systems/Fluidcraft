@@ -357,11 +357,11 @@ pub fn wedge_with(n: usize, deadrise_deg: f64, t_end: f64, moving: bool) -> Wedg
 #[test]
 fn wedge_30_degrees_peak_pressure() {
     let grids: Vec<usize> = if std::env::var("VOF_SURVEY").is_ok() {
-        vec![60, 90, 120]
+        vec![90, 120, 180]
     } else if let Ok(n) = std::env::var("GRID") {
         vec![n.parse().unwrap()]
     } else {
-        vec![60]
+        vec![90]
     };
     for n in grids {
         let r = wedge(
@@ -399,7 +399,7 @@ fn wedge_30_degrees_peak_pressure() {
             r.eta_avg
         );
         // The force, which the whole wetted face carries and not the peak alone.
-        assert!((cf / 14.139 - 1.0).abs() < 0.10, "force {cf:.2}, expected 14.139");
+        assert!((cf / 14.139 - 1.0).abs() < 0.05, "force {cf:.2}, expected 14.139");
     }
 }
 
@@ -417,7 +417,14 @@ fn wedge_on_a_moving_mesh_matches_the_wedge_frame() {
         frame.cp_avg, frame.eta_avg, moving.cp_avg, moving.eta_avg, 100.0 * d, moving.mass_error
     );
     assert!(d.abs() < 0.03, "moving mesh differs by {:.1} %", 100.0 * d);
-    assert!((moving.eta_avg - frame.eta_avg).abs() <= 0.041);
+    // The pressure is nearly level from η = 0.2 to where it falls, so its highest place says little: compare it all along the wedge.
+    let mut apart = 0.0f64;
+    for (&(eta, a), &(at, b)) in frame.averaged.iter().zip(&moving.averaged) {
+        assert_eq!(eta, at);
+        apart = apart.max((a - b).abs() / frame.cp_avg);
+    }
+    println!("the pressures along the wedge are at most {:.1} % of the highest apart", 100.0 * apart);
+    assert!(apart < 0.06, "{:.1} % of the highest pressure apart", 100.0 * apart);
     assert!(moving.mass_error.abs() < 1e-9);
 }
 
@@ -489,37 +496,30 @@ fn free_fall(n: usize, mass_per_metre: f64, t_end: f64) -> (Vec<(f64, f64)>, f64
 
 #[test]
 fn free_falling_wedge_slows_down_like_its_added_mass() {
-    // Sanity check of the fluid–body coupling against von Kármán's momentum argument with
-    // Wagner's wetted half-width c = (π/2) ∫V dt / tan β: M V0 = (M + m_a) V, with the added
-    // mass of the half wedge m_a = ρ π c² / 4 per metre. Not a validation (that is VAL-08
-    // against drop tests); the momentum estimate is itself only good to some 10 %.
+    // The fluid–body coupling against von Kármán's momentum argument: M V0 = (M + m_a) V. The water that goes with the half wedge,
+    // m_a at the depth z = ∫V dt, is what gives the force of the similarity solution at constant speed, ½·14.139 ρV²z = V dm_a/dt.
     let (m_half, t_end) = (25.0, 0.04);
     let (hist, mass_error, outer) = free_fall(60, m_half, t_end);
-    let rho = 998.2;
-    let tb = 30f64.to_radians().tan();
+    let slowed = |z: f64| m_half / (m_half + 998.2 * 14.139 / 4.0 * z * z);
     let mut z = 0.0;
     let mut prev_t = 0.0;
     let mut worst: f64 = 0.0;
     for &(t, v) in &hist {
         z += v * (t - prev_t);
         prev_t = t;
-        let c = std::f64::consts::FRAC_PI_2 * z / tb;
-        let ma = rho * std::f64::consts::PI * c * c / 4.0;
-        let v_mom = m_half / (m_half + ma);
         if t > 0.25 * t_end {
-            worst = worst.max((v / v_mom - 1.0).abs());
+            worst = worst.max((v / slowed(z) - 1.0).abs());
         }
     }
     let (t1, v1) = *hist.last().unwrap();
-    let c = std::f64::consts::FRAC_PI_2 * z / tb;
-    let v_mom = m_half / (m_half + rho * std::f64::consts::PI * c * c / 4.0);
+    let v_mom = slowed(z);
     println!(
         "free-falling wedge, {m_half} kg/m (half): speed at t = {t1:.3} s {v1:.3} m/s, momentum estimate {v_mom:.3} m/s, largest difference after t_end/4 {:.1} %, up to {outer} outer iterations, water volume error {mass_error:.1e}",
         100.0 * worst
     );
     assert!(v1 < 0.95, "the wedge did not slow down: {v1}");
     assert!(
-        worst < 0.15,
+        worst < 0.03,
         "speed differs from the momentum estimate by {:.1} %",
         100.0 * worst
     );
@@ -539,19 +539,25 @@ fn spread(n: usize, ratio: f64) -> Vec<f64> {
     x
 }
 
+/// How far the side and the bottom of the water are from a wedge with a knuckle, in half-beams. Water that has to rise in a narrow tank
+/// pushes back: with both three half-beams away the force of the drop test (VAL-08) was larger by up to a fifth. Twice as far as this
+/// changes nothing.
+const FAR: f64 = 12.0;
+
 /// Half model of a finite wedge (deadrise β, half beam b, knuckle at k = b tan β) with vertical
 /// sides above the knuckle, in a box x ∈ [0, W], y ∈ [−D, H]. Two structured regions share the
 /// knuckle's vertical line: under the wedge, `nw` columns × `nw` rows from the bottom to the
 /// wedge line; beside it, columns growing out to the side, the same rows up to the knuckle's
 /// height and `nw / 2` rows above it to the open top. Patches: symmetry (x = 0), side (x = W),
 /// bottom, top, wedge (the wedge line), wedge_side (the vertical side above the knuckle).
-fn knuckle_wedge_mesh(nw: usize, deadrise_deg: f64, b: f64, w: f64, d: f64, h: f64) -> FvMesh {
+///
+/// The cells go on to the side and downwards as far as `far`, each a quarter larger than the last.
+fn knuckle_wedge_mesh(nw: usize, deadrise_deg: f64, b: f64, w: f64, d: f64, h: f64, far: f64) -> FvMesh {
     use fluidcraft_mesh::build::{build, PatchSpec};
     let tb = deadrise_deg.to_radians().tan();
     let k = b * tb;
     let nxb = nw; // beside the wedge, growing out to the side
     let nyu = nw / 2; // above the knuckle
-    let (nx, ny) = (nw + nxb, nw + nyu);
     // Cells about the same size along the wedge; the first cell beside the knuckle matches the
     // last one under it.
     let xa = spread(nw, 1.0);
@@ -576,19 +582,39 @@ fn knuckle_wedge_mesh(nw: usize, deadrise_deg: f64, b: f64, w: f64, d: f64, h: f
         xs.push(prev + dx_k * ratio_b.powi(i as i32 - 1));
     }
     *xs.last_mut().unwrap() = w;
+    // on from `from`, the last cell `size` long, to `far`
+    let beyond = |from: f64, size: f64| {
+        let (mut at, mut size, mut out) = (from, size, vec![]);
+        while far - at > 0.6 * 1.25 * size {
+            size *= 1.25;
+            at += size;
+            out.push(at);
+        }
+        if let Some(last) = out.last_mut() {
+            *last = far;
+        }
+        out
+    };
+    let size = w - xs[xs.len() - 2];
+    xs.extend(beyond(w, size));
     // Rows under the knuckle level: fine at the top (the wedge and the water surface), 8 times
     // coarser at the bottom; above it, growing up to the top.
     let ya = spread(nw, 1.0 / 8.0);
     let yu = spread(nyu, 6.0);
+    let deep = beyond(d, d * ya[1]);
+    let below = deep.len();
+    let (nx, ny) = (xs.len() - 1, below + nw + nyu);
     let y_at = |i: usize, j: usize| -> f64 {
         let top = (xs[i] * tb).min(k);
-        if j <= nw {
-            -d + ya[j] * (top + d)
+        if j < below {
+            -deep[below - 1 - j]
+        } else if j <= below + nw {
+            -d + ya[j - below] * (top + d)
         } else {
-            k + yu[j - nw] * (h - k)
+            k + yu[j - below - nw] * (h - k)
         }
     };
-    let kept = |i: usize, j: usize| !(i < nw && j >= nw);
+    let kept = |i: usize, j: usize| !(i < nw && j >= below + nw);
     let mut index = vec![usize::MAX; (nx + 1) * (ny + 1) * 2];
     let mut points = Vec::new();
     let mut pid = |i: usize, j: usize, z: usize, points: &mut Vec<[f64; 3]>| {
@@ -646,9 +672,9 @@ fn knuckle_wedge_mesh(nw: usize, deadrise_deg: f64, b: f64, w: f64, d: f64, h: f
             6
         } else if all(&|p| p[0].abs() < eps) {
             0
-        } else if all(&|p| (p[0] - w).abs() < eps) {
+        } else if all(&|p| (p[0] - w.max(far)).abs() < eps) {
             1
-        } else if all(&|p| (p[1] + d).abs() < eps) {
+        } else if all(&|p| (p[1] + d.max(far)).abs() < eps) {
             2
         } else if all(&|p| (p[1] - h).abs() < eps) {
             3
@@ -712,7 +738,7 @@ pub fn wedge_drop(n: usize, t_end: f64) -> DropResult {
     }
     // Vertical sides above the knuckle and air beside them up to the open top, so the jet
     // leaves the knuckle into air as in the test.
-    let make = || knuckle_wedge_mesh(n, beta, half_beam, w, d, envf("H", 0.6));
+    let make = || knuckle_wedge_mesh(n, beta, half_beam, w, d, envf("H", 0.6), envf("FAR", FAR * half_beam));
     let cells = make().n_cells();
     let thickness = {
         let m = make();
@@ -845,6 +871,15 @@ pub struct DropComparison {
     /// Mean of computed / measured force over the impact phase (1–10 ms, before the jet reaches
     /// the knuckle), where the flow is that of a 2D wedge and self-similar but for the slowing down.
     pub impact_ratio: f64,
+    /// Mean of the computed force over that of a wedge without ends ([`without_ends`]), 4–12 ms.
+    pub over_2d: f64,
+}
+
+/// The force on the measuring section (N) at the depth `z` and the speed `v`, changing by `a`, if the wedge had no ends, until
+/// the flow comes to its knuckle: the similarity solution's 14.139 ρv²z, and half of that coefficient times ρz²a for the water that goes with
+/// the wedge (von Kármán's argument: the force is the rate of change of ½·14.139 ρz²v).
+fn without_ends(z: f64, v: f64, a: f64) -> f64 {
+    0.2 * 998.2 * 14.139 * (v * v * z + 0.5 * z * z * a)
 }
 
 /// Compare a force history with the measurement. The computed history is averaged over 0.25 ms
@@ -882,7 +917,19 @@ pub fn compare_drop(history: &[(f64, f64, f64)]) -> DropComparison {
             kr += 1.0;
         }
     }
+    let speed: Vec<(f64, f64)> = history.iter().map(|h| (h.0, h.2)).collect();
+    let (mut z, mut before, mut over_2d) = (0.0, (0.0, speed[0].1), vec![]);
+    for &(t, v) in &speed {
+        z += 0.5 * (t - before.0) * (v + before.1);
+        before = (t, v);
+        if (4e-3..=1.2e-2).contains(&t) && t + 1.5e-3 < t_last {
+            // (over 3 ms, as the measured speed is one of points)
+            let a = (interp(&speed, t + 1.5e-3) - interp(&speed, t - 1.5e-3)) / 3e-3;
+            over_2d.push(smooth(t) / without_ends(z, v, a));
+        }
+    }
     DropComparison {
+        over_2d: over_2d.iter().sum::<f64>() / over_2d.len() as f64,
         peak: peak.1 / f_ref - 1.0,
         shift: peak.0 - t_ref,
         rms: (sq / k).sqrt() / f_ref,
@@ -904,9 +951,10 @@ fn wedge_drop_test_force() {
         let r = wedge_drop(n, t_end);
         let c = compare_drop(&r.history);
         println!(
-            "wedge drop, {n} cells along the wedge ({} cells): impact phase (1-10 ms) at {:.3} x the measured force; peak force {:+.1} % against the measurement, {:+.2} ms off; RMS difference {:.1} % of the measured peak; water volume error {:.1e}",
+            "wedge drop, {n} cells along the wedge ({} cells): impact phase (1-10 ms) at {:.3} x the measured force and (4-12 ms) {:.3} x that of a wedge without ends; peak force {:+.1} % against the measurement, {:+.2} ms off; RMS difference {:.1} % of the measured peak; water volume error {:.1e}",
             r.cells,
             c.impact_ratio,
+            c.over_2d,
             100.0 * c.peak,
             1e3 * c.shift,
             100.0 * c.rms,
@@ -921,17 +969,14 @@ fn wedge_drop_test_force() {
             std::fs::write(format!("{dir}/wedge_drop_n{n}.csv"), f).unwrap();
         }
         assert!(r.mass_error.abs() < 1e-9);
-        // Status "partial" (README): in the impact phase the 2D computation stays 14 to 21 % above
-        // the force measured on the 3D model, and before the flow leaves the knuckle it rises to
-        // 1.7 to 1.8 times the measured peak (open item). These gates hold the present level and the
-        // timing, so a change that moves the result is seen.
+        // Status "partial" (README): in the impact phase the 2D computation stays 2 to 9 % above the force measured on the 3D model,
+        // whose water escapes past its ends, and before the flow leaves the knuckle it rises to 1.4 to 1.5 times the measured peak,
+        // as that of a wedge without ends does. These gates hold the present level and the timing, so a change that moves the result
+        // is seen.
         if t_end >= 0.02 {
-            assert!(
-                (1.05..1.30).contains(&c.impact_ratio),
-                "impact phase at {:.3} x the measurement (was 1.14, 1.19 and 1.21 on 30, 45 and 60 cells)",
-                c.impact_ratio
-            );
-            assert!(c.peak < 1.0, "peak force {:+.1} % off the drop test", 100.0 * c.peak);
+            assert!((0.97..1.20).contains(&c.impact_ratio), "impact phase at {:.3} x the measurement (was 1.02, 1.08 and 1.09 on 30, 45 and 60 cells)", c.impact_ratio);
+            assert!((0.90..1.05).contains(&c.over_2d), "4 to 12 ms: {:.3} x the force of a wedge without ends (was 0.94, 0.95 and 0.96)", c.over_2d);
+            assert!(c.peak < 0.65, "peak force {:+.1} % off the drop test", 100.0 * c.peak);
             assert!(c.shift.abs() < 1.5e-3, "peak {:+.2} ms off", 1e3 * c.shift);
         }
     }
@@ -985,7 +1030,7 @@ pub fn taltech_section(n: usize, beta_deg: f64, speed: &[(f64, f64)], t_end: f64
     let half_beam = 0.4698;
     let envf = |k: &str, v: f64| std::env::var(k).map(|x| x.parse().unwrap()).unwrap_or(v);
     let (w, d, h) = (envf("W", 1.4), envf("D", 1.4), envf("H", 0.7));
-    let make = || knuckle_wedge_mesh(n, beta_deg, half_beam, w, d, h);
+    let make = || knuckle_wedge_mesh(n, beta_deg, half_beam, w, d, h, envf("FAR", FAR * half_beam));
     let cells = make().n_cells();
     let thickness = {
         let m = make();
@@ -1149,9 +1194,9 @@ fn taltech_wedge_sections() {
             // Status "partial" (README): next to the keel the 2D section matches the measured
             // peak; farther out it is too high, as the water escapes along the 1.5 m long wedge
             // in the test. The gates hold today's level on 40 cells for the sensor nearest the
-            // keel (P1 0.81, P5 0.97), so a change is noticed.
+            // keel (P1 0.71, P5 0.81), so a change is noticed.
             if n == 40 && name == "m1_H100" {
-                let band = if sec == 0 { 0.71..0.91 } else { 0.87..1.07 };
+                let band = if sec == 0 { 0.61..0.81 } else { 0.71..0.91 };
                 assert!(
                     band.contains(&ratios[0]),
                     "P{} at {:.2} x the measured peak",

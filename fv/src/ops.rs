@@ -397,6 +397,8 @@ pub fn convection(m: &FvMesh, flux: &[f64], phi: &ScalarField, scheme: Convectio
         if f >= ni {
             return match phi.bc_of(m, f) {
                 Bc::Empty => [0.0; 6],
+                // (the value given is that of what comes in)
+                Bc::Fixed if phi.carried && fl > 0.0 => [0.0, 0.0, fl, 0.0, 0.0, 0.0],
                 Bc::Fixed => [0.0, 0.0, 0.0, 0.0, -fl * phi.boundary[f - ni], 0.0],
                 _ => {
                     if fl >= 0.0 {

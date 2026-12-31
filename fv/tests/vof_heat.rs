@@ -234,8 +234,12 @@ fn hash(values: &[&[f64]]) -> u64 {
 /// 3·10⁻¹⁴ of itself. And on 2026-12-30 (it was 0xe71c80bb03016fb1), when a cell beside a wall, a
 /// symmetry plane or an inlet took the part of its velocity that goes across them from the fluxes
 /// (`vof_walls.rs`): the velocities moved by 0.035 m/s of 0.40 (root mean squares), 88 % of the square
-/// of that in the cells along the channel's sides.
-const GOLDEN: u64 = 0xba46272ee03a35df;
+/// of that in the cells along the channel's sides. Once more the same day (it was 0xba46272ee03a35df), when a
+/// face between water and air took each fluid's share of the way between the centres, and the water of every cell
+/// its own weight (`vof_faces.rs`): the velocities moved by 0.031 m/s in the water and 0.070 m/s in the air. And on
+/// 2026-12-31 (it was 0xe4de15b7166eb9b0), when what convection takes to the faces left out the fall to the speed of the
+/// floor (`vof_walls.rs`): the velocities moved by 0.010 of 0.36 m/s in the water (root mean squares).
+const GOLDEN: u64 = 0x990d56dcc7369f07;
 
 /// The plain free-surface channel of `vof_unchanged.rs` after 30 steps, with `energy` as the physics'
 /// heat (None: without heat), and the hash of its flow.

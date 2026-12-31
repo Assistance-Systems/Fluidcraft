@@ -40,6 +40,8 @@ pub enum Role {
     /// Face centres as the neighbour cell sees them: across the period for a periodic face, the
     /// face centre itself elsewhere (planes).
     Fcn,
+    /// A table of some cells or faces, laid out by the kernel that reads it (`u32`).
+    Lst,
     Ia,
     Ib,
     Ic,
@@ -63,7 +65,7 @@ pub enum Role {
     Sc,
 }
 
-const N_ROLES: usize = 32;
+const N_ROLES: usize = 33;
 
 const ALL: [Role; N_ROLES] = [
     Role::Own,
@@ -78,6 +80,7 @@ const ALL: [Role; N_ROLES] = [
     Role::Dlt,
     Role::Wt,
     Role::Fcn,
+    Role::Lst,
     Role::Ia,
     Role::Ib,
     Role::Ic,
@@ -122,6 +125,7 @@ impl Role {
             Role::Dlt => "dlt",
             Role::Wt => "wt",
             Role::Fcn => "fcn",
+            Role::Lst => "lst",
             Role::Ia => "ia",
             Role::Ib => "ib",
             Role::Ic => "ic",
@@ -146,7 +150,7 @@ impl Role {
     }
 
     fn is_index(self) -> bool {
-        matches!(self, Role::Own | Role::Nbr | Role::Cst | Role::Cfc | Role::Fpat)
+        matches!(self, Role::Own | Role::Nbr | Role::Cst | Role::Cfc | Role::Fpat | Role::Lst)
     }
 
     /// Outputs are written by the kernels; everything else is read only.
@@ -225,6 +229,7 @@ impl FvKernels {
         ];
         let limit: String = limits.iter().map(|(name, v)| format!("const {name}: real = {v:?};\n")).collect();
         let mut src = format!("{}{limit}{}{}{}{}", head(prec), super::turb::prelude(prec), include_str!("fv.wgsl"), include_str!("simple.wgsl"), include_str!("turb.wgsl"));
+        src.push_str(include_str!("leaning.wgsl"));
         src.push_str(include_str!("sa.wgsl"));
         src.push_str(include_str!("ke.wgsl"));
         src.push_str(include_str!("les.wgsl"));

@@ -165,7 +165,7 @@ pub fn cell_fraction_below(m: &FvMesh, c: usize, up: V3, level: f64) -> f64 {
 pub fn group_level(m: &FvMesh, cells: &[usize], up: V3, alpha: &[f64]) -> f64 {
     let pts = m.mesh.points();
     let vol = m.mesh.cell_volumes();
-    // Height range of each cell; on the stack for a normal group (see `cut_level`).
+    // Height range of each cell; on the stack for a normal group.
     let mut buf = [(0.0, 0.0); 32];
     let mut heap;
     let range: &mut [(f64, f64)] = if cells.len() <= buf.len() {

@@ -23,8 +23,8 @@ tests = "Free surface of a closed tank turning as a solid body against the exact
 doc = ""
 runner = "cargo-test"
 
-# The quick runs assert themselves: the ring-averaged water heights within 3 % (frozen rotor) and 5 %
-# (sliding mesh) of the paraboloid's rise from the inner to the outer wall, and 4 % where the whole mesh
+# The quick runs assert themselves: the ring-averaged water heights within 2 % (frozen rotor) and 2.5 %
+# (sliding mesh) of the paraboloid's rise from the inner to the outer wall, and 2.5 % where the whole mesh
 # turns; in the full tank the pressure's rise from ring to ring within 3 %; and the water of a full box
 # that turns with its whole mesh within 5 mm/s of the box.
 [[harness.run]]

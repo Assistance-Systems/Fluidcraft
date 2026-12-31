@@ -60,7 +60,9 @@ use std::borrow::Cow;
 use std::sync::Arc;
 
 mod frame;
+pub(crate) mod filters;
 pub(crate) mod friction;
+mod gravity;
 mod hand_over;
 mod projection;
 mod remesh;
@@ -151,17 +153,15 @@ pub struct Settings {
     pub correctors: usize,
     /// Extra solves of the pressure in every corrector on a mesh whose cells slant (default 0). The part of
     /// the forces that the lines between the centres miss there is always in the fluxes, from the
-    /// latest pressure ([`TwoPhase::askew_force`]); every extra solve renews it from the pressure just found.
+    /// latest pressure ([`TwoPhase::askew_gain`]); every extra solve renews it from the pressure just found.
     pub non_orth_correctors: usize,
     pub convection: Convection,
     pub alpha: AlphaSettings,
-    /// Gravity term from a level-surface potential (default on). With the mixture density at
-    /// the face centre (off), −(g·x_f) Δρ is not a discrete gradient where a level surface cuts
+    /// How the water lies in a cell that holds both fluids, for the weight between the cells (default on). On: still, at
+    /// the bottom of the cell. A level surface is then in balance to rounding on any cells, and still water stays still.
+    /// Off: spread evenly over the cell. −(g·x_f) Δρ is not a discrete gradient where a level surface cuts
     /// cells at an angle (a tilted or rotated mesh), and still water drives air currents of
-    /// order 1 m/s. On: the face term is the difference of a cell potential, the hydrostatic
-    /// p_rgh that a level surface through the cut cell(s) at the face gives each cell (from its
-    /// own α and centre height), so a flat surface is in exact discrete balance on any cells,
-    /// while the term stays as smooth in α as the mixture one (waves keep their period).
+    /// order 1 m/s; waves of few cells grow. Three fluids or more have only that.
     pub level_gravity: bool,
     /// Time discretisation of the momentum equations. BDF2 (default) is second order and
     /// keeps waves: backward Euler takes about 2π²/N of a wave's height per period at N steps
@@ -431,7 +431,7 @@ impl TwoPhase {
         settings: Settings,
     ) -> Result<TwoPhase, String> {
         let mut u =
-            [0, 1, 2].map(|i| ScalarField::uniform(&m, ["Ux", "Uy", "Uz"][i], 0.0, Bc::Fixed));
+            [0, 1, 2].map(|i| ScalarField::carried(&m, ["Ux", "Uy", "Uz"][i], 0.0, Bc::Fixed));
         let mut p_rgh = ScalarField::uniform(&m, "p_rgh", 0.0, Bc::ZeroGradient);
         let mut alpha = ScalarField::uniform(&m, "alpha.water", 0.0, Bc::ZeroGradient);
         let ni = m.n_internal();
@@ -785,10 +785,7 @@ impl TwoPhase {
         // Weight 1/ρ: the light air is diverted around obstacles, the water hardly at all, as
         // an impulsive start of the real fluids would do.
         let inv_rho: Vec<f64> = self.rho.iter().map(|r| 1.0 / r).collect();
-        let mut ones = ops::interpolate(m, &inv_rho);
-        for f in m.n_internal()..nf {
-            ones[f] = inv_rho[m.mesh.owner()[f]];
-        }
+        let ones = on_the_faces(m, &inv_rho);
         let div = ops::divergence(m, &self.flux);
         let ctl = Controls {
             tolerance: 1e-13,
@@ -1383,6 +1380,21 @@ impl TwoPhase {
         &self.walls
     }
 
+    /// The cells on the no-slip walls whose slopes the walls must not make too steep ([`grad::walls`]): those whose sides lean over the wall, and
+    /// all of them where the scheme takes the velocity to a cell's faces with its slope alone. Water goes through the tops of such cells as
+    /// well, for it falls and rises along its walls and falls on its floor. With slopes that count the whole fall to the floor's speed a film
+    /// as thin as nothing ran ahead of the front of a dam break.
+    pub(crate) fn leaning(&self) -> std::sync::Arc<grad::walls::LeaningCells> {
+        use grad::walls::{leaning_cells, Side};
+        let sides = self.m.mesh.patches().iter().enumerate().map(|(k, p)| match p.kind {
+            PatchKind::Empty => Side::Empty,
+            _ if self.walls.contains(&k) => Side::Wall,
+            _ if self.slips.iter().any(|(s, _)| *s == k) => Side::Closed,
+            _ => Side::Open,
+        });
+        leaning_cells(&self.m, &sides.collect::<Vec<Side>>(), grad::extrapolates(self.settings.convection))
+    }
+
     /// Whether the mesh has a no-slip wall. A RANS model measures the wall distance from the
     /// no-slip walls: without one the distance is not defined ([`TwoPhase::enable_turbulence`]).
     pub fn has_wall(&self) -> bool {
@@ -1604,33 +1616,6 @@ impl TwoPhase {
         })
     }
 
-    /// Gravity face flux −(g·x_f) Δρ |S|²/(d·S) · rAUf, the same face difference as the
-    /// implicit part of the pressure Laplacian. Zero on boundary faces (ρ has zero gradient
-    /// there, except at the atmosphere where p_rgh carries the hydrostatic part).
-    fn gravity_flux(&self, r_auf: &[f64]) -> Vec<f64> {
-        if self.level_gravity() {
-            return self.level_gravity_flux(r_auf);
-        }
-        let m = &self.m;
-        let (own, nb) = (m.mesh.owner(), m.mesh.neighbour());
-        let sf = m.mesh.face_areas();
-        let mut phig = vec![0.0; m.mesh.n_faces()];
-        for f in 0..m.n_internal() {
-            let s = sf[f];
-            let coef = dot(s, s) / ops::diffusion_ds(m.delta[f], s);
-            phig[f] = -self.ghf[f] * (self.rho[nb[f]] - self.rho[own[f]]) * coef * r_auf[f];
-        }
-        phig
-    }
-
-    /// Whether the level-potential gravity term is in use: [`Settings::level_gravity`] with
-    /// gravity on. On overset meshes the hand-over then follows the same plane model: receptors
-    /// take α below the local water plane and p_rgh − Φ(l) from their donors (the column model
-    /// is kept for the mixture term).
-    pub fn level_gravity(&self) -> bool {
-        self.settings.level_gravity && norm(self.settings.gravity) > 0.0
-    }
-
     /// What of this case the GPU step ([`crate::gpu::GpuTwoPhase`], cargo feature `gpu`) does not
     /// have; empty when it runs on the device. On the device: the two-phase mixture on a fixed mesh
     /// with walls, slip planes, velocity inlets (also with a still water level), pressure
@@ -1682,209 +1667,6 @@ impl TwoPhase {
             }
         }
         v
-    }
-
-    /// The level of the plane that holds the water of an overset stencil, `cells` its donors
-    /// with the receptor last, if one of them is clearly cut or they hold both phases (a surface
-    /// on a face); `None` when they are all (nearly) one phase, where plain interpolation is
-    /// exact and a plane fitted to a trace of water would be wrong. The plane holds the donors'
-    /// water when they show the surface themselves: the receptor's own α is the old value (or
-    /// what the α step carried into it), and counting it would hold the receptor's plane back
-    /// by its own error. Only a surface the donors do not show (one on the face between them
-    /// and the receptor) is placed with the receptor's water.
-    fn stencil_level(&self, cells: &[usize]) -> Option<f64> {
-        const CUT: f64 = 1e-3;
-        let a = &self.alpha.cells;
-        let surface = |cs: &[usize]| {
-            cs.iter().any(|&c| a[c] > CUT && a[c] < 1.0 - CUT)
-                || (cs.iter().any(|&c| a[c] >= 0.5) && cs.iter().any(|&c| a[c] < 0.5))
-        };
-        let donors = &cells[..cells.len().saturating_sub(1)];
-        let fit = if surface(donors) {
-            donors
-        } else if surface(cells) {
-            cells
-        } else {
-            return None;
-        };
-        Some(super::init::group_level(
-            &self.m,
-            fit,
-            height_axis(self.settings.gravity),
-            a,
-        ))
-    }
-
-    /// Hydrostatic p_rgh of cell `c` (above the air value p_l + ρ_a g l) for a level surface at
-    /// height `l`: the true pressure at the centre height h plus ρ_c g h, with the cell's own
-    /// mixture density ρ_c. Water cells below the surface give Δρ g l, air cells above it 0.
-    fn level_potential(&self, c: usize, h: f64, l: f64) -> f64 {
-        let ph = self.settings.phases;
-        let g = norm(self.settings.gravity);
-        let rho_c = self.rho[c];
-        let side = if h < l { ph.rho_water } else { ph.rho_air };
-        (rho_c - side) * g * h + (side - ph.rho_air) * g * l
-    }
-
-    /// The local level of cut cell `c`: that of the level surface holding the water of the cell
-    /// and its face neighbours above and below, and how much it counts, 0 to 1 (see
-    /// [`Self::level_gravity_flux`]).
-    fn cut_level(&self, c: usize) -> (f64, f64) {
-        let m = &self.m;
-        let (own, nb) = (m.mesh.owner(), m.mesh.neighbour());
-        let sf = m.mesh.face_areas();
-        let up = height_axis(self.settings.gravity);
-        let a = &self.alpha.cells;
-        let frozen = self.constraint.as_ref().map(|c| c.frozen());
-        // The group lives on the stack for ordinary cells (this runs for every cut cell, in
-        // parallel: a Vec per call queues the threads on the allocator).
-        let faces = m.mesh.cell_faces(c);
-        let mut buf = [0usize; 24];
-        let mut heap;
-        let group: &mut [usize] = if faces.len() < buf.len() {
-            &mut buf[..=faces.len()]
-        } else {
-            heap = vec![0usize; faces.len() + 1];
-            &mut heap[..]
-        };
-        group[0] = c;
-        let vol = m.mesh.cell_volumes();
-        let of = |k: usize| (a[k].clamp(0.0, 1.0) * vol[k], vol[k]);
-        let (mut water, mut all) = of(c);
-        // A boundary face counts the cell itself again (its mirror image), so
-        // cells at a wall see the same level as those inside.
-        // Overset: held cells (receptors of another mesh's values, holes) count
-        // like a boundary too; only cells of the same solved region set the level.
-        for (i, &g) in faces.iter().enumerate() {
-            // Only neighbours above and below (faces that look up or down by
-            // more than 60°): side neighbours on a wave's flank hold the surface
-            // at another height, and averaging it in flattens the wave the
-            // pressure sees (about 6 % of the height per wave length on 50
-            // cells per λ). They count like a boundary face (the cell itself
-            // again). A level surface gives every group the same plane.
-            let s = sf[g];
-            let side = dot(s, up).abs() < 0.5 * norm(s);
-            let other = if g >= m.n_internal() || side {
-                c
-            } else if own[g] == c {
-                nb[g]
-            } else {
-                own[g]
-            };
-            group[i + 1] = if frozen.is_some_and(|fr| fr[other] && !fr[c]) {
-                c
-            } else {
-                other
-            };
-            let (w, v) = of(group[i + 1]);
-            water += w;
-            all += v;
-        }
-        let share = water / all;
-        let clear = (share.min(1.0 - share) / CLEARLY_CUT).min(1.0);
-        (super::init::group_level(m, group, up, a), clear * clear)
-    }
-
-    /// The gravity flux of [`Settings::level_gravity`]: (Φ_n − Φ_o) |S|²/(d·S) rAUf on faces next
-    /// to a cut cell (or between a water and an air cell), Φ the [`Self::level_potential`] for
-    /// the local level of the cut cell(s) there (their mean; the α = ½ point between the centres
-    /// when neither is cut). The local level of a cut cell is that of the level surface holding
-    /// the water of the cell and its face neighbours, so a surface smeared over two or three
-    /// cells gets the level a column of cells would give it. On a level surface every face uses the same level, so the face terms
-    /// are differences of one cell potential and sum to zero round any loop of faces.
-    ///
-    /// A cell with a trace of air deep in the water (or of water in the air) has a column that is
-    /// all but full: its level is the top of the column, which only says that the surface is no
-    /// lower. The cell beside it may well stand higher, on a skewed mesh or along the wall
-    /// layers of a slanted plate, and counted as water above the surface: still water beside a cell
-    /// with 1e-10 of air got the whole difference in density between their heights as a force.
-    /// So a level counts by how clearly the column is cut ([`CLEARLY_CUT`]), and between two cells of
-    /// mostly water, or of mostly air, what is left is their force in that fluid, without a level.
-    /// Where a surface does pass between two centres it changes nothing: one cell is then
-    /// mostly water and the other mostly air.
-    pub fn level_gravity_flux(&self, r_auf: &[f64]) -> Vec<f64> {
-        let m = &self.m;
-        let (own, nb) = (m.mesh.owner(), m.mesh.neighbour());
-        let sf = m.mesh.face_areas();
-        let cc = m.mesh.cell_centres();
-        let up = height_axis(self.settings.gravity);
-        let a = &self.alpha.cells;
-        let cut = |c: usize| a[c] > 1e-10 && a[c] < 1.0 - 1e-10;
-        let g = norm(self.settings.gravity);
-        if g == 0.0 {
-            return vec![0.0; m.mesh.n_faces()];
-        }
-        let ni = m.n_internal();
-        // The local level of every cut cell, all cells in parallel (each is independent; see
-        // [`Self::cut_level`]).
-        // Cut cells cluster along the surface, so equal slices of the cell range would leave some
-        // threads with all the work: list the cut cells and share those out instead.
-        let cuts: Vec<usize> = (0..m.n_cells()).into_par_iter().with_min_len(par::MIN_LEN).filter(|&c| cut(c)).collect();
-        let cut_levels: Vec<(f64, f64)> = cuts.par_iter().with_min_len(8).map(|&c| self.cut_level(c)).collect();
-        // the level of a cell and how much it counts: nothing where the cell is not cut
-        let mut level = vec![(0.0, 0.0); m.n_cells()];
-        for (&c, &l) in cuts.iter().zip(&cut_levels) {
-            level[c] = l;
-        }
-        par::map(m.mesh.n_faces(), |f| {
-            if f >= ni {
-                return 0.0;
-            }
-            let (o, n) = (own[f], nb[f]);
-            if self.rho[o] == self.rho[n] && !cut(o) {
-                return 0.0;
-            }
-            let h = [o, n].map(|c| dot(cc[c], up));
-            let within = |k: usize, rho: f64| (self.rho[[o, n][k]] - rho) * g * h[k];
-            let Some(step) = self.level_step([o, n], &level, h, within) else { return 0.0 };
-            let s = sf[f];
-            step * (dot(s, s) / ops::diffusion_ds(m.delta[f], s)) * r_auf[f]
-        })
-    }
-
-    /// The step in the hydrostatic p_rgh from the first of two `cells` to the second (see
-    /// [`Self::level_gravity_flux`]); `None` between two uncut cells of one fluid. `level` holds the
-    /// level of every cut cell and how much it counts, zeros elsewhere; `height` the heights of the two
-    /// centres as the levels are measured; `within(k, ρ)` is the potential of the k-th of the two
-    /// inside the fluid of density ρ, but for the level's own term.
-    fn level_step(&self, cells: [usize; 2], level: &[(f64, f64)], height: [f64; 2], within: impl Fn(usize, f64) -> f64) -> Option<f64> {
-        let ph = self.settings.phases;
-        let g = norm(self.settings.gravity);
-        let a = cells.map(|c| self.alpha.cells[c]);
-        let cut = a.iter().filter(|a| **a > 1e-10 && **a < 1.0 - 1e-10).count();
-        let [(l0, w0), (l1, w1)] = cells.map(|c| level[c]);
-        let step = |l: f64| {
-            let potential = |k: usize| {
-                let side = if height[k] < l { ph.rho_water } else { ph.rho_air };
-                within(k, side) + (side - ph.rho_air) * g * l
-            };
-            potential(1) - potential(0)
-        };
-        let clear = w0.max(w1);
-        let surface = || step((w0 * l0 + w1 * l1) / (w0 + w1));
-        // the fluid that both cells are mostly made of
-        let fluid = if a.iter().all(|a| *a > 0.5) {
-            Some(ph.rho_water)
-        } else if a.iter().all(|a| *a < 0.5) {
-            Some(ph.rho_air)
-        } else {
-            None
-        };
-        match fluid {
-            _ if clear >= 1.0 => Some(surface()),
-            Some(_) if cut == 0 => None,
-            Some(rho) => {
-                let inside = within(1, rho) - within(0, rho);
-                Some(if clear > 0.0 { inside + clear * (surface() - inside) } else { inside })
-            }
-            None if clear > 0.0 => Some(surface()),
-            None if cut > 0 => Some(step((l0 + l1) / cut as f64)),
-            None if (a[0] - 0.5) * (a[1] - 0.5) < 0.0 => {
-                let t = (0.5 - a[0]) / (a[1] - a[0]);
-                Some(step(height[0] + t * (height[1] - height[0])))
-            }
-            None => None,
-        }
     }
 
     /// Cell vectors from face values F_f of (vector · S_f/|S_f|): least-squares inverse of
@@ -1956,50 +1738,27 @@ impl TwoPhase {
         self.m.diffusion().par_iter().with_min_len(par::MIN_LEN).any(|[ss, _, k0, k1, k2]| dot([*k0, *k1, *k2], [*k0, *k1, *k2]) > ASKEW * ASKEW * ss)
     }
 
-    /// The force per unit volume left when gravity, the other forces on the faces (`applied`, as fluxes with the
+    /// What the velocities gain when gravity, the other forces on the faces (`applied`, as fluxes with the
     /// coefficients `r_auf`) and the latest pressure are taken together: along the lines between the
     /// centres, as [`Self::fit_faces`] wants it, and in the cells. Nothing in still water.
-    fn net_force(&self, applied: &[f64], r_auf: &[f64], seam: &[(usize, f64)]) -> NetForce {
+    fn gain(&self, applied: &[f64], r_auf: &[f64]) -> Gain {
         let p = ops::laplacian_flux(&self.m, r_auf, &self.p_rgh, None);
-        let straight = self.force_on_the_faces(applied, &p, r_auf, seam);
+        let straight = par::map(p.len(), |f| applied[f] - p[f]);
         let cells = self.fit_faces(&straight);
-        NetForce { straight, cells }
+        Gain { straight, cells }
     }
 
-    /// The force per unit volume on the faces, times their areas, that makes the fluxes `applied` − `p` with the
-    /// coefficients `r_auf`; on the faces of an overset case's `seam` the part of it that moves the solved cell
-    /// ([`join_at_the_seam`]).
-    fn force_on_the_faces(&self, applied: &[f64], p: &[f64], r_auf: &[f64], seam: &[(usize, f64)]) -> Vec<f64> {
-        let mut force = par::map(p.len(), |f| if r_auf[f] > 0.0 { (applied[f] - p[f]) / r_auf[f] } else { 0.0 });
-        for &(f, part) in seam {
-            force[f] *= part;
-        }
-        force
-    }
-
-    /// How much the cells' forces count in [`Self::askew_force`], 0 to 1, by how alike the densities of a cell and
-    /// its neighbours are ([`ALIKE`]). At the surface a force per unit volume jumps with the density, and air just
-    /// above the water that got a share of the water's would leave at metres per second.
-    fn alike(&self) -> Vec<f64> {
-        let m = &self.m;
-        let (own, nb) = (m.mesh.owner(), m.mesh.neighbour());
-        par::map(m.n_cells(), |c| {
-            let faces = m.mesh.cell_faces(c).iter().filter(|f| **f < m.n_internal());
-            let ratio = faces.map(|&f| [self.rho[own[f]], self.rho[nb[f]]]).fold(1.0, |lo: f64, [a, b]| lo.min(a.min(b) / a.max(b)));
-            ((ratio - ALIKE[0]) / (ALIKE[1] - ALIKE[0])).clamp(0.0, 1.0)
-        })
-    }
-
-    /// What the forces along the lines between the centres leave out where a line stands askew on its face: the part
-    /// k = S − d |S|²/(d·S) of the face's area times the force `net` of the cells on its two sides, the non-orthogonal
-    /// correction of the pressure's Laplacian, for all forces together. Without it a face had tan θ times the net
-    /// force along itself too much, at an angle θ, which a finer mesh does not mend: a vortex under water was 8 to 10 % off
+    /// What a face's flux gains beside the line between the two centres, where the line stands askew on the face: the part
+    /// k = S − d |S|²/(d·S) of the face's area times the gain `net` of the cells on its two sides, the non-orthogonal
+    /// correction of the pressure's Laplacian, for all forces together. Without it a face had tan θ times the gain
+    /// along itself too much, at an angle θ, which a finer mesh does not mend: a vortex under water was 8 to 10 % off
     /// after half a turn on cells 11° askew in the mean.
     ///
-    /// The forces together and not the pressure alone: they nearly balance, so what is left is smooth, and
-    /// nothing in still water. `alike` says how much a cell counts ([`Self::alike`]), `held` which
-    /// cells take their values from another mesh: across a face to one of them the other cell's force counts alone.
-    fn askew_force(&self, net: &NetForce, alike: &[f64], held: Option<&[bool]>) -> Vec<f64> {
+    /// The forces together and not the pressure alone: they nearly balance, so what is left is smooth, and nothing in
+    /// still water. The gain and not the force: beside a surface both fluids gain much the same, while the forces that it
+    /// takes differ as the densities do. `held` says which cells take their values from another mesh: across a face to
+    /// one of them the other cell's gain counts alone.
+    fn askew_gain(&self, straight: &[f64], cells: &[V3], held: Option<&[bool]>) -> Vec<f64> {
         let m = &self.m;
         let (own, nb) = (m.mesh.owner(), m.mesh.neighbour());
         let geo = m.diffusion();
@@ -2008,7 +1767,7 @@ impl TwoPhase {
         par::map(m.mesh.n_faces(), |f| {
             let k = [geo[f][2], geo[f][3], geo[f][4]];
             let o = own[f];
-            let (askew, share) = if f < ni {
+            let askew = if f < ni {
                 let n = nb[f];
                 let w = match (held(o), held(n)) {
                     (true, true) => return 0.0,
@@ -2016,13 +1775,13 @@ impl TwoPhase {
                     (false, true) => 1.0,
                     (false, false) => ops::way_weight(m.weight[f]),
                 };
-                (w * dot(k, net.cells[o]) + (1.0 - w) * dot(k, m.from_neighbour(f, net.cells[n])), alike[o].min(alike[n]))
+                w * dot(k, cells[o]) + (1.0 - w) * dot(k, m.from_neighbour(f, cells[n]))
             } else if *self.p_rgh.bc_of(m, f) == Bc::Fixed {
-                (dot(k, net.cells[o]), alike[o])
+                dot(k, cells[o])
             } else {
                 return 0.0;
             };
-            share * ops::limited(askew, net.straight[f], m.poor)
+            ops::limited(askew, straight[f], m.poor)
         })
     }
 
@@ -2489,6 +2248,8 @@ impl TwoPhase {
         // Physics zones: their force per unit volume, from the velocities at the start of the
         // step and the fluids' fractions after the α step (see `super::zones`).
         let zone_terms = self.zone_terms(dt);
+        // Those that only hold the fluids back act through the faces (see `filters`).
+        let filters = self.filters(dt);
         // Frozen-rotor frames: the shift of the Coriolis force, with the mixture density after
         // the α step (the force itself is a face flux, below; see `super::rotation`).
         let frame_terms = self
@@ -2591,12 +2352,22 @@ impl TwoPhase {
         // quadratic constitutive relation's force
         let low = self.low_dissipation();
         let qcr = self.qcr_force();
+        // what friction has of the first component's diagonal
+        let mut drag: Vec<f64> = Vec::new();
+        // The slopes of the velocity, and those that take it from the centres of the cells to their faces: there a wall counts
+        // by how well the cells around foretell it (`grad::walls`).
+        let slopes = grad::least_squares3(m, [&self.u[0], &self.u[1], &self.u[2]]);
+        let leaning = self.leaning();
+        let mut beside_walls = if leaning.is_empty() { None } else { Some(slopes.clone()) };
+        if let Some(g) = &mut beside_walls {
+            leaning.correct(&self.u, g);
+        }
         for i in 0..3 {
-            let gu = grad::least_squares(m, &self.u[i]);
+            let (gu, to_faces) = (&slopes[i], &beside_walls.as_ref().unwrap_or(&slopes)[i]);
             let gc = match st.gradient_limiter {
-                GradientLimiter::Auto => grad::for_convection(m, &self.u[i], &gu, st.convection),
-                GradientLimiter::Always => grad::barth_jespersen(m, &self.u[i], &gu),
-                GradientLimiter::Off => gu.clone(),
+                GradientLimiter::Auto => grad::for_convection(m, &self.u[i], to_faces, st.convection),
+                GradientLimiter::Always => grad::barth_jespersen(m, &self.u[i], to_faces),
+                GradientLimiter::Off => to_faces.clone(),
             };
             let mut a = match &low {
                 Some(l) => super::scale::convection(m, &rho_flux, &self.u[i], &gc, st.convection, l),
@@ -2607,7 +2378,11 @@ impl TwoPhase {
                     a.source[c] += vol[c] * q[c][i];
                 }
             }
-            a.add(&ops::laplacian(m, &mu_f, &self.u[i], Some(&gu)));
+            let friction = ops::laplacian(m, &mu_f, &self.u[i], Some(gu));
+            a.add(&friction);
+            if i == 0 {
+                drag = friction.diag;
+            }
             let (rho, damping) = (&self.rho, &self.damping);
             let (damping_target, frame_acceleration) =
                 (self.damping_target[i], self.frame_acceleration[i]);
@@ -2662,8 +2437,7 @@ impl TwoPhase {
         // symmetry planes hardly moved.)
         let each = self.diagonals();
         let r_a: Vec<Vec<f64>> = mats[..each].iter().map(|a| par::map(n, |c| vol[c] / a.diag[c])).collect();
-        let mut r_auf = through_faces(m, &r_a, |r| on_the_faces(m, r));
-        let seam = frozen.as_ref().map_or_else(Vec::new, |fr| join_at_the_seam(m, fr, &r_a, &mut r_auf));
+        let r_auf = through_faces(m, &r_a, |r| on_the_faces(m, r));
         // Transient Rhie–Chow: the part of HbyA that comes from the old time level uses the old
         // face flux instead of the interpolated old velocity.
         // Coefficient ρⁿ rAU / Δt per cell (close to 1), interpolated as a whole: interpolating
@@ -2709,38 +2483,46 @@ impl TwoPhase {
             None => Vec::new(),
         };
 
-        // Where the cells slant: the net force of the last pressure, for what the lines between the centres
-        // miss (`askew_force`). α does not change below, so how much a cell counts is made once.
-        let alike = self.slanted().then(|| self.alike());
+        // Where the cells slant: what the last pressure and the other forces make of the velocities, for what the
+        // lines between the centres miss (`askew_gain`).
+        let slanted = self.slanted();
         // The forces the velocities start the step from: a predictor needs the Coriolis force of a frozen rotor's
         // frame too, from the velocities as they stand, or it has the centrifugal force without what goes with it
         // and throws still water outwards.
         let coriolis = frame_terms.as_ref().filter(|_| st.momentum_predictor).and_then(|_| self.frame_coriolis_flux(&r_auf));
-        let started = match &coriolis {
-            Some(c) => Cow::Owned(par::map(nf, |f| phig[f] + c[f])),
-            None => Cow::Borrowed(&phig),
-        };
-        let mut net = alike.as_ref().map(|_| self.net_force(&started, &r_auf, &seam));
+        let mut started = Cow::Borrowed(&phig);
+        if let Some(c) = &coriolis {
+            par::update(started.to_mut(), |f, x| x + c[f]);
+        }
+        if let Some(b) = &filters {
+            let by = b.flux(m, &self.flux, &r_auf, |f| self.open(f));
+            par::update(started.to_mut(), |f, x| x + by[f]);
+        }
+        let mut net = slanted.then(|| self.gain(&started, &r_auf));
 
         // Momentum predictor: each velocity component from its own matrix, with the cell force
         // of the balanced face forces (gravity, the pressure of the last solve and the rest of
         // `phig`) reconstructed as the correctors do, so a still, level surface stays still.
         if st.momentum_predictor {
-            let fc = match (&net, &alike) {
-                (Some(net), Some(alike)) => {
-                    let mut force = self.askew_force(net, alike, frozen.as_deref());
-                    par::update(&mut force, |f, x| net.straight[f] + x);
-                    self.in_the_cells(&force, || net.cells.clone())
+            let gained = match &net {
+                Some(net) => {
+                    let mut on_faces = self.askew_gain(&net.straight, &net.cells, frozen.as_deref());
+                    par::update(&mut on_faces, |f, x| net.straight[f] + x);
+                    self.in_the_cells(&on_faces, || net.cells.clone())
                 }
-                _ => {
-                    let p_flux0 = ops::laplacian_flux(m, &r_auf, &self.p_rgh, None);
-                    self.reconstruct(&self.force_on_the_faces(&started, &p_flux0, &r_auf, &seam))
-                }
+                None => self.reconstruct(&self.gain(&started, &r_auf).straight),
             };
+            // the force that makes it, per unit volume
+            let fc = par::map(n, |c| [0, 1, 2].map(|i| gained[c][i] / r_a[i.min(each - 1)][c]));
             let lambda = if last_outer { 1.0 } else { st.relax_u.clamp(1e-3, 1.0) };
             let ctl_u = Controls { tolerance: 1e-10, rel_tol: st.predictor_rel_tol, max_iter: 200 };
+            let held_to = filters.as_ref().map(|b| b.velocities(m, &self.flux));
             for i in 0..self.dims {
                 let mut a = mats[i].clone();
+                if let (Some(b), Some(v)) = (&filters, &held_to) {
+                    par::update(&mut a.diag, |c, d| d + vol[c] * b.hold(c));
+                    par::update(&mut a.source, |c, x| x + vol[c] * b.hold(c) * v[c][i]);
+                }
                 let u0 = self.u[i].cells.clone();
                 par::update(&mut a.source, |c, x| {
                     x + vol[c] * fc[c][i] + (1.0 - lambda) / lambda * a.diag[c] * u0[c]
@@ -2779,6 +2561,8 @@ impl TwoPhase {
         // may be interpolated).
         let c0 = frozen.as_ref().and_then(|fr| fr.iter().position(|f| !f)).unwrap_or(0);
         let beside = self.beside_given_fluxes();
+        let say = if slanted { self.say_of_the_fluxes(&beside, &mu_f, &|c| mats[0].diag[c] - drag[c]) } else { Vec::new() };
+        let behind = self.behind_edges(&rho_flux, &mu_f, dt);
         for corr in 0..st.correctors {
             let mut hbya: [Vec<f64>; 3] = [vec![0.0; n], vec![0.0; n], vec![0.0; n]];
             for i in 0..self.dims {
@@ -2840,9 +2624,25 @@ impl TwoPhase {
             if let Some(c) = &phic {
                 par::update(&mut phi_hbya, |f, x| x + c[f]);
                 applied = Cow::Owned(par::map(nf, |f| phig[f] + c[f]));
-                net = net.map(|_| self.net_force(&applied, &r_auf, &seam));
+                net = net.map(|_| self.gain(&applied, &r_auf));
             }
-            let div = ops::divergence(m, &phi_hbya);
+            // The fluxes that tell how hard the walls push (see `walls`): the last corrector's, and in the first one those of the last
+            // step as they go on, with the speed that the walls have now. (With the fluxes as they were, water that speeds up
+            // with its walls fell back by 1 % of its speed in cells that lean, whatever the step.)
+            let ahead = (corr == 0 && outer == 0 && net.is_some()).then(|| {
+                par::map(nf, |f| match &previous {
+                    _ if f >= ni => phi_hbya[f],
+                    Some(p) => flux_old[f] + dt / p.dt * (flux_old[f] - p.flux[f]),
+                    None => flux_old[f],
+                })
+            });
+            // Filters and the like stand against the new fluxes as the pressure does (see `filters`).
+            let through = filters.as_ref().map(|b| b.through(m, &self.flux, &r_auf, |f| self.open(f)));
+            let (driven, r_p) = match &through {
+                Some(t) => (Cow::Owned(par::map(nf, |f| (phi_hbya[f] + t.asks[f]) * t.yields[f])), Cow::Owned(par::map(nf, |f| r_auf[f] * t.yields[f]))),
+                None => (Cow::Borrowed(&phi_hbya), Cow::Borrowed(&r_auf)),
+            };
+            let div = ops::divergence(m, &driven);
             let last = corr + 1 == st.correctors;
             let ctl = Controls {
                 tolerance: st.pressure_tolerance,
@@ -2853,12 +2653,15 @@ impl TwoPhase {
             let mut p_flux = vec![0.0; nf];
             for k in 0..=st.non_orth_correctors {
                 // what the lines between the centres miss of the forces, with the latest pressure
-                let askew = net.as_ref().zip(alike.as_ref()).map(|(net, alike)| {
-                    let mut x = self.askew_force(net, alike, frozen.as_deref());
-                    par::update(&mut x, |f, x| x * r_auf[f]);
-                    x
+                let mut askew = net.as_ref().map(|net| {
+                    let flux = ahead.as_deref().unwrap_or(&self.flux);
+                    let cells = self.with_the_walls_push(&net.cells, flux, &hbya, &beside, &say, &self.over_the_edges(&behind, flux, &flux_old), frozen.as_deref());
+                    self.askew_gain(&net.straight, &cells, frozen.as_deref())
                 });
-                let mut a = ops::laplacian(m, &r_auf, &self.p_rgh, None);
+                if let (Some(x), Some(t)) = (&mut askew, &through) {
+                    par::update(x, |f, x| x * t.yields[f]);
+                }
+                let mut a = ops::laplacian(m, &r_p, &self.p_rgh, None);
                 // Each cell adds its faces' parts in face order, then −div.
                 par::update(&mut a.source, |c, mut src| {
                     if let Some(x) = &askew {
@@ -2911,17 +2714,24 @@ impl TwoPhase {
                 }
                 if k == st.non_orth_correctors {
                     self.p_rgh.update_boundary(m, None);
-                    p_flux = ops::laplacian_flux(m, &r_auf, &self.p_rgh, None);
+                    p_flux = ops::laplacian_flux(m, &r_p, &self.p_rgh, None);
                     if let Some(x) = &askew {
                         par::update(&mut p_flux, |f, p| p - x[f]);
                     }
                 }
                 // for the next solve, and for the velocities of rough cells
                 if net.is_some() && (k < st.non_orth_correctors || !last || m.poor) {
-                    net = Some(self.net_force(&applied, &r_auf, &seam));
+                    net = Some(match (&through, &askew) {
+                        (Some(t), Some(x)) => {
+                            let p = ops::laplacian_flux(m, &r_p, &self.p_rgh, None);
+                            let straight = par::map(nf, |f| (driven[f] - p[f] + x[f]) - phi_hbya[f] + applied[f] - x[f] / t.yields[f]);
+                            Gain { cells: self.fit_faces(&straight), straight }
+                        }
+                        _ => self.gain(&applied, &r_auf),
+                    });
                 }
             }
-            par::update(&mut self.flux, |f, _| phi_hbya[f] - p_flux[f]);
+            par::update(&mut self.flux, |f, _| driven[f] - p_flux[f]);
             // Overset patch faces carry nothing relative to the moving faces.
             for &k in &self.overset_patches {
                 for f in m.mesh.patches()[k].faces() {
@@ -2937,18 +2747,38 @@ impl TwoPhase {
                     }
                 }
             }
-            // Cell velocities from the same face forces (balanced force).
-            let force = self.force_on_the_faces(&applied, &p_flux, &r_auf, &seam);
-            let fc = self.in_the_cells(&force, || net.as_ref().map_or_else(Vec::new, |net| net.cells.clone()));
+            // The cells gain what their faces gain, so that nothing moves where the forces on the faces balance. (The
+            // force on the faces over the cell's own density would leave the last cell of the water with half of what
+            // speeds the surface up, and give the first one of the air half as much again.)
+            let over = self.over_the_edges(&behind, &self.flux, &flux_old);
+            let on_faces = match &through {
+                Some(_) => par::map(nf, |f| (driven[f] - p_flux[f]) - phi_hbya[f] + applied[f]),
+                None => par::map(nf, |f| applied[f] - p_flux[f]),
+            };
+            let gained = self.in_the_cells(&on_faces, || net.as_ref().map_or_else(Vec::new, |net| self.with_the_walls_push(&net.cells, &self.flux, &hbya, &beside, &say, &over, frozen.as_deref())));
             for i in 0..self.dims {
-                let r = &r_a[i.min(each - 1)];
                 // Held cells keep their values (interpolated ones are set again below).
-                par::update(&mut self.u[i].cells, |c, x| if frozen.as_ref().is_none_or(|fr| !fr[c]) { hbya[i][c] + r[c] * fc[c][i] } else { x });
+                par::update(&mut self.u[i].cells, |c, x| if frozen.as_ref().is_none_or(|fr| !fr[c]) { hbya[i][c] + gained[c][i] } else { x });
             }
             // Across a wall the fluxes say how fast the cell beside it goes (see `walls`), and that says with
             // what force the wall holds it.
-            latest_force = fc;
-            for (c, u) in self.led_by_the_fluxes(&beside, frozen.as_deref()) {
+            latest_force = par::map(n, |c| [0, 1, 2].map(|i| gained[c][i] / r_a[i.min(each - 1)][c]));
+            // A filter holds the velocity of a cell to the one that the fluxes make in it.
+            if let Some(b) = &filters {
+                let to = b.velocities(m, &self.flux);
+                for i in 0..self.dims {
+                    let r = &r_a[i.min(each - 1)];
+                    par::update(&mut self.u[i].cells, |c, x| if frozen.as_ref().is_some_and(|fr| fr[c]) { x } else { (x + b.hold(c) * r[c] * to[c][i]) / (1.0 + b.hold(c) * r[c]) });
+                    let u = &self.u[i].cells;
+                    par::update(&mut latest_force, |c, mut x| {
+                        if b.hold(c) > 0.0 {
+                            x[i] = (u[c] - hbya[i][c]) / r[c];
+                        }
+                        x
+                    });
+                }
+            }
+            for (c, u) in self.led_by_the_fluxes(&beside, &over, frozen.as_deref()) {
                 for i in 0..self.dims {
                     self.u[i].cells[c] = u[i];
                     latest_force[c][i] = (u[i] - hbya[i][c]) / r_a[i.min(each - 1)][c];
@@ -2959,7 +2789,14 @@ impl TwoPhase {
             }
         }
         if thick && last_outer {
-            let (more, hit) = self.finish_friction(&mats, each, &latest_force, &remembered, c0, frozen.as_deref());
+            // (a filter goes on holding the fluids while friction gets its way)
+            if let Some(b) = &filters {
+                for a in &mut mats {
+                    par::update(&mut a.diag, |c, d| d + vol[c] * b.hold(c));
+                }
+                par::update(&mut latest_force, |c, x| [0, 1, 2].map(|i| x[i] + b.hold(c) * self.u[i].cells[c]));
+            }
+            let (more, hit) = self.finish_friction(&mats, each, &latest_force, &remembered, c0, frozen.as_deref(), &behind, &flux_old);
             p_iters += more;
             p_hit_max |= hit;
             self.pressure_max_iter_hits += hit as u64;
@@ -3069,36 +2906,25 @@ fn through_faces(m: &FvMesh, by: &[Vec<f64>], to_faces: impl Fn(&[f64]) -> Vec<f
     out
 }
 
-/// The pressure's coefficient on the faces from the cells' `r`; on the boundary it is the cell's.
-fn on_the_faces(m: &FvMesh, r: &[f64]) -> Vec<f64> {
-    let mut out = crate::simple::pressure_coefficient(m, r);
-    for f in m.n_internal()..m.mesh.n_faces() {
-        out[f] = r[m.mesh.owner()[f]];
-    }
-    out
-}
-
-/// On the seam of an overset case, the faces between a `held` and a solved cell, the fluids of the two stand one behind
-/// the other in the way of a flow, each for its share of the way between the centres: the coefficients `r_auf` take
-/// that form there (`by` has the cells', as [`through_faces`] wants them). The mean of the two is the air's alone where
-/// one of them is water. Between solved cells that does no harm, since the water's pressure gives way until no more
-/// comes in than goes out, but a held cell has the pressure it is given: 0.1 Pa too much in one that holds
-/// water blew the air over it away at 0.4 m/s.
+/// The pressure's coefficient on the faces from the cells' `r`, about the time step over the density. The fluids of the two
+/// cells stand one behind the other on the way between the centres, each for its share of it, and a force moves both
+/// at the same pace: one over the mean of one over `r`. On the boundary it is the cell's.
 ///
-/// Gives those faces, each with the part of the force on it that the solved cell gets, so that the cell gains the
-/// speed that passes the face.
-fn join_at_the_seam(m: &FvMesh, held: &[bool], by: &[Vec<f64>], r_auf: &mut [f64]) -> Vec<(usize, f64)> {
+/// The mean of the two `r` would be the air's alone where one cell is full of water. No pressure step then stands on such
+/// a face when the water beside it speeds up, and the pressure in the water is that of a surface half a cell off.
+fn on_the_faces(m: &FvMesh, r: &[f64]) -> Vec<f64> {
     let (own, nb, ni) = (m.mesh.owner(), m.mesh.neighbour(), m.n_internal());
-    let seam = |f: usize| f < ni && held[own[f]] != held[nb[f]];
-    let joined = through_faces(m, by, |r| par::map(r_auf.len(), |f| if seam(f) { 1.0 / ((1.0 - m.weight[f]) / r[own[f]] + m.weight[f] / r[nb[f]]) } else { 0.0 }));
-    let solved = through_faces(m, by, |r| par::map(r_auf.len(), |f| if seam(f) { r[if held[own[f]] { nb[f] } else { own[f] }] } else { 0.0 }));
-    let faces = (0..ni).filter(|&f| seam(f)).map(|f| (f, joined[f] / solved[f])).collect();
-    r_auf.iter_mut().enumerate().filter(|(f, _)| seam(*f)).for_each(|(f, r)| *r = joined[f]);
-    faces
+    par::map(m.mesh.n_faces(), |f| {
+        if f < ni {
+            1.0 / ((1.0 - m.weight[f]) / r[own[f]] + m.weight[f] / r[nb[f]])
+        } else {
+            r[own[f]]
+        }
+    })
 }
 
-/// The forces left on the faces and in the cells (see [`TwoPhase::net_force`]).
-struct NetForce {
+/// What the forces left make of the velocities on the faces and in the cells (see [`TwoPhase::gain`]).
+struct Gain {
     straight: Vec<f64>,
     cells: Vec<V3>,
 }
@@ -3126,14 +2952,6 @@ pub(crate) const LEAN_ON_FIT: f64 = 0.1;
 
 /// The slope of a line to its face, over which it counts as askew (rounding, in meshes read from files in 32-bit numbers too).
 const ASKEW: f64 = 1e-6;
-
-/// The lighter of two neighbours over the heavier one: up to the first nothing, from the second on everything
-/// (see [`TwoPhase::alike`]).
-pub(crate) const ALIKE: [f64; 2] = [0.5, 0.9];
-
-/// How much of a column of cells must be air, and how much water, for the level of its surface to count
-/// in full (see [`TwoPhase::level_gravity_flux`]). A surface in the cell or the one above leaves far more.
-pub(crate) const CLEARLY_CUT: f64 = 0.05;
 
 /// A face that has turned (or changed its size) by a smaller share than this in a step lies as it did. A mesh that is
 /// only pushed gives back its faces to rounding, and an angle of 1e-7 between two steps moves α by some 1e-14.

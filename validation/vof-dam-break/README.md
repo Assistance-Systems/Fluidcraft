@@ -42,10 +42,10 @@ Courant number 0.5, interface Courant number 0.25. No surface tension, no wall f
 ## Results
 
 See VALIDATION.md (section "Dam break, Martin & Moyce (1952)") for the table per grid. In short:
-the front stays within 4.1 % of the experiment on the gated grid (16 cells per a) all the way to
-Z = 14 (within 4.6 % on 32 cells), and the column
-height follows the measurement to H ≈ 0.45, then falls a little more slowly than measured
-(about 0.07 of the initial height at τ ≈ 3).
+the front stays within 2.4 % of the experiment on the gated grid (16 cells per a) to T = 3.4 (3.8 % on 32 cells). Then it runs
+ahead, by 7 to 8 % at Z = 5 and 2 to 7 % from there to Z = 14, on 16 and 32 cells alike: the water is by then a film, and the layer
+of it that the floor's friction holds back is far thinner than a cell. The column height follows the measurement to H ≈ 0.4 within
+0.02 of the initial height, then falls a little more slowly than measured (0.03 to 0.04 at τ ≈ 3.4).
 
 ## Known limitations
 

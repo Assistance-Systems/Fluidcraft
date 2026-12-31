@@ -257,6 +257,10 @@ impl MomentumSource for Leaves {
         &self.name
     }
 
+    fn resists(&self) -> bool {
+        true
+    }
+
     fn add(&self, ctx: &SourceContext, _i: usize, _su: &mut [f64], sp: &mut [f64]) {
         for (c, r, s) in self.canopy.each(ctx.u) {
             sp[c] += r * s;

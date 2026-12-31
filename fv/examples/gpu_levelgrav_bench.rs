@@ -1,4 +1,4 @@
-//! Benchmark: the level gravity flux of the VOF step (`TwoPhase::level_gravity_flux`, with `cut_level` and
+//! Benchmark: the level gravity flux of the VOF step (`TwoPhase::level_gravity_flux`, with
 //! `init::group_level`) on the CPU and on the GPU ([`fluidcraft_fv::gpu::GpuLevelGravity`]), on n³ hexahedral meshes
 //! with a wavy free surface.
 //!

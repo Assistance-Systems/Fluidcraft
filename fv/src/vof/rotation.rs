@@ -57,10 +57,10 @@
 //! * The centrifugal force ρ ∇φ is treated as gravity is: with ψ = g·x + φ the body forces
 //!   are ρ ∇ψ, and both enter the pressure equation and the cell velocities as face fluxes with
 //!   the pressure Laplacian's own face difference (a balanced force: Francois et al. 2006; the
-//!   free-surface form of gravity: Rusche 2002, Damián 2013). In the mixture form each side of a
+//!   free-surface form of gravity: Rusche 2002, Damián 2013). Each side of a
 //!   face takes its own density over its half of the face difference; in the level-surface form
-//!   ([`super::inter::Settings::level_gravity`], the default with two fluids) the faces next to
-//!   the free surface take the hydrostatic potential of a level surface of ψ (a paraboloid
+//!   ([`super::inter::Settings::level_gravity`], the default with two fluids) the water of a cell
+//!   that holds both fluids lies still under a level surface of ψ (a paraboloid
 //!   h = h₀ + Ω² r⊥²/(2g) about a vertical axis) instead of a horizontal one, through the
 //!   effective height η = h − φ/g. A fluid at rest in the rotating frame (u = Ω × r, w = 0)
 //!   has no Coriolis force, and its pressure holds the centrifugal force exactly in one fluid;
@@ -130,7 +130,7 @@ use fluidcraft_case::setup::Region;
 use fluidcraft_case::solver::SolverError;
 use fluidcraft_case::zones::ZoneModel;
 use fluidcraft_case::NodePath;
-use fluidcraft_mesh::geom::dot;
+use fluidcraft_mesh::geom::{cross, dot};
 
 /// No frame (a cell outside the frozen-rotor zones, or in one at rest).
 const NONE: usize = usize::MAX;
@@ -289,6 +289,12 @@ impl VofRotation {
         let s = &self.zones[k].spin;
         let r = s.radius(x);
         0.5 * s.omega * s.omega * r * r
+    }
+
+    /// The centrifugal acceleration ∇φ = Ω² r⊥ of zone `k` at `x`, away from the axis, m/s².
+    pub fn outwards(&self, k: usize, x: V3) -> V3 {
+        let s = &self.zones[k].spin;
+        cross(s.velocity(x), s.vector())
     }
 
     /// The shift of the Coriolis force, per unit volume: explicit part ρ s u* per component

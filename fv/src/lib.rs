@@ -152,6 +152,8 @@ pub struct FvMesh {
     neighbours: std::sync::OnceLock<Neighbours>,
     /// The internal faces inside each preconditioner block (see `solve::BLOCK`).
     blocks: std::sync::OnceLock<Vec<Vec<u32>>>,
+    /// The edges between two faces of the boundary (see [`FvMesh::edges_on_the_boundary`]).
+    boundary_edges: std::sync::OnceLock<Vec<(usize, usize, [usize; 2])>>,
 }
 
 /// The internal faces of every cell with the cell across each, in the order of
@@ -265,6 +267,7 @@ impl FvMesh {
             diffusion: Default::default(),
             neighbours: Default::default(),
             blocks: Default::default(),
+            boundary_edges: Default::default(),
         }
     }
 
@@ -291,6 +294,7 @@ impl FvMesh {
             diffusion: Default::default(),
             neighbours: Default::default(),
             blocks: Default::default(),
+            boundary_edges: Default::default(),
         })
     }
 
@@ -334,6 +338,23 @@ impl FvMesh {
     /// vector `k`, kept for the life of the geometry.
     pub(crate) fn diffusion(&self) -> &[[f64; 5]] {
         self.diffusion.get_or_init(|| ops::diffusion_geometry(self))
+    }
+
+    /// The edges that two faces of the boundary share, with those faces and the two points of the edge (the topology only, so a moved mesh keeps them).
+    pub(crate) fn edges_on_the_boundary(&self) -> &[(usize, usize, [usize; 2])] {
+        self.boundary_edges.get_or_init(|| {
+            let mut all: Vec<([usize; 2], usize)> = vec![];
+            for f in self.n_internal()..self.mesh.n_faces() {
+                let points = self.mesh.face(f);
+                all.extend(points.iter().enumerate().map(|(k, &a)| {
+                    let b = points[(k + 1) % points.len()];
+                    ([a.min(b), a.max(b)], f)
+                }));
+            }
+            all.sort_unstable();
+            // (an edge with more than two faces of the boundary on it is where two bodies touch)
+            all.chunk_by(|x, y| x.0 == y.0).filter(|of| of.len() == 2).map(|of| (of[0].1, of[1].1, of[0].0)).collect()
+        })
     }
 
     /// The internal faces of every cell with the cell across (the topology only, so a moved

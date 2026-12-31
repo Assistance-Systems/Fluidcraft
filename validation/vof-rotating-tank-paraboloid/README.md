@@ -38,17 +38,28 @@ of liquid. reference.csv holds the exact heights for the tank of case.toml; no u
   mesh), 4 x 32 and 4 x 40 by 16 (full), 16 x 16 (box).
 
 ## Results
-Quick tier (fv/tests/vof_rotation.rs): frozen rotor, worst ring height 1.5 % of the rise off the
-paraboloid, liquid slip 0.003 m/s; sliding mesh, 3.0 % of the rise after 0.45 s, the liquid's
-angular momentum 0.996 of the solid body's. In the full tank the pressure rises from ring to ring by
-0.983 to 1.003 of the exact, and the water keeps its speed within 0.03 %. With the whole mesh turning the
-surface is 2.4 % of the rise off after 0.5 s and the angular momentum is 1.001 of the solid body's. The water
+Quick tier (fv/tests/vof_rotation.rs): frozen rotor, worst ring height 1.1 % of the rise off the
+paraboloid, liquid slip 0.004 m/s; sliding mesh, 1.0 % of the rise after 0.45 s, the liquid's
+angular momentum 0.997 of the solid body's. In the full tank the pressure rises from ring to ring by
+0.984 to 1.006 of the exact, and the water keeps its speed within 0.02 %. With the whole mesh turning the
+surface is 0.7 % of the rise off after 0.5 s and the angular momentum is 0.998 of the solid body's. The water
 in the box is at most 0.0014 m/s off it after 57 degrees, where its corners move at 3.5 m/s.
 
-On coarser and finer rings (0.3 and 0.45 s, the worst ring height over the rise and the angular
-momentum): 2 x 16 and 2 x 20 by 8 cells 5.2 % and 0.998, 4 x 32 and 4 x 40 by 16 cells 1.6 % and
-0.997. With the whole mesh turning, steps of 10, 5, 2.5 and 1.25 ms leave the surface 3.5, 2.4, 3.8 and 4.7 %
-off on the quick mesh, and 5, 2.5 and 1.25 ms leave it 2.5, 0.5 and 0.7 % off on 8 x 48 x 16 cells.
+On other grids and steps (the worst ring height over the rise, and the angular momentum):
+
+| | Cells | Step | Surface off | Angular momentum |
+|---|---|---|---|---|
+| Frozen rotor | 4 x 24 x 8 | 5 ms | 1.1 % | 0.998 |
+| | 8 x 48 x 16 | 5 ms | 1.4 % | 0.998 |
+| Sliding ring, after 0.45 s | 2 x 16 and 2 x 20 by 8 | 2 ms | 3.4 % | 0.998 |
+| | 3 x 24 and 3 x 30 by 12 | 2 ms | 1.0 % | 0.997 |
+| | 4 x 32 and 4 x 40 by 16 | 2 ms | 1.2 % | 0.997 |
+| Whole mesh | 4 x 24 x 8 | 10, 5, 2.5, 1.25 ms | 2.5, 0.7, 2.2, 3.1 % | 1.003, 0.998, 0.996, 0.995 |
+| | 8 x 48 x 16 | 5, 2.5, 1.25 ms | 3.1, 1.0, 0.4 % | 1.002, 1.000, 0.999 |
+
+(Up to 0.14.0 a face between a full and an empty cell counted as air all the way, "The face between water and air" in
+VALIDATION.md. With that alone the surface was 1.5 % off in the frozen rotor, 3.0 % with the sliding ring and 2.4 % where
+the whole mesh turns.)
 
 Up to 0.14.0 a sliding mesh had the fluxes of the last step made divergence free on the turned mesh before
 the solver solved for the pressure, and that took away what the pressure had to do: in the full tank it rose by
@@ -59,13 +70,13 @@ after 57 degrees, with a fraction up to 0.38 off 1, and in the half-full tank th
 rise. All three are corrected.
 
 ## Tolerances
-3 % (frozen rotor), 5 % (sliding mesh) and 4 % (whole mesh) of the rise on the tiny quick meshes, which
+2 % (frozen rotor) and 2.5 % (sliding mesh, whole mesh) of the rise on the tiny quick meshes, which
 hold the rise in three to five cell heights; tolerances.toml says what each test asserts.
 
 ## Known limitations
 The air, with almost no viscosity, keeps the swirl it gets as the surface moves; the checks are on
-the liquid. Where the mesh turns, the pressure turns the fluids from step to step, and it does so less
-exactly beside a steep surface than the frame's own force: a frozen rotor gives the better surface.
+the liquid. Where the mesh turns, the pressure turns the fluids from step to step, and how exactly it does so beside a
+steep surface hangs on the step and the cells together: on the quick mesh a shorter step is no better.
 
 ## How to run
 `cargo xtask validate vof-rotating-tank-paraboloid` (quick tier, seconds), or

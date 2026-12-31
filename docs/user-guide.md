@@ -1662,7 +1662,7 @@ a panels object whose panels would make more is left out, and the run says so. T
 the panels with the highest peaks, with the time of the peak, its 10–90 % rise time and the
 wetted area then, and warns when the time steps or the mesh do not resolve the worst peak or the
 record misses part of the run. Slamming is not validated either (in the wedge drop test the peak
-force is 1.7 to 1.8 times the measurement), so the panel pressures are for information only.
+force is 1.4 to 1.5 times the measurement), so the panel pressures are for information only.
 
 ## What the lattice Boltzmann solver does
 

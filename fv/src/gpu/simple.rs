@@ -297,6 +297,7 @@ fn view(f: &GpuField, cells: &GpuArray, boundary: &GpuArray) -> GpuField {
         cells: cells.clone(),
         boundary: boundary.clone(),
         bcs: f.bcs.clone(),
+        carried: f.carried,
         bc_table: f.bc_table.clone(),
         old: f.old.clone(),
         old_old: f.old_old.clone(),

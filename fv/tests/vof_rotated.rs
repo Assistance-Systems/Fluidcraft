@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Still water on a rotated mesh (the surface cuts every cell at an angle, as on a lifeboat
-//! mesh that pitches with the boat) and a standing wave, for both gravity terms.
+//! mesh that pitches with the boat) and a standing wave, for both forms of gravity.
 //!
-//! * Rotated tank: with the face-centre mixture term a level surface through oblique cells is
-//!   not in discrete balance and drives air currents of about 1.5 m/s at 0.4 rad; the
-//!   level-potential term ([`Settings::level_gravity`], the default) keeps it at round-off.
-//! * Standing wave (2 m long, 0.5 m deep, 2 cm amplitude, 1.2 cells per amplitude): the level
-//!   term must keep the period and amplitude of the mixture term (linear theory 1.182 s).
+//! * Rotated tank: with the water spread over its cell a level surface through oblique cells is
+//!   not in balance and drives air currents of about 0.7 m/s at 0.4 rad; with the water level in its
+//!   cell ([`Settings::level_gravity`], the default) it stays at round-off.
+//! * Standing wave (2 m long, 0.5 m deep, 2 cm amplitude, 1.2 cells from trough to crest): with either
+//!   it must have the period of linear theory, 1.182 s, and with the level water keep its height.
 //!
 //! `cargo test -p fluidcraft-fv --release --test vof_rotated -- --nocapture` prints the numbers.
 
@@ -53,7 +53,7 @@ fn still_water_on_a_rotated_mesh() {
         let (mix, _) = rotated(24, angle, false);
         let (lvl, e) = rotated(24, angle, true);
         println!(
-            "tank rotated {angle:.3} rad: max |u| face-centre mixture {mix:.2e} m/s, level potential {lvl:.2e} m/s"
+            "tank rotated {angle:.3} rad: max |u| {lvl:.2e} m/s, with the water spread over its cell {mix:.2e} m/s"
         );
         assert!(lvl < 1e-6, "spurious currents {lvl} m/s at {angle} rad");
         assert!(e.abs() < 1e-12, "water volume error {e}");
@@ -124,10 +124,11 @@ fn standing_wave_keeps_its_period() {
     let theory = 2.0 * std::f64::consts::PI / w2.sqrt();
     let (tm, cm) = standing_wave(false);
     let (tl, cl) = standing_wave(true);
-    println!("standing wave: period theory {theory:.3} s, face-centre mixture {tm:.3} s, level potential {tl:.3} s");
-    println!("  crests mixture {cm:.4?}, level potential {cl:.4?}");
-    assert!((tl / theory - 1.0).abs() < 0.03, "period {tl} s");
-    assert!((tl / tm - 1.0).abs() < 0.01, "period {tl} s, mixture {tm} s");
+    println!("standing wave: period theory {theory:.3} s, computed {tl:.3} s, with the water spread over its cell {tm:.3} s");
+    println!("  crests {cl:.4?}, spread {cm:.4?}");
+    // −0.4 % and +1.1 % on these cells
+    assert!((tl / theory - 1.0).abs() < 0.015, "period {tl} s");
+    assert!((tm / theory - 1.0).abs() < 0.02, "period {tm} s with the mixture's weight");
     let last = *cl.last().unwrap();
     assert!(last > 0.85 * 0.02, "the wave decays to {last} m");
 }

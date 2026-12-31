@@ -32,6 +32,7 @@
 //! ([`super::Settings::momentum_predictor`]), bring all the friction in too, and are as exact on even cells while λ is
 //! below about a hundred. Beyond it, and in thin cells well before it, they throw the fluid about.
 
+use super::walls::BehindAnEdge;
 use super::{on_the_faces, through_faces, Settings, TwoPhase};
 use crate::field::Bc;
 use crate::matrix::LduMatrix;
@@ -42,9 +43,10 @@ use crate::{par, V3};
 use fluidcraft_mesh::geom::dot;
 
 /// How far the velocities are solved for with their whole matrices: what is left of the error is the start of the next step's, and
-/// is caught up with there. (A comparison of two implementations sets [`Settings::predictor_rel_tol`] lower.)
+/// is caught up with there. (A comparison of two implementations sets [`Settings::predictor_rel_tol`] and
+/// [`Settings::pressure_tolerance`] lower.)
 pub(crate) fn velocity_tolerance(st: &Settings) -> Controls {
-    Controls { tolerance: 1e-12, rel_tol: st.predictor_rel_tol.min(1e-4), max_iter: 1000 }
+    Controls { tolerance: st.pressure_tolerance.min(1e-12), rel_tol: st.predictor_rel_tol.min(1e-4), max_iter: 1000 }
 }
 
 impl TwoPhase {
@@ -93,10 +95,11 @@ impl TwoPhase {
     }
 
     /// How much of the velocity through every inner face is the neighbours', by the momentum matrices `mats` (one for each component, or
-    /// one for all).
+    /// one for all). Between a crushed cell and a much larger one the two count by their shares of the way, as what the neighbours do is
+    /// taken there: by the distance to the face, a jet of oil beside cells 10 µm thin was lost.
     pub(super) fn neighbours_share(&self, mats: &[LduMatrix]) -> Vec<f64> {
         let m = &self.m;
-        let (own, ni) = (m.mesh.owner(), m.n_internal());
+        let (own, nb, ni) = (m.mesh.owner(), m.mesh.neighbour(), m.n_internal());
         let cells: Vec<Vec<f64>> = mats
             .iter()
             .map(|a| {
@@ -106,7 +109,14 @@ impl TwoPhase {
                 })
             })
             .collect();
-        let mut faces = through_faces(m, &cells, |x| ops::interpolate(m, x));
+        let mut faces = through_faces(m, &cells, |x| {
+            let mut on_faces = ops::interpolate(m, x);
+            for &f in &m.lopsided {
+                let w = ops::way_weight(m.weight[f]);
+                on_faces[f] = w * x[own[f]] + (1.0 - w) * x[nb[f]];
+            }
+            on_faces
+        });
         faces.truncate(ni);
         faces
     }
@@ -127,7 +137,18 @@ impl TwoPhase {
     /// diagonals of their own, `force` the forces in the cells with the pressure found, `remembered` what
     /// [`TwoPhase::off_the_mean`] gave the last corrector, `pin` the cell that holds the level where no boundary does, and `held`
     /// the cells that are set from outside. Returns the iterations of the potential's solve, and whether it ran out of them.
-    pub(super) fn finish_friction(&mut self, mats: &[LduMatrix], each: usize, force: &[V3], remembered: &[f64], pin: usize, held: Option<&[bool]>) -> (usize, bool) {
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn finish_friction(
+        &mut self,
+        mats: &[LduMatrix],
+        each: usize,
+        force: &[V3],
+        remembered: &[f64],
+        pin: usize,
+        held: Option<&[bool]>,
+        behind: &[BehindAnEdge],
+        before: &[f64],
+    ) -> (usize, bool) {
         let st = self.settings;
         let tolerance = velocity_tolerance(&st);
         let m = &self.m;
@@ -198,14 +219,14 @@ impl TwoPhase {
         let ctl = Controls { tolerance: st.pressure_tolerance, rel_tol: st.pressure_final_rel_tol, max_iter: 2000 };
         let info = solve::pcg(&a, m, &mut psi.cells, &ctl);
         let out = ops::laplacian_flux(m, &w_f, &psi, None);
-        let straight: Vec<f64> = par::map(nf, |f| if w_f[f] > 0.0 { -out[f] / w_f[f] } else { 0.0 });
+        let straight: Vec<f64> = par::map(nf, |f| -out[f]);
         let back = self.in_the_cells(&straight, || self.fit_faces(&straight));
         par::update(&mut self.flux, |f, x| if f < ni && is_held(own[f]) && is_held(nb[f]) { x } else { x + more[f] - out[f] });
+        let over = self.over_the_edges(behind, &self.flux, before);
         for i in 0..self.dims {
-            let w = &w[i.min(each - 1)];
-            par::update(&mut self.u[i].cells, |c, x| if is_held(c) { x } else { x + gain[i][c] + w[c] * back[c][i] });
+            par::update(&mut self.u[i].cells, |c, x| if is_held(c) { x } else { x + gain[i][c] + back[c][i] });
         }
-        for (c, u) in self.led_by_the_fluxes(&self.beside_given_fluxes(), held) {
+        for (c, u) in self.led_by_the_fluxes(&self.beside_given_fluxes(), &over, held) {
             for i in 0..self.dims {
                 self.u[i].cells[c] = u[i];
             }

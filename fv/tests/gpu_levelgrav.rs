@@ -1,9 +1,9 @@
 //! The level gravity flux of the VOF step on the device ([`fluidcraft_fv::gpu::GpuLevelGravity`]) against the CPU's
-//! (`TwoPhase::level_gravity_flux`, with `cut_level`, `level_potential` and `init::group_level` under it): flat,
+//! (`TwoPhase::level_gravity_flux`, with `init::group_level` of each cut cell under it): flat,
 //! tilted, curved and slotted free surfaces and calm and wavy ones, on uniform, graded, skewed and rotated
 //! hexahedra, tetrahedra, polyhedra and prisms, with gravity along an axis and tilted, in 64-bit numbers (1e-10 of
 //! the largest face flux) and 32-bit numbers (1e-5; the CPU's own limit for 32-bit work is 1e-4). The levels of the cut cells are compared with
-//! `init::group_level` on groups built here; a flat surface must give every cut cell its plane's height and the
+//! `init::group_level`; a flat surface must give every cut cell its plane's height and the
 //! face fluxes of the balanced hydrostatic potential of that plane; the thresholds of the cut cells, the cases with
 //! nothing cut, the refusals, the counts of submissions and the plan in the caller's encoder are checked. Skipped
 //! (with a message) where there is no adapter; on a machine without a GPU run them on a software Vulkan device with
@@ -311,25 +311,6 @@ fn flux_matches_the_cpu() {
 
 // ---- the levels ------------------------------------------------------------------------------------------
 
-/// The group of `TwoPhase::cut_level` as the CPU builds it (every repeat listed), for `init::group_level`.
-fn cpu_group(m: &FvMesh, up: V3, c: usize) -> Vec<usize> {
-    let (own, nb) = (m.mesh.owner(), m.mesh.neighbour());
-    let sf = m.mesh.face_areas();
-    let mut group = vec![c];
-    for &g in m.mesh.cell_faces(c) {
-        let s = sf[g];
-        let side = dot(s, up).abs() < 0.5 * norm(s);
-        group.push(if g >= m.n_internal() || side {
-            c
-        } else if own[g] == c {
-            nb[g]
-        } else {
-            own[g]
-        });
-    }
-    group
-}
-
 #[test]
 fn levels_equal_group_level() {
     let Some(ctx) = device() else { return };
@@ -351,8 +332,7 @@ fn levels_equal_group_level() {
                 if !(cells[c] > 1e-10 && cells[c] < 1.0 - 1e-10) {
                     continue;
                 }
-                let group = cpu_group(&m, up, c);
-                let want = init::group_level(&m, &group, up, cells);
+                let want = init::group_level(&m, &[c], up, cells);
                 // against the height of the cell
                 let pts = m.mesh.points();
                 let (lo, hi) = m.mesh.cell_face_points(c).map(|q| dot(pts[q], up)).fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), h| (a.min(h), b.max(h)));
@@ -368,8 +348,8 @@ fn levels_equal_group_level() {
     }
 }
 
-/// A flat surface at height `l` along `up`: every cut cell sees the plane, the face fluxes are the differences of the
-/// balanced hydrostatic potential of that plane, and so no corner of the mesh drives a current.
+/// A flat surface at height `l` along `up`: the level of every cut cell cuts off its share of water as the plane does, the face
+/// fluxes are the differences of the balanced hydrostatic potential of that plane, and so no corner of the mesh drives a current.
 #[test]
 fn a_flat_surface_gives_the_plane_and_the_balanced_flux() {
     let Some(ctx) = device() else { return };
@@ -386,14 +366,11 @@ fn a_flat_surface_gives_the_plane_and_the_balanced_flux() {
                 let got = lg.flux(&dev, &a.alpha, &a.rho, &a.r_auf).unwrap();
                 let levels = lg.levels().download().unwrap();
                 let cells = &i.tp.alpha.cells;
-                let pts = m.mesh.points();
-                let mut worst_level = 0.0f64;
+                // (where the plane only touches a corner, its height there is no better known than the third root of the share)
                 let cut = |c: usize| cells[c] > 1e-10 && cells[c] < 1.0 - 1e-10;
-                for c in (0..m.n_cells()).filter(|&c| cut(c)) {
-                    let (lo, hi) = m.mesh.cell_face_points(c).map(|q| dot(pts[q], up)).fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), h| (a.min(h), b.max(h)));
-                    worst_level = worst_level.max((levels[c] - level).abs() / (hi - lo));
-                }
-                // the balanced flux of the plane: (Phi_n - Phi_o) |S|^2/(d.S) rAU on every face next to a cut cell
+                let below = |c: usize, l: f64| init::cell_fraction_below(&m, c, up, l);
+                let worst_level = (0..m.n_cells()).filter(|&c| cut(c)).map(|c| (below(c, levels[c]) - below(c, level)).abs()).fold(0.0f64, f64::max);
+                // the balanced flux of the plane: (Phi_n - Phi_o) |S|^2/(d.S) rAU on every face
                 let ph = i.tp.settings.phases;
                 let gg = norm(g);
                 let (own, nb) = (m.mesh.owner(), m.mesh.neighbour());
@@ -405,16 +382,13 @@ fn a_flat_surface_gives_the_plane_and_the_balanced_flux() {
                 };
                 let mut want = vec![0.0; m.mesh.n_faces()];
                 for f in 0..m.n_internal() {
-                    let (o, n) = (own[f], nb[f]);
-                    if cut(o) || cut(n) {
-                        let coef = dot(sf[f], sf[f]) / dot(m.delta[f], sf[f]);
-                        want[f] = (phi(n) - phi(o)) * coef * i.r_auf[f];
-                    }
+                    let coef = dot(sf[f], sf[f]) / dot(m.delta[f], sf[f]);
+                    want[f] = (phi(nb[f]) - phi(own[f])) * coef * i.r_auf[f];
                 }
                 let d = rel_diff(&got, &want);
-                println!("{p:?} {mname:<20} {:<14} levels {worst_level:.2e} of a cell height, balanced flux differs by {d:.2e}", if g == AXIS { "axis gravity" } else { "tilted gravity" });
-                let (lim_level, lim_flux) = if p == Precision::F64 { (1e-10, 1e-9) } else { (1e-4, 1e-5) };
-                assert!(worst_level <= lim_level, "{p:?} {mname}: a cut cell's level is {worst_level:e} cell heights from the plane");
+                println!("{p:?} {mname:<20} {:<14} levels {worst_level:.2e} of a cell off, balanced flux differs by {d:.2e}", if g == AXIS { "axis gravity" } else { "tilted gravity" });
+                let (lim_level, lim_flux) = if p == Precision::F64 { (1e-13, 1e-9) } else { (2e-6, 1e-5) };
+                assert!(worst_level <= lim_level, "{p:?} {mname}: a cut cell's level is {worst_level:e} of the cell from the plane");
                 assert!(d <= lim_flux, "{p:?} {mname}: the flux is not the balanced one of the plane ({d:e})");
             }
         }
@@ -486,7 +460,7 @@ fn nothing_cut_means_no_flux() {
             assert!(got.iter().all(|&x| x == 0.0), "{p:?}: uniform alpha {value} gives a flux");
             assert!(i.tp.level_gravity_flux(&i.r_auf).iter().all(|&x| x == 0.0));
         }
-        // water and air side by side with no cell cut: the crossing of alpha = 1/2 between the centres is the level
+        // water and air side by side with no cell cut: the face between them is the surface
         let alpha: Vec<f64> = m.mesh.cell_centres().iter().map(|c| if c[1] < 0.5 { 1.0 } else { 0.0 }).collect();
         let (d, nonzero, cut) = compare(&ctx, p, &m, AXIS, &alpha);
         println!("{p:?}: a sharp surface, {cut} cut cells, {nonzero} faces with flux, difference {d:.2e}");
@@ -510,11 +484,6 @@ fn refusals_name_what_the_device_does_not_do() {
     let other = mesh3([5, 5, 6], [1.0; 3], CellShape::Hex, 0.0);
     let e = GpuLevelGravity::new(&dev, &other, AXIS, ph.rho_water, ph.rho_air).err().expect("another mesh is refused");
     assert!(e.contains("not the one"), "{e}");
-    // a cell whose group is too large: the limit of 2 distinct cells refuses any interior cell, and names it
-    let e = GpuLevelGravity::new_with_group_limit(&dev, &m, AXIS, ph.rho_water, ph.rho_air, 2).err().expect("a large group is refused");
-    assert!(e.contains("has 3 distinct cells") && e.contains("cell "), "{e}");
-    // a limit above the kernel's
-    assert!(GpuLevelGravity::new_with_group_limit(&dev, &m, AXIS, ph.rho_water, ph.rho_air, gpu::LEVEL_MAX_GROUP + 1).is_err());
     // buffers of the wrong size or precision
     let lg = GpuLevelGravity::new(&dev, &m, AXIS, ph.rho_water, ph.rho_air).unwrap();
     let alpha = dev.field_uniform("alpha", 0.0, Bc::ZeroGradient).unwrap();
@@ -548,7 +517,7 @@ fn host_cost_and_the_callers_encoder() {
     for p in precisions(&ctx) {
         let dev = dev_for(&ctx, &m, p);
         let alpha = (surfaces()[1].1)(&m, AXIS);
-        let i = input(&m, AXIS, &alpha, p);
+        let mut i = input(&m, AXIS, &alpha, p);
         let lg = level_gravity(&dev, &m, &i);
         let a = arrays(&dev, &i);
         let out = dev.face_scalar("phig").unwrap();
@@ -578,11 +547,13 @@ fn host_cost_and_the_callers_encoder() {
         // as a plan to chain with others
         let steps = lg.steps(&dev, &a.alpha, &a.rho, &a.r_auf, &out).unwrap();
         assert_eq!(steps.kernels(), vec!["k_lg_level", "k_lg_face"]);
-        // a changed alpha is seen by the next run (the plans bind buffers, not values)
-        a.alpha.set_cells(&vec![0.0; m.n_cells()]).unwrap();
-        let none = lg.flux(&dev, &a.alpha, &a.rho, &a.r_auf).unwrap();
-        // the density is still that of the old alpha: the faces between unequal densities see no level
-        assert!(none.iter().all(|&x| x == 0.0), "{p:?}: alpha without a cut cell and without the crossing still gives a flux");
+        // a changed alpha is seen by the next run (the plans bind buffers, not values): no cell holds both fluids now, and the
+        // mixtures weigh by the densities, which are still those of the old alpha
+        i.tp.alpha.cells.fill(0.0);
+        a.alpha.set_cells(&i.tp.alpha.cells).unwrap();
+        let mixtures = lg.flux(&dev, &a.alpha, &a.rho, &a.r_auf).unwrap();
+        let (same, changed) = (rel_diff(&mixtures, &i.tp.level_gravity_flux(&i.r_auf)), rel_diff(&mixtures, &first));
+        assert!(same <= tol(p) && changed > 1e-3, "{p:?}: {same:e} from the CPU's, {changed:e} from the flux before");
         println!("{p:?}: plan = 2 dispatches, 0 submissions, 0 read-backs; helper = 2 submissions (run, read), 1 read-back");
     }
 }
@@ -617,8 +588,8 @@ fn two_buffer_sets_do_not_mix() {
 
 // ---- noisy fields, grids of workgroups ------------------------------------------------------------------------
 
-/// A phase fraction that jumps about at random from cell to cell (pure water, pure air, anything between): the groups
-/// then hold water above air, nothing cut next to everything cut, and the iteration meets all of its early exits.
+/// A phase fraction that jumps about at random from cell to cell (pure water, pure air, anything between): water above air,
+/// cells of one fluid next to cells of both, and an iteration that meets all of its early exits.
 fn noise(n: usize, seed: u64) -> Vec<f64> {
     let mut s = seed;
     let mut next = move || {
@@ -664,8 +635,8 @@ fn random_fields_match_the_cpu() {
     }
 }
 
-/// Traces of the other fluid, by themselves in water or in air and on both sides of a level surface. The level of a column of
-/// cells counts by how clearly it is cut, so what is left here is the traces' own weight, a small part of the usual flux.
+/// Traces of the other fluid, by themselves in water or in air and on both sides of a level surface: their own weight is a small part
+/// of the usual flux.
 #[test]
 fn traces_match_the_cpu() {
     let Some(ctx) = device() else { return };
@@ -685,8 +656,8 @@ fn traces_match_the_cpu() {
                     let alpha: Vec<f64> = pure.iter().enumerate().map(with).collect();
                     let (d, nonzero, cut) = compare(&ctx, p, m, AXIS, &alpha);
                     println!("{p:?} {name:<18} {trace:e} {what}: {cut} cut cells of {}, {nonzero} faces with flux, difference {d:.2e}", m.n_cells());
-                    // 32-bit numbers have the density of water to 3e-8 of itself, and a trace's weight is a small difference from it
-                    let digits = if p == Precision::F32 { 3e-8 / trace } else { 0.0 };
+                    // the density of water has 8 digits in 32-bit numbers and 16 in 64-bit ones, and a trace's weight is a small difference from it
+                    let digits = if p == Precision::F32 { 3e-8 } else { 1e-16 } / trace;
                     assert!(cut > 0 || digits > 1.0, "{p:?} {name}: no traces");
                     assert!(d <= tol(p) + digits, "{p:?} {name}, {trace:e} {what}: {d:e}");
                 }

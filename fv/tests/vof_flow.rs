@@ -78,12 +78,12 @@ fn hydrostatic_tank_stays_at_rest() {
                     "tank {shape:?} distort {distort} level {level} open {open_top}: max |u| = {umax:.2e} m/s, pressure error {worst:.2e}, volume change {dv:.1e}"
                 );
                 if distort == 0.0 {
-                    assert!(umax < 1e-5, "spurious currents {umax}");
+                    assert!(umax < 1e-6, "spurious currents {umax}");
                 } else {
                     // Randomly displaced points: how much water a cell holds under a flat surface is not a
                     // function of its height alone, and a little of it moves (see VALIDATION.md): at most
-                    // 1.3 cm/s. Up to 0.13.0 it was 0.9 m/s, from a wrong force along slanted faces.
-                    assert!(umax < 0.03, "spurious currents {umax}");
+                    // 0.5 cm/s. Up to 0.13.0 it was 0.9 m/s, from a wrong force along slanted faces.
+                    assert!(umax < 0.01, "spurious currents {umax}");
                 }
                 assert!(dv < 1e-12, "water volume changed by {dv}");
                 if open_top {

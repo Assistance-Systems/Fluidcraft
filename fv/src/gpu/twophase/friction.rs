@@ -38,7 +38,7 @@ impl Friction {
         for (a, s) in g.a[..each].iter().zip(&g.hbya) {
             push(&mut share, dev.op("k_tp_share", &[Own, Cst, Cfc], &[(Ia, &a.upper.buf), (Ib, &a.lower.buf), (Ic, &a.diag.buf), (Oa, &s.buf)], &[], &[], n))?;
         }
-        through_faces(dev, &mut share, &g.hbya[..each], false, share_f)?;
+        through_faces(dev, &mut share, &g.hbya[..each], OnFaces::ByTheWay, share_f)?;
 
         let mut corrector = g.plans.corrector.clone();
         let divergence = corrector.steps.pop().ok_or("a corrector starts with nothing")?;
@@ -59,7 +59,7 @@ impl Friction {
         let mut velocities = Plan::new();
         let found = g.hbya[..dims].to_vec();
         for i in 0..dims {
-            whole_matrix(dev, &mut velocities, i, &g.a[i], &g.u[i], [&g.fc, &g.tc], &g.bp[i])?;
+            whole_matrix(dev, &mut velocities, i, &g.a[i], &g.u[i], [&g.gained, &g.tc], &g.bp[i])?;
             dev.copy(&mut velocities, &g.u[i].cells, &found[i])?;
         }
         // The answer w to a force that is the same everywhere, in the arrays of the matrices just solved.
@@ -79,7 +79,7 @@ impl Friction {
         for (r, w) in g.r_a.iter().zip(&w) {
             push(&mut potential, dev.op("k_tp_atleast", &[], &[(Ia, &r.buf), (Oa, &w.buf)], &[], &[], n))?;
         }
-        through_faces(dev, &mut potential, &w, true, w_f)?;
+        through_faces(dev, &mut potential, &w, OnFaces::Coefficient, w_f)?;
         // (in 2D the third component stays what it was: nothing)
         let gain = [0, 1, 2].map(|i| if i < dims { &g.bp[i].source } else { &g.hbya[i] });
         for i in 0..dims {
@@ -106,6 +106,7 @@ impl Friction {
         if !g.pressure_fixed {
             push(&mut potential, dev.op("k_pin", &[], &[(Ia, &g.p_ref.buf), (Oa, &g.ap.source.buf), (Ob, &g.ap.diag.buf)], &[], &[1], 1))?;
         }
+        g.beside_walls.what_comes(dev, &mut potential)?;
         dev.copy(&mut potential, &g.p_rgh.cells, before)?;
         dev.fill(&mut potential, &g.phig, 0.0)?;
 
@@ -113,14 +114,15 @@ impl Friction {
         let mut finish = Plan::new();
         dev.laplacian_flux(&mut finish, &g.p_flux, w_f, &psi, None)?;
         push(&mut finish, dev.op("k_tp_diff", &[], &[(Ia, &g.phi_hbya.buf), (Ib, &g.p_flux.buf), (Oa, &g.flux.buf)], &[], &[], nf))?;
-        if let (true, Some(net)) = (dev.geom.poor, &g.net_force) {
+        if let (true, Some(net)) = (dev.geom.poor, &g.net_gain) {
             net.steps(dev, &mut finish, &g.phig, w_f, &psi)?;
         }
-        g.in_the_cells.steps(dev, &mut finish, [&g.phig, &g.p_flux, w_f], &g.fc)?;
-        hold_at_walls(dev, &mut finish, [&g.flux.buf, &g.p_rgh.bc_table], [0, 1, 2].map(|i| found.get(i).unwrap_or(&g.hbya[i])), [0, 1, 2].map(|i| &w[i.min(each - 1)]), &g.fc)?;
+        g.in_the_cells.steps(dev, &mut finish, [&g.phig, &g.p_flux], &g.gained)?;
+        let h = [0, 1, 2].map(|i| found.get(i).unwrap_or(&g.hbya[i]));
+        g.beside_walls.over_the_edges(dev, &mut finish)?;
+        g.beside_walls.hold(dev, &mut finish, h, &g.in_the_cells.rough, &g.gained)?;
         for i in 0..dims {
-            let w = &w[i.min(each - 1)];
-            push(&mut finish, dev.op("k_tp_ucorr", &[], &[(Ia, &found[i].buf), (Ib, &w.buf), (Ic, &g.fc.buf), (Oa, &g.u[i].cells.buf)], &[], &[i as u32], n))?;
+            push(&mut finish, dev.op("k_tp_ucorr", &[], &[(Ia, &found[i].buf), (Ic, &g.gained.buf), (Oa, &g.u[i].cells.buf)], &[], &[i as u32], n))?;
             dev.update_boundary(&mut finish, &g.u[i], None)?;
         }
         push(&mut finish, dev.op("k_tp_sum", &[], &[(Ia, &before.buf), (Ib, &psi.cells.buf), (Oa, &g.p_rgh.cells.buf)], &[], &[], n))?;

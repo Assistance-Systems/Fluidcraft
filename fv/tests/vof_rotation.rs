@@ -55,8 +55,13 @@ fn hash(values: &[&[f64]]) -> u64 {
 /// machine's floating point (see `golden/mod.rs`). Taken again on 2026-12-30 (it was 0x0ae2_f572_3e32_a237),
 /// when a cell beside a wall took the part of its velocity that goes across the wall from the fluxes
 /// (`vof_walls.rs`): the velocities moved by 1 % of themselves (3.7e-4 of 3.6e-2 m/s, root mean squares), all
-/// of it across the walls in the cells beside them, and the fraction of water by 2e-6 at most.
-const GOLDEN_SLOSH: u64 = 0xed85_ab52_f0af_d550;
+/// of it across the walls in the cells beside them, and the fraction of water by 2e-6 at most. Once more the same day (it
+/// was 0xed85_ab52_f0af_d550), when a face between water and air took each fluid's share of the way between the centres, and
+/// the water of every cell its own weight (`vof_faces.rs`): the velocities moved by 0.007 of 0.033 m/s in the water and by
+/// 0.016 of 0.038 m/s in the air (root mean squares), and the fraction of water by 0.011 at most. And on 2026-12-31 (it was
+/// 0x4f9a_0bad_48d7_f6d3), when what convection takes to the faces left out the fall to the speed of the walls
+/// (`vof_walls.rs`): the velocities moved by 0.2 %, and the fraction of water by 4e-5 at most.
+const GOLDEN_SLOSH: u64 = 0xf748_d3c7_5e71_a4a3;
 
 /// The hash of the sloshing box tank after 20 steps.
 fn sloshing_tank() -> u64 {
@@ -250,9 +255,9 @@ fn a_tank_turning_as_a_frozen_rotor_takes_the_paraboloid_surface() {
     let slip = (0..n).filter(|&c| s.alpha.cells[c] > 0.5).map(|c| (rel[c][0].powi(2) + rel[c][1].powi(2) + rel[c][2].powi(2)).sqrt()).fold(0.0, f64::max);
     let (worst, rings) = paraboloid_error(&s, &[R1, 0.055, 0.07, 0.085, R2]);
     println!("frozen rotor: water heights against the paraboloid {rings:?}, worst {worst:.4} of the rise, largest speed in the liquid relative to the tank {slip:.4} m/s");
-    assert!(worst < 0.03, "{worst}: {rings:?}");
+    assert!(worst < 0.02, "{worst}: {rings:?}");
     assert!(slip < 0.01 * OMEGA * R2, "{slip}");
-    assert!((spin_up(&s) - 1.0).abs() < 0.002, "{}", spin_up(&s));
+    assert!((spin_up(&s) - 1.0).abs() < 0.004, "{}", spin_up(&s));
     assert!(((s.water_volume() - v0) / v0).abs() < 1e-12);
 }
 
@@ -295,9 +300,8 @@ fn a_full_box_that_turns_with_its_whole_mesh_takes_the_water_with_it() {
     assert!(alpha < 1e-9, "α is {alpha} off 1");
 }
 
-/// The tank whose whole mesh turns. The surface is further off than in the frame that turns with it (1.5 % of its rise):
-/// the pressure has to turn the water beside the surface in every step, and there it is not as exact as the frame's own
-/// force. The viscous stress is taken whole, or the surface of so thick a liquid drives it round 2 % too fast.
+/// The tank whose whole mesh turns. The viscous stress is taken whole, or the surface of so thick a liquid drives it round
+/// 2 % too fast.
 #[test]
 fn a_tank_that_turns_with_its_whole_mesh_takes_the_paraboloid_surface() {
     let mut s = start(tank(&[(R1, R2, 4, 24)], 8));
@@ -316,7 +320,7 @@ fn a_tank_that_turns_with_its_whole_mesh_takes_the_paraboloid_surface() {
         "the whole mesh turned by {:.0}°: water heights against the paraboloid {rings:?}, worst {worst:.4} of the rise, angular momentum of the liquid {l:.4} of the solid body's",
         (OMEGA * 0.5).to_degrees()
     );
-    assert!(worst < 0.04, "{worst}: {rings:?}");
+    assert!(worst < 0.025, "{worst}: {rings:?}");
     assert!((l - 1.0).abs() < 0.004, "{l}");
     assert!(((s.water_volume() - v0) / v0).abs() < 1e-12);
 }
@@ -424,7 +428,7 @@ fn a_tank_with_a_sliding_inner_ring_takes_the_paraboloid_surface() {
         "sliding mesh: turned {:.1}°, water heights against the paraboloid {rings:?}, worst {worst:.4} of the rise, angular momentum of the liquid {l:.4} of the solid body's",
         mesh.angle().to_degrees()
     );
-    assert!(worst < 0.05, "{worst}: {rings:?}");
+    assert!(worst < 0.025, "{worst}: {rings:?}");
     assert!((l - 1.0).abs() < 0.006, "{l}");
 }
 

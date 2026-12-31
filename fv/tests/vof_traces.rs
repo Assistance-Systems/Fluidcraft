@@ -68,8 +68,8 @@ fn still_water_with_traces_stays_still() {
                 top = top.max(fastest(&s.u));
             }
             println!("water {level} m deep, traces of {trace:e}: at most {top:.2e} m/s");
-            // the traces of water in the air have their weight in the row under the open roof
-            assert!(top < 1e-6 + 1000.0 * trace, "water {level} m deep with traces of {trace:e} moves with {top} m/s");
+            // no faster than air with a trace of water in it would fall in half a second, 0.5 g (ρ_w − ρ_a)/ρ_a times the trace
+            assert!(top < 1e-6 + 4e3 * trace, "water {level} m deep with traces of {trace:e} moves with {top} m/s");
         }
     }
 }

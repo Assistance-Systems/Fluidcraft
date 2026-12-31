@@ -12,6 +12,8 @@ use fluidcraft_mesh::geom::{dot, norm, sub};
 use fluidcraft_mesh::PatchKind;
 use rayon::prelude::*;
 
+pub(crate) mod walls;
+
 pub fn least_squares(m: &FvMesh, phi: &ScalarField) -> Vec<V3> {
     let ni = m.n_internal();
     let (own, nb) = (m.mesh.owner(), m.mesh.neighbour());
@@ -82,6 +84,8 @@ pub(crate) struct Factors {
 pub(crate) struct LsqCache {
     wd: Option<std::sync::Arc<Vec<V3>>>,
     factors: Vec<std::sync::Arc<Factors>>,
+    /// The cells that lean over walls, by what the patches are, and whether those with a top are among them ([`walls::leaning_cells`]).
+    leaning: Vec<(Vec<walls::Side>, bool, std::sync::Arc<walls::LeaningCells>)>,
 }
 
 impl LsqCache {
@@ -123,6 +127,12 @@ fn factors_of(m: &FvMesh, empty: Vec<bool>) -> std::sync::Arc<Factors> {
 /// The cofactors and the determinant of the least-squares matrix of cell `c` for a field that is empty on
 /// the patches `empty`, `None` where it is singular.
 fn factored(m: &FvMesh, empty: &[bool], c: usize) -> Option<([[f64; 3]; 3], f64)> {
+    factor3(line_sums(m, empty, c))
+}
+
+/// The matrix itself: Σ d dᵀ/|d|² over the lines to the other sides of the faces, with the normals of the faces on the patches `empty`
+/// in place of the lines to them.
+pub(crate) fn line_sums(m: &FvMesh, empty: &[bool], c: usize) -> [[f64; 3]; 3] {
     let mut a = [[0.0f64; 3]; 3];
     for &f in m.mesh.cell_faces(c) {
         match face_d(m, empty, c, f) {
@@ -144,7 +154,7 @@ fn factored(m: &FvMesh, empty: &[bool], c: usize) -> Option<([[f64; 3]; 3], f64)
             }
         }
     }
-    factor3(a)
+    a
 }
 
 enum FaceD {

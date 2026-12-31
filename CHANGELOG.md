@@ -66,6 +66,42 @@ format or the command layer. The Windows package carries the newest version's no
   with the body, the flow of the step before the last stayed on the faces as they had been. Water in a full box that turned by 57° with its whole
   mesh came 1.3 m/s out of step with the box, and cells held up to 38 % too much or too little of it. Now it stays within 1.4 mm/s. The faster a
   body turned, the more it met; bodies that only rise and sink never did.
+- **Water that meets air gets the push that it should.** Between a cell of water and one of air the solver took the way between their centres as
+  if all of it were air. The last cell of water got about half of its push, and the pressure in the water was that of a surface half a cell off.
+  Waves lost height and ran too fast, steep vortices went flat, and a body that hits water met too much force. Now water and air count with
+  their share of the way each. Regular waves along a tank with 50 cells per wavelength lose 3 % of their height instead of 6, and a standing wave
+  on 64 cells dies out at a seventh of the rate. The force on a wedge that enters water at constant speed is within 2 % of the exact one on 60 to 180 cells
+  a side (before 4 to 6 % over it), and the wedge of the drop test meets 2 to 9 % more than the measured force instead of 15 to 18. Every run with a
+  free surface moves, on the graphics card too.
+- **Spray and thin films fall, and bubbles rise.** Water spread thinly in the air had no weight: in cells that held a tenth of water it hung where it was, and
+  with a third it fell at two thirds of its speed. The solver weighed it from a level plane through a cell and its neighbours above and below, which
+  lies below every centre there. Now the water of each cell lies at the bottom of that cell. Spray falls with 97 to 100 % of its
+  weight, and air that is stirred into water comes out of it again: a basin that filled through an open side kept 3 cm of it for good. Still
+  water stays as still as before, on cells that lean too.
+- **The waves of a thick liquid die out at the right rate with the full viscous stress at the surface.** With that option on, a standing wave died out
+  10 % too slowly on fine cells, because a cell on the surface took the slip between liquid and gas for a shear. Now it is within 1.5 % of
+  the exact answer on 16 to 128 cells per wavelength. Runs without the option do not change by this.
+- **A very thick liquid over very thin cells is no longer lost.** A dam of a liquid of 100 Pa·s on a slippery floor with cells a tenth of a millimetre high ran
+  away within six steps. The way between liquid and gas, above, was the cause. Now it spreads as it does without those cells, to within 2 %.
+- **A jet of oil beside very thin cells goes on as it should.** The thin layers at the walls of a nozzle end on a wall where the mesh takes them on into the
+  jet. Beside cells 10 µm thin a jet of oil of 1 m/s was thrown about at 5 m/s, and the run was lost where those cells lean. Now it stays under 1.2 m/s.
+  Water and other thin liquids were never touched by this.
+- **Water keeps its speed along walls that its cells lean on.** The push of a wall came out short, or too large, where the sides of the cells beside it do not
+  stand square to it, and beside polygons. A whirl round a shaft, on cells that lean by 30°, lost a third of its speed at the shaft in a twentieth of
+  a second, and is now within 3 %. Water in a box that is pushed goes with the box to within half a per cent on every shape of cell.
+- **Water that leaves through a side with a given speed takes its own speed with it.** A stream that goes along that side, where the side says nothing of
+  it, piled up in the last row of cells and went five times as fast there. And where the speed at an inlet grows, as with a wave maker or a gust, the
+  first cells keep pace with it: they got half of the gain.
+- **Water that rises from a floor, or falls along a wall, keeps its own speed.** A wall holds back a layer of water that is far thinner than most cells, but the
+  solver took the wall's own speed for the slope of the flow in the whole cell beside it. What left through the top of that cell got half as much speed again. Where
+  water meets a wall head on, the cells along the wall were 22 % of the stream's speed off; now it is 0.2 %, as on a wall without friction. The front of
+  a dam break follows the measured one more closely while it is deep (within 2.4 % instead of 3.5 on 16 cells across the dam), and runs 2 to 8 % ahead
+  of it later, where the film is too thin for the cells to see the floor's friction. Layers that the cells do resolve keep their slopes.
+- **A filter, a net or plants under a free surface take their whole pressure drop.** They held back the water in the cells that they fill, and where
+  they end half of that was lost. So a tight filter took 3 to 5 % too little of the pressure, and in a stream of 1 m/s the cells at its ends were 1.3 to 2.7 m/s
+  off. Now they act on the faces between the cells, as the pressure does: the pressure drop is right on every shape of cell, the stream stays even, and
+  water that seeps through a dam is within 0.3 % of the exact flow. The advisor no longer asks for finer cells in such a filter when the run has a free
+  surface.
 
 ## [0.14.0] – 2026-12-29
 

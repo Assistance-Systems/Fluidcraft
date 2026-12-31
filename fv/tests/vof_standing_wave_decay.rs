@@ -26,12 +26,10 @@
 //!
 //! **The viscous stress at the interface.** The baseline (the solver's default) takes the viscous force as
 //! ∇·(μ ∇u) and leaves out ∇·(μ (∇u)ᵀ), which at the interface halves the normal viscous stress that
-//! damps the wave: its decay rate is 36 % too low at 32 cells per wavelength. With `Settings::full_viscous_stress`
+//! damps the wave: its decay rate is 43 % too low at 32 cells per wavelength. With `Settings::full_viscous_stress`
 //! on (the case's `full_viscous_stress`, `fv/src/vof/inter/stress.rs`) the wave is run against the exact
-//! values: −2.1 % in the decay rate and +0.38 % in the frequency at 32 cells (the quick test), −10.4 % and
-//! +0.56 % at 64 (workstation), −10.0 % and +0.43 % at 128, +30 % and +5.1 % at 16. The case stays *partial*: on fine
-//! meshes the decay rate settles 10 % too low, which is not understood, and the agreement at 32 cells is helped by the
-//! interface-capturing scheme's own damping (see the README of the case and `docs/models/free-surface-viscous-stress.md`).
+//! values: +0.6 % in the decay rate and −1.4 % in the frequency at 32 cells (the quick test), −0.5 % and
+//! −0.4 % at 64 (workstation), 0.0 % and −0.2 % at 128, +1.5 % and −3.8 % at 16.
 #![allow(clippy::needless_range_loop)]
 
 use fluidcraft_fv::turbulence::{des, les, Inflow, Model, WallTreatment};
@@ -614,11 +612,16 @@ fn analyse(label: &str, r: &Run) -> Fit {
     f
 }
 
-/// The baseline at three resolutions (a diagnostic: not asserted).
+/// The resolutions of a diagnostic run, in cells per wavelength: 16, 32 and 64, or `STANDING_WAVE_CELLS=16,128`.
+fn resolutions() -> Vec<usize> {
+    std::env::var("STANDING_WAVE_CELLS").map_or(vec![16, 32, 64], |v| v.split(',').map(|x| x.trim().parse().expect("a number of cells")).collect())
+}
+
+/// The baseline at three resolutions, or those of [`resolutions`] (a diagnostic: not asserted).
 #[test]
 #[ignore = "diagnostic, about 2 minutes"]
 fn the_baseline_at_three_resolutions() {
-    for n in [16, 32, 64] {
+    for n in resolutions() {
         let r = run(n, None, T_END, 0.005);
         analyse(&format!("no model, {n} cells per wavelength"), &r);
     }
@@ -641,30 +644,27 @@ fn with_full_stress_converged(s: &mut Settings) {
     s.outer_iterations = 3;
 }
 
-/// Decay rate of the wave on 32 cells per wavelength, over the exact one: measured −2.1 % (the default off: −36.4 %).
-const TOL_STRESS_DECAY_32: f64 = 0.05;
-/// Angular frequency on 32 cells per wavelength, over the exact one: measured +0.38 % (off: +1.2 %).
-const TOL_STRESS_FREQUENCY_32: f64 = 0.01;
-/// Decay rate on 64 cells per wavelength: measured −10.4 % (−9.6 % with the coupling converged; off: −44.6 %). What is left is not
-/// understood: the interface-capturing scheme damps a wave of this steepness by about 14 % of the viscous rate, so the stress alone would be
-/// about 24 % short (see the README of the case). The solver gave −14.3 % and a frequency 3.2 % too low while the friction of a thick liquid came
-/// late in a step (`fluidcraft_fv::vof::inter`, friction), and these bounds were 20 % and 5 %.
-const TOL_STRESS_DECAY_64: f64 = 0.13;
-/// Angular frequency on 64 cells per wavelength: measured +0.56 % (+0.17 % with the coupling converged; off: +1.4 %).
-const TOL_STRESS_FREQUENCY_64: f64 = 0.015;
+/// Decay rate of the wave on 32 cells per wavelength, over the exact one: measured +0.6 % (the default off: −43 %).
+const TOL_STRESS_DECAY_32: f64 = 0.02;
+/// Angular frequency on 32 cells per wavelength, over the exact one: measured −1.4 % (off: −0.2 %).
+const TOL_STRESS_FREQUENCY_32: f64 = 0.02;
+/// Decay rate on 64 cells per wavelength: measured −0.5 %. It was 10 % too low while a cell on the surface took the slip between the two fluids
+/// for a shear (`fluidcraft_fv::vof::inter`, stress), and the bound was 13 %.
+const TOL_STRESS_DECAY_64: f64 = 0.02;
+/// Angular frequency on 64 cells per wavelength: measured −0.4 %.
+const TOL_STRESS_FREQUENCY_64: f64 = 0.01;
 
 /// The wave with the full viscous stress at the interface at three resolutions, the default coupling and the converged one, against the
 /// baseline of [`the_baseline_at_three_resolutions`] (a diagnostic: not asserted).
 ///
-/// `STANDING_WAVE_CELLS=16,32` picks the resolutions (default 16, 32, 64); `STANDING_WAVE_COUPLING=default` or `converged` picks one of the two
+/// The resolutions are those of [`resolutions`]; `STANDING_WAVE_COUPLING=default` or `converged` picks one of the two
 /// couplings (default both); `STANDING_WAVE_DT_MS=2.5` picks the largest time step in milliseconds (default 5).
 #[test]
 #[ignore = "diagnostic, about 15 minutes"]
 fn the_full_viscous_stress_at_three_resolutions() {
-    let cells: Vec<usize> = std::env::var("STANDING_WAVE_CELLS").map_or(vec![16, 32, 64], |v| v.split(',').map(|x| x.trim().parse().expect("a number of cells")).collect());
     let coupling = std::env::var("STANDING_WAVE_COUPLING").unwrap_or_default();
     let dt = std::env::var("STANDING_WAVE_DT_MS").map_or(0.005, |v| 1e-3 * v.trim().parse::<f64>().expect("a time step in milliseconds"));
-    for n in cells {
+    for n in resolutions() {
         if coupling != "converged" {
             let r = run_with(n, None, T_END, dt, &with_full_stress);
             analyse(&format!("full viscous stress, {n} cells per wavelength"), &r);
@@ -677,7 +677,7 @@ fn the_full_viscous_stress_at_three_resolutions() {
 }
 
 /// The quick run: with the full viscous stress at the interface the wave on 32 cells per wavelength decays at the exact rate and frequency to
-/// within a few per cent (without it: 36 % too slowly), the interface keeps its volume and the fit of the damped cosine is as good as the baseline's.
+/// within 2 % (without it: 43 % too slowly), the interface keeps its volume and the fit of the damped cosine is as good as the baseline's.
 #[test]
 fn the_full_viscous_stress_gives_the_viscous_decay_of_the_wave_at_32_cells() {
     let r = run_with(32, None, T_END, 0.005, &with_full_stress);

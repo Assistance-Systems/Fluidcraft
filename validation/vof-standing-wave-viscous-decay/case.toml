@@ -25,7 +25,7 @@ cells_per_wavelength = 64
 
 [harness]
 solver = "vof"
-status = "partial"   # with the full viscous stress at the interface on the decay rate is within 2.2 % at 32 cells per wavelength but 9 to 14 % low at 64 and 31 % high at 16 (README)
+status = "verified"
 work_package = "VAL-VOF-DAMP"
 tests = "Decay rate and frequency of a small standing wave in a closed two-phase tank against the exact viscous solution (Lamb, Chandrasekhar), with the full viscous stress at the interface on, and model off and with LES, DES, DDES, IDDES, SAS and interface damping on"
 doc = ""

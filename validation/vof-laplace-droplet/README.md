@@ -38,7 +38,7 @@ velocity is zero. No uncertainty; reference.csv lists the jump and the curvature
 
 ## Results
 From the smoke test on 40 × 40 cells (`-- --nocapture` prints them): Δp = 3.94 Pa (equal
-densities) and 3.95 Pa (ratio 1000) against 4 Pa, 1.6 % and 1.4 % low; the mean curvature 0.9 %
+densities) and 3.94 Pa (ratio 1000) against 4 Pa, both 1.6 % low; the mean curvature 0.9 %
 and 1.1 % low; the spurious currents at a capillary number of about 5·10⁻⁴; the drop's volume
 kept to 10⁻⁶.
 
@@ -46,16 +46,16 @@ The grid study, at the density ratio of 1000 after 0.2 s:
 
 | Cells across the radius | Δp, Pa | from σ/R = 4 Pa | spurious currents, μU/σ |
 |---|---|---|---|
-| 5 | 4.061 | +1.5 % | 6.2·10⁻⁴ |
-| 10 | 3.946 | −1.4 % | 1.6·10⁻⁴ |
-| 20 | 3.914 | −2.2 % | 3.5·10⁻⁴ |
-| 40 | 3.903 | −2.4 % | 4.1·10⁻⁴ |
+| 5 | 4.052 | +1.3 % | 0.35·10⁻⁴ |
+| 10 | 3.935 | −1.6 % | 0.8·10⁻⁴ |
+| 20 | 3.910 | −2.3 % | 1.9·10⁻⁴ |
+| 40 | 3.903 | −2.4 % | 2.5·10⁻⁴ |
 
 The jump does not converge to σ/R: the steps between the grids get smaller, but towards a value
 about 2.5 % low. The likely reason, not looked into, is the smoothing of the volume fraction
 that the curvature is taken from: a fixed number of passes over the neighbouring cells, so a
-finer grid does not make it smoother. The currents are small on every grid but do not fall with
-the cells either, and 0.2 s is short for this drop, whose own time √(ρR³/σ) is 4 s: they may
+finer grid does not make it smoother. The currents are small on every grid but grow a little as
+the cells get smaller, and 0.2 s is short for this drop, whose own time √(ρR³/σ) is 4 s: they may
 still grow.
 
 ## Tolerances

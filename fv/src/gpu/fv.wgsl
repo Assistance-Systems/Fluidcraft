@@ -822,6 +822,9 @@ fn k_conv_bnd(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgrou
     var src = real(0);
     if (kind == K_EMPTY) {
         // nothing crosses
+    } else if (kind == K_FIXED && fl > real(0) && bc_grad(f) > real(0)) {
+        // (the value given is that of what comes in)
+        a = fl;
     } else if (kind == K_FIXED) {
         src = -fl * ib[i];
     } else if (fl >= real(0)) {
@@ -1031,6 +1034,8 @@ fn k_plain_src(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgro
         var src = real(0);
         if (kind == K_EMPTY) {
             // nothing crosses
+        } else if (kind == K_FIXED && fl > real(0) && bc_grad(f) > real(0)) {
+            // (the value given is that of what comes in)
         } else if (kind == K_FIXED) {
             src = -fl * ib[i];
         } else if (fl >= real(0)) {
