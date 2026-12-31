@@ -7,6 +7,7 @@
 
 use crate::{Facts, SolverKind};
 use fluidcraft_case::blades::{LEAST_POINTS, THIN_AEROFOIL_CD, WIDTH_CELLS};
+use fluidcraft_case::units::{range, In};
 use fluidcraft_case::{Issue, NodePath};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -107,14 +108,15 @@ fn disk_cells(b: &BladeFacts, node: &NodePath, what: &str, v: &mut Vec<Issue>) {
         Issue::info(
             node.clone(),
             format!(
-                "{what} gets cells of {h:.3} m from mesh \"{mesh}\", about {radial:.0} along its radius: the tip loss takes the blades' load from nearly full to zero over about the outer fifth of the radius, which then falls in {:.0} cells",
-                radial / 5.0
+                "{what} gets cells of {h:.3} from mesh \"{mesh}\", about {radial:.0} along its radius: the tip loss takes the blades' load from nearly full to zero over about the outer fifth of the radius, which then falls in {:.0} cells",
+                radial / 5.0,
+                h = In(h, "m")
             ),
         )
         .rule("bp.blade.cells")
         .hint(format!(
-            "give mesh \"{mesh}\" a refinement zone around the disk (a cylinder a little larger than it) with cells of at most {:.3} m, 20 along the radius",
-            b.radius / DISK_CELLS_ALONG_RADIUS
+            "give mesh \"{mesh}\" a refinement zone around the disk (a cylinder a little larger than it) with cells of at most {:.3}, 20 along the radius",
+            In(b.radius / DISK_CELLS_ALONG_RADIUS, "m")
         )),
     );
 }
@@ -129,12 +131,12 @@ fn line_cells(b: &BladeFacts, node: &NodePath, what: &str, v: &mut Vec<Issue>) {
     v.push(
         Issue::warning(
             node.clone(),
-            format!("{what} gets cells of {h:.3} m from mesh \"{mesh}\", about {radial:.0} along its radius: too few to carry the blades' loading and their tip vortices"),
+            format!("{what} gets cells of {h:.3} from mesh \"{mesh}\", about {radial:.0} along its radius: too few to carry the blades' loading and their tip vortices", h = In(h, "m")),
         )
         .rule("bp.line.cells")
         .hint(format!(
-            "give mesh \"{mesh}\" a refinement zone around the rotor and its near wake with cells of at most {:.3} m (30 along the radius, as Troldborg 2008 used; at least {LINE_CELLS_ALONG_RADIUS:.0})",
-            b.radius / 30.0
+            "give mesh \"{mesh}\" a refinement zone around the rotor and its near wake with cells of at most {:.3} (30 along the radius, as Troldborg 2008 used; at least {LINE_CELLS_ALONG_RADIUS:.0})",
+            In(b.radius / 30.0, "m")
         )),
     );
 }
@@ -153,10 +155,13 @@ fn time_step(f: &Facts, b: &BladeFacts, node: &NodePath, what: &str, v: &mut Vec
     let want = h / tip;
     let mut i = Issue::warning(
         node.clone(),
-        format!("{what}'s blade tips move {cells:.1} cells of mesh \"{mesh}\" ({h:.3} m) per time step of {dt:.3e} s, so its lines jump over cells as they turn"),
+        format!("{what}'s blade tips move {cells:.1} cells of mesh \"{mesh}\" ({h:.3}) per time step of {dt:.3e} s, so its lines jump over cells as they turn", h = In(h, "m")),
     )
     .rule("bp.line.time_step")
-    .hint(format!("take a time step of at most {want:.3e} s, one cell over the tip speed Ω R ({tip:.3} m/s), or leave the time step to FluidCraft, which takes that"));
+    .hint(format!(
+        "take a time step of at most {want:.3e} s, one cell over the tip speed Ω R ({tip:.3}), or leave the time step to FluidCraft, which takes that",
+        tip = In(tip, "m/s")
+    ));
     if let Some(p) = &f.physics {
         i = i.fix(format!("Set the time step to {want:.3e} s"), "value.set", json!({"node": format!("physics/{}", p.name), "field": "time_step", "value": want}));
     }
@@ -175,9 +180,8 @@ fn width(b: &BladeFacts, node: &NodePath, what: &str, v: &mut Vec<Issue>) {
     let n = eps / h;
     let chord = if b.chord > 0.0 {
         format!(
-            ". The best ε for the blade alone is 0.14 to 0.25 of its chord (Martínez-Tossas et al. 2017), here {:.3} to {:.3} m, which would take cells half that size",
-            0.14 * b.chord,
-            0.25 * b.chord
+            ". The best ε for the blade alone is 0.14 to 0.25 of its chord (Martínez-Tossas et al. 2017), here {}, which would take cells half that size",
+            range(0.14 * b.chord, "to", 0.25 * b.chord, "m", |x| format!("{x:.3}"))
         )
     } else {
         String::new()
@@ -186,16 +190,16 @@ fn width(b: &BladeFacts, node: &NodePath, what: &str, v: &mut Vec<Issue>) {
         v.push(
             Issue::warning(
                 node.clone(),
-                format!("{what}'s Gaussian width ε = {eps:.3e} m is {n:.1} cells of mesh \"{mesh}\": below 2 cells the loading along the blade oscillates"),
+                format!("{what}'s Gaussian width ε = {eps:.3e} is {n:.1} cells of mesh \"{mesh}\": below 2 cells the loading along the blade oscillates", eps = In(eps, "m")),
             )
             .rule("bp.line.width")
-            .hint(format!("widen ε to at least {:.3e} m (2 cells), or leave it to FluidCraft{chord}", WIDTH_CELLS * h)),
+            .hint(format!("widen ε to at least {:.3e} (2 cells), or leave it to FluidCraft{chord}", In(WIDTH_CELLS * h, "m"))),
         );
     } else if n > MOST_WIDTH_CELLS * 1.05 {
         v.push(
-            Issue::info(node.clone(), format!("{what}'s Gaussian width ε = {eps:.3e} m is {n:.1} cells of mesh \"{mesh}\": its force is smeared wider than the mesh needs, which smooths the blade's loading and thickens its wake"))
+            Issue::info(node.clone(), format!("{what}'s Gaussian width ε = {eps:.3e} is {n:.1} cells of mesh \"{mesh}\": its force is smeared wider than the mesh needs, which smooths the blade's loading and thickens its wake", eps = In(eps, "m")))
                 .rule("bp.line.width")
-                .hint(format!("narrow ε towards 2 cells ({:.3e} m), or leave it to FluidCraft{chord}", WIDTH_CELLS * h)),
+                .hint(format!("narrow ε towards 2 cells ({:.3e}), or leave it to FluidCraft{chord}", In(WIDTH_CELLS * h, "m"))),
         );
     }
 }
@@ -221,8 +225,10 @@ fn points(b: &BladeFacts, node: &NodePath, what: &str, v: &mut Vec<Issue>) {
             Issue::warning(
                 node.clone(),
                 format!(
-                    "{what}'s {n} points are {dr:.3e} m apart, more than its Gaussian width ε = {eps:.3e} m: its force ripples along the blade between them, by about {:.0} %",
-                    100.0 * ripple
+                    "{what}'s {n} points are {dr:.3e} apart, more than its Gaussian width ε = {eps:.3e}: its force ripples along the blade between them, by about {:.0} %",
+                    100.0 * ripple,
+                    dr = In(dr, "m"),
+                    eps = In(eps, "m")
                 ),
             )
             .rule("bp.line.points")

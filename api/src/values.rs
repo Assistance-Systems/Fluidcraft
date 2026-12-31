@@ -9,7 +9,7 @@
 //! covered without new code.
 
 use fluidcraft_case::setup::Setup;
-use fluidcraft_case::units::{Dim, Quantity};
+use fluidcraft_case::units::{written, Dim, Quantity};
 use serde_json::{json, Value};
 
 /// Field names with a known dimension, for unit-aware input.
@@ -1160,7 +1160,7 @@ pub fn report_rows(case: &fluidcraft::case::Case, ctx: Option<&fluidcraft::case:
         };
         let (auto, explain) = match area {
             RefArea::Auto => (true, format!("The reference area A in ½ ρ U² A, {}, is automatic: {rule}, {why}.", shown(a, "m²"))),
-            RefArea::Value(v) => (false, format!("The reference area, {} m², was set by you; reset it to take {rule} again.", crate::labels::num(*v))),
+            RefArea::Value(v) => (false, format!("The reference area, {}, was set by you; reset it to take {rule} again.", written(*v, "m²", crate::labels::num))),
             RefArea::Report { report } => {
                 (false, format!("The reference area comes from the Frontal area report \"{report}\" ({}); reset it to take {rule} again.", shown(a, "m²")))
             }

@@ -14,6 +14,7 @@ use crate::geometry::{Grid, V3};
 use crate::lattice::{Lat, C, C27};
 use crate::refine::{self, Region};
 use crate::solver::{self, Face, Obstacle, BODY, FLUID, PRES, VEL, WALL};
+use fluidcraft_case::units::{point, In};
 use fluidcraft_mesh::quality::{self, Metric};
 use fluidcraft_mesh::{PatchKind, PolyMesh};
 use rayon::prelude::*;
@@ -412,7 +413,7 @@ impl MeshDisplay for LatticeMesh {
             ("Velocity set".into(), format!("D3Q{}", self.q)),
             ("Grid".into(), format!("{} × {} × {}", d[0], d[1], d[2])),
             ("Cells".into(), format!("{:.3} M", total as f64 / 1e6)),
-            ("Cell size".into(), format!("{:.4e} m", g.dx)),
+            ("Cell size".into(), format!("{:.4e}", In(g.dx, "m"))),
             ("Solid cells".into(), "voxelised: cell centre inside the part".into()),
             ("Walls".into(), "interpolated bounce-back".into()),
             ("Sponge width".into(), format!("{} cells", self.sponge_width)),
@@ -423,7 +424,7 @@ impl MeshDisplay for LatticeMesh {
             v.push(("Refinement".into(), format!("{} levels inside the coarse grid", self.finer.len())));
             for (l, f) in self.finer.iter().enumerate() {
                 let fd = f.grid.dims();
-                v.push((format!("Level {}", l + 1), format!("{} × {} × {}, cell size {:.4e} m", fd[0], fd[1], fd[2], f.grid.dx)));
+                v.push((format!("Level {}", l + 1), format!("{} × {} × {}, cell size {:.4e}", fd[0], fd[1], fd[2], In(f.grid.dx, "m"))));
             }
         }
         v
@@ -436,7 +437,7 @@ impl MeshDisplay for LatticeMesh {
         let p = g.center(c[0], c[1], c[2]);
         let k = self.kinds()[kind[i] as usize].name.clone();
         let lv = if self.finer.is_empty() { String::new() } else { format!("level {l}, ") };
-        format!("{lv}cell ({}, {}, {}) at ({:.4}, {:.4}, {:.4}) m: {k}", c[0], c[1], c[2], p[0], p[1], p[2])
+        format!("{lv}cell ({}, {}, {}) at {}: {k}", c[0], c[1], c[2], point(p, "m", |x| format!("{x:.4}")))
     }
 }
 
@@ -689,13 +690,11 @@ impl MeshDisplay for PolyMesh {
         let names = ["tetrahedron", "pyramid", "prism", "hexahedron", "polyhedron"];
         let x = self.cell_centres()[c];
         format!(
-            "cell {c}: {} with {} faces, volume {:.3e} m³, centre ({:.4}, {:.4}, {:.4}) m",
+            "cell {c}: {} with {} faces, volume {:.3e} m³, centre {}",
             names[poly_shape(self, c) as usize],
             self.cell_faces(c).len(),
             self.cell_volumes()[c],
-            x[0],
-            x[1],
-            x[2]
+            point(x, "m", |x| format!("{x:.4}"))
         )
     }
 }

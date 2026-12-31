@@ -17,7 +17,7 @@ use eframe::egui::{self, RichText};
 use fluidcraft::case::Case;
 use fluidcraft::buildings::Crop;
 use fluidcraft::parts::{file_has_unit, is_step, Axis, LengthUnit, Part, PartSource, Pivot, Placement};
-use fluidcraft_case::units::Dim;
+use fluidcraft_case::units::{range, Dim, In};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
@@ -216,12 +216,15 @@ pub fn show(ui: &mut egui::Ui, case: &Case, name: &str, draft: &mut Draft, surfa
                     match crop {
                         None => "no".to_string(),
                         Some(Crop::Degrees([w, s, e, n])) => format!("{w}° to {e}° east, {s}° to {n}° north"),
-                        Some(Crop::Metres([x0, y0, x1, y1])) => format!("{x0} to {x1} m east, {y0} to {y1} m north"),
+                        Some(Crop::Metres([x0, y0, x1, y1])) => {
+                            let m = |a: f64, b: f64| range(a, "to", b, "m", |x| x.to_string());
+                            format!("{} east, {} north", m(*x0, *x1), m(*y0, *y1))
+                        }
                     },
                 );
                 ui.end_row();
                 row(ui, "Heights");
-                told(ui, format!("{level_height} m a level, {default_height} m where the map says neither"));
+                told(ui, format!("{} a level, {} where the map says neither", In(*level_height, "m"), In(*default_height, "m")));
                 ui.end_row();
             }
             (PartSource::Parametric { design, parameters, bodies }, PartSource::Parametric { parameters: was, .. }) => {

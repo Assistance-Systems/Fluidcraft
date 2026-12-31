@@ -7,6 +7,7 @@
 //! latest run's `mooring.csv`.
 
 use crate::{Facts, SolverKind};
+use fluidcraft_case::units::force;
 use fluidcraft_case::{Issue, NodePath};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -86,15 +87,6 @@ fn short(x: f64) -> String {
         format!("{x:.2}")
     } else {
         format!("{x:.2e}")
-    }
-}
-
-/// A force in N, kN or MN.
-fn force(n: f64) -> String {
-    match n.abs() {
-        a if a >= 1e6 => format!("{:.3} MN", n / 1e6),
-        a if a >= 1e3 => format!("{:.2} kN", n / 1e3),
-        _ => format!("{n:.1} N"),
     }
 }
 

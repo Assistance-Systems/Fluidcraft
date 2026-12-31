@@ -46,6 +46,7 @@
 use crate::droplets::{Liquid, VapourPressure, GAS_CONSTANT};
 use crate::issue::{Issue, NodePath};
 use crate::setup::{BoundaryKind, Continuum, Setup, ThermalBc, Time};
+use crate::units::In;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -772,8 +773,8 @@ pub fn issues(setup: &Setup, c: &Continuum, node: &NodePath) -> Vec<Issue> {
                 Issue::info(
                     node.clone(),
                     format!(
-                        "icing is on, but the gas, the walls and the liquid all start or are held above the freezing point ({:.2} K): no ice forms unless evaporation cools the film below it",
-                        tm
+                        "icing is on, but the gas, the walls and the liquid all start or are held above the freezing point ({:.2}): no ice forms unless evaporation cools the film below it",
+                        In(tm, "K")
                     ),
                 )
                 .rule("film.icing_no_freezing"),

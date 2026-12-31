@@ -34,6 +34,7 @@ use crate::{Facts, SolverKind};
 use fluidcraft_case::film::{regime, Impingement, LiquidFilm, Regime};
 use fluidcraft_case::particles::ParticleModel;
 use fluidcraft_case::setup::{Time, Turbulence};
+use fluidcraft_case::units::written;
 use fluidcraft_case::{Issue, NodePath};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -187,11 +188,11 @@ fn hot_walls(x: &FilmFacts, v: &mut Vec<Issue>) {
         let issue = Issue::warning(
             NodePath::new(&["regions", &w.region, &w.boundary]),
             format!(
-                "film wall \"{}\" is held at {} K, above the boiling point of the film's {} ({} K at 1 atm): liquid on it would boil, and droplets bounce off it on a cushion of vapour beyond the Leidenfrost point. {what}",
+                "film wall \"{}\" is held at {}, above the boiling point of the film's {} ({} at 1 atm): liquid on it would boil, and droplets bounce off it on a cushion of vapour beyond the Leidenfrost point. {what}",
                 w.boundary,
-                short(w.temperature),
+                written(w.temperature, "K", short),
                 l.name.to_lowercase(),
-                short(l.boiling_point)
+                written(l.boiling_point, "K", short)
             ),
         )
         .rule("bp.film.hot_wall")
@@ -215,10 +216,10 @@ fn splashing(x: &FilmFacts, node: &NodePath, v: &mut Vec<Issue>) {
     let Some((d, r)) = worst else { return };
     let what = if r == Regime::Splash { "part of their liquid would splash off as smaller droplets" } else { "they would bounce off" };
     let text = format!(
-        "the droplets of \"{}\" ({} µm, injected at {} m/s) would hit a wetted film wall head on with a Weber number of {}: {what} (Bai and Gosman 1995). The impingement regimes are off, so every droplet joins the film whole",
+        "the droplets of \"{}\" ({} µm, injected at {}) would hit a wetted film wall head on with a Weber number of {}: {what} (Bai and Gosman 1995). The impingement regimes are off, so every droplet joins the film whole",
         d.injector,
         short(d.diameter * 1e6),
-        short(d.speed),
+        written(d.speed, "m/s", short),
         short(d.weber)
     );
     let issue = if r == Regime::Splash { Issue::warning(node.clone(), text) } else { Issue::info(node.clone(), text) };
@@ -237,10 +238,10 @@ fn thickness(x: &FilmFacts, v: &mut Vec<Issue>) {
             Issue::warning(
                 NodePath::new(&["regions", &w.region, &w.boundary]),
                 format!(
-                    "the film on \"{}\" is {} mm thick where the cells next to the wall are {} mm high ({} %): the film is solved as a layer of the wall, and the gas flows through the liquid's share of the cell as if it were not there (keep the film below about {} % of those cells)",
+                    "the film on \"{}\" is {} thick where the cells next to the wall are {} high ({} %): the film is solved as a layer of the wall, and the gas flows through the liquid's share of the cell as if it were not there (keep the film below about {} % of those cells)",
                     w.boundary,
-                    short(h * 1e3),
-                    short(cell * 1e3),
+                    written(h * 1e3, "mm", short),
+                    written(cell * 1e3, "mm", short),
                     short(100.0 * h / cell),
                     short(100.0 * CELL_SHARE)
                 ),

@@ -8,7 +8,7 @@ use super::super::{text, Panel};
 use eframe::egui;
 use fluidcraft_case::porous::{twine_reynolds, ScreenModel, TWINE_RE_RANGE};
 use fluidcraft_case::setup::{BoundaryKind, Phases, ZoneShape};
-use fluidcraft_case::units::Dim;
+use fluidcraft_case::units::{Dim, In};
 use fluidcraft_case::zones::{PhysicsZone, PorousFit, ZoneModel};
 use serde_json::{json, Value};
 
@@ -142,7 +142,7 @@ impl Panel<'_> {
                 }
                 if let Some((nu, _, speed)) = fluid.filter(|f| f.2 > 0.0) {
                     let re = twine_reynolds(speed, n.twine_diameter, nu, n.sn());
-                    let mut t = egui::RichText::new(format!("{:.0} at the inlet speed {speed} m/s", re));
+                    let mut t = egui::RichText::new(format!("{:.0} at the inlet speed {speed}", re, speed = In(speed, "m/s")));
                     if n.screen == ScreenModel::KristiansenFaltinsen && !(TWINE_RE_RANGE.0..=TWINE_RE_RANGE.1).contains(&re) {
                         t = t.color(crate::preflight::ERR);
                     }

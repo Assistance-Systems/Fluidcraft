@@ -16,6 +16,7 @@
 
 use crate::provenance::Provenance;
 use crate::setup::ZoneShape;
+use crate::units::In;
 use serde::{Deserialize, Serialize};
 
 mod figures;
@@ -736,7 +737,9 @@ impl Fan {
 /// What is wrong with a hub of radius `hub` in the cylinder `shape`, if anything.
 fn hub_problem(hub: f64, shape: &ZoneShape) -> Option<String> {
     match shape {
-        ZoneShape::Cylinder { radius, .. } if hub >= *radius => Some(format!("the hub radius ({hub} m) must be smaller than the zone's radius ({radius} m)")),
+        ZoneShape::Cylinder { radius, .. } if hub >= *radius => {
+            Some(format!("the hub radius ({hub}) must be smaller than the zone's radius ({radius})", hub = In(hub, "m"), radius = In(*radius, "m")))
+        }
         _ => None,
     }
 }

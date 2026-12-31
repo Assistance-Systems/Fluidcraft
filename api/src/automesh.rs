@@ -5,6 +5,7 @@
 //! everywhere.
 
 use fluidcraft::case::{AutoMeshControls, Case, MeshKind, MeshLength, PolySource, SurfaceControl};
+use fluidcraft_case::units::{shown_in, In};
 use fluidcraft_case::{Resolved, Source};
 pub use fluidcraft_fv::auto_mesh::{AutoMesh, MeshPlan, QualitySummary};
 pub use fluidcraft_mesh::layers::LayerReport;
@@ -58,10 +59,13 @@ pub struct QualityRow {
     pub hint: &'static str,
 }
 
-/// A length for people: metres from 10 cm up, millimetres below that, micrometres below 0.1 mm.
+/// A length for people: metres from 10 cm up, millimetres below that, micrometres below 0.1 mm; or in the unit
+/// preferred for lengths.
 pub fn length(v: f64) -> String {
     let a = v.abs();
-    if a == 0.0 {
+    if shown_in("m") != "m" {
+        In(v, "m").to_string()
+    } else if a == 0.0 {
         "0 m".into()
     } else if a >= 100.0 {
         format!("{v:.0} m")

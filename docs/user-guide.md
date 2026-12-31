@@ -587,10 +587,10 @@ any number box > **Show speeds in** (lengths, forces, …) changes one kind. A b
 a box is in the unit shown; a number with a unit of its own (`36 km/h`) is always what it says. A
 report's own **Display unit** wins over the preferred one. A temperature in °C or °F counts from the
 zero of that unit, and how far one has moved is told in steps of it. The colour bar of a picture and
-the value under the pointer follow too; a displayer's **Display unit** gives it one of its own. Only what you
-see changes: values are stored and journaled in SI, and agents get reports in the unit that is shown,
-with its name. Agents use `units.get` (the units in force, an example
-and the choices for each kind) and `units.set` (`{"preset": "US"}`, or `{"quantity": "speed",
+the value under the pointer follow too; a displayer's **Display unit** gives it one of its own. So do the
+advice, the warnings and the questions before a run. Only what you see changes: values are stored and
+journaled in SI, and agents get reports in the unit that is shown, with its name. Agents use
+`units.get` (the units in force, an example and the choices for each kind) and `units.set` (`{"preset": "US"}`, or `{"quantity": "speed",
 "unit": "km/h"}`, with `"scope": "case"` for the case's own units); a preference is no undo step and
 has no journal entry. (STAR-CCM+: Tools > Units; Fluent: Set Units.)
 

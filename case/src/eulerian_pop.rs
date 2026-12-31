@@ -19,6 +19,7 @@
 //! Written from the papers cited, not from any CFD code.
 
 use crate::resolved::Resolved;
+use crate::units::In;
 use serde::{Deserialize, Serialize};
 
 /// Luo & Svendsen's (1996, *Theoretical model for drop and bubble breakup in turbulent
@@ -258,7 +259,7 @@ impl PopulationBalance {
             return Some("the smallest class's diameter must be above zero and below the largest's (m)".into());
         }
         if !(a <= d && d <= b) {
-            return Some(format!("the phase's diameter {d} m must lie between the smallest ({a} m) and the largest ({b} m) size class"));
+            return Some(format!("the phase's diameter {d} must lie between the smallest ({a}) and the largest ({b}) size class", d = In(d, "m"), a = In(a, "m"), b = In(b, "m")));
         }
         if let Breakup::LuoSvendsen { coefficient, beta } = self.breakup {
             if !(coefficient.is_finite() && coefficient > 0.0 && beta.is_finite() && beta > 0.0) {

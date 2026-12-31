@@ -20,7 +20,8 @@ use fluidcraft::parts::{LengthUnit, Part, PartSource};
 use fluidcraft::preflight::{level_of, set_level, Level};
 use fluidcraft_case::scene::DerivedPart;
 use fluidcraft_case::setup::{Phases, SetupKind};
-use fluidcraft_case::units::{self, Dim};
+pub(crate) use fluidcraft_case::units::shown;
+use fluidcraft_case::units::Dim;
 use fluidcraft_case::ObjectList;
 use serde::Serialize;
 use serde_json::Value;
@@ -596,16 +597,6 @@ pub(crate) fn part_value(key: &str) -> (String, &'static str) {
         "size" => (format!("size along {axis}"), "m"),
         "radius" | "length" => (kind.to_string(), "m"),
         _ => (key.replace('.', " "), ""),
-    }
-}
-
-/// A number in `unit` as it is shown: in the unit preferred for its kind, else as it is. One in
-/// kelvin is a temperature here, not a difference of two.
-pub(crate) fn shown(v: f64, unit: &str) -> (f64, &str) {
-    let to = units::shown_in(unit);
-    match units::to_si(v, unit).and_then(|si| units::from_si(si, to)) {
-        Ok(x) if to != unit => (x, to),
-        _ => (v, unit),
     }
 }
 

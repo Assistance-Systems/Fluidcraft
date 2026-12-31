@@ -8,7 +8,7 @@ use crate::importdialog::Row;
 use crate::setupprops::{parse_in, show_in};
 use eframe::egui::{self, RichText};
 use fluidcraft::parts::{file_has_unit, LengthUnit};
-use fluidcraft_case::units::{self, parse_unit, Dim};
+use fluidcraft_case::units::{self, parse_unit, range, Dim, In};
 use serde_json::{json, Value};
 use std::path::Path;
 
@@ -232,7 +232,7 @@ fn of_map(file: &Path) -> Result<String, String> {
     let r = fluidcraft::buildings::read(file, &Default::default())?.report;
     let [w, d] = [0, 1].map(|a| r.max_m[a] - r.min_m[a]);
     let n = if r.buildings == 1 { "1 building".to_string() } else { format!("{} buildings", r.buildings) };
-    Ok(format!("{n} on {w:.0} × {d:.0} m, the tallest {:.0} m", r.tallest_m))
+    Ok(format!("{n} on {}, the tallest {:.0}", range(w, "×", d, "m", |x| format!("{x:.0}")), In(r.tallest_m, "m")))
 }
 
 /// The New case dialog.

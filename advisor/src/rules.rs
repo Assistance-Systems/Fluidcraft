@@ -6,6 +6,7 @@
 use crate::{Category, Facts, FvSource, RuleInfo, SolidFacts, SolverKind, Trend};
 use fluidcraft_case::regime::{gas_mach, recommend_turbulence, Regime, INCOMPRESSIBLE_BELOW_MACH, LAMINAR_BELOW_RE, SHOCKS_FROM_MACH, TURBULENT_BELOW_SHARE};
 use fluidcraft_case::setup::{Time, Turbulence, WallTreatment};
+use fluidcraft_case::units::{written, In};
 use fluidcraft_case::{room, Issue, NodePath, Severity};
 use serde_json::json;
 
@@ -2223,9 +2224,9 @@ fn seconds(t: f64) -> String {
 
 fn metres(x: f64) -> String {
     if x >= 0.1 {
-        format!("{x:.2} m")
+        format!("{x:.2}", x = In(x, "m"))
     } else {
-        format!("{:.1} mm", x * 1000.0)
+        format!("{:.1}", In(x * 1000.0, "mm"))
     }
 }
 
@@ -2257,7 +2258,7 @@ fn compressibility(f: &Facts, v: &mut Vec<Issue>) {
             v.push(
                 Issue::warning(
                     physics_node(&s.physics),
-                    format!("the free stream is at Mach {m:.2} ({:.0} m/s): far below the speed of sound a density-based solver converges slowly and smears the pressure", s.speed.abs()),
+                    format!("the free stream is at Mach {m:.2} ({:.0}): far below the speed of sound a density-based solver converges slowly and smears the pressure", In(s.speed.abs(), "m/s")),
                 )
                 .rule("bp.physics.density_based_at_low_mach")
                 .hint("Below Mach 0.3 (about 100 m/s in air) the density hardly changes: pick a finite-volume RANS solver, which is pressure based, and make the free stream a velocity inlet."),
@@ -2270,7 +2271,7 @@ fn compressibility(f: &Facts, v: &mut Vec<Issue>) {
         return;
     }
     let gas = if s.fluid.eq_ignore_ascii_case("air") { "in air at 15 °C".to_string() } else { format!("in \"{}\", taken as air at 15 °C", s.fluid) };
-    let at = format!("the flow is at Mach {m:.2} ({:.0} m/s {gas})", s.speed.abs());
+    let at = format!("the flow is at Mach {m:.2} ({:.0} {gas})", In(s.speed.abs(), "m/s"));
     let this = if f.solver == SolverKind::Lbm { "the lattice Boltzmann solver" } else { "the pressure-based solver" };
     // below Mach 0.7 the result is a first look; from it, it is not the real flow
     let (rule, mut text, hint) = if m < SHOCKS_FROM_MACH {
@@ -2329,8 +2330,10 @@ fn constant_viscosity(f: &Facts, v: &mut Vec<Issue>) {
         Issue::warning(
             NodePath::new(&["materials", &material.name]),
             format!(
-                "the viscosity of \"{}\" is the same at every temperature, but at Mach {m:.1} the gas by the walls heats up towards {t0:.0} K, where air is {ratio:.1} times as viscous as at {t:.0} K: friction and wall heat flux come out too low",
-                material.name
+                "the viscosity of \"{}\" is the same at every temperature, but at Mach {m:.1} the gas by the walls heats up towards {:.0}, where air is {ratio:.1} times as viscous as at {:.0}: friction and wall heat flux come out too low",
+                material.name,
+                In(t0, "K"),
+                In(t, "K")
             ),
         )
         .rule("bp.physics.constant_viscosity_compressible")
@@ -2502,9 +2505,9 @@ fn rheology(f: &Facts, v: &mut Vec<Issue>) {
                 Issue::warning(
                     mat.clone(),
                     format!(
-                        "the regularisation of \"{name}\" (m = {} s) is weak: at half its yield stress ({} Pa) the fluid still flows at about {} 1/s, {:.1} % of the shear rate at which it yields",
+                        "the regularisation of \"{name}\" (m = {} s) is weak: at half its yield stress ({}) the fluid still flows at about {} 1/s, {:.1} % of the shear rate at which it yields",
                         sci(m),
-                        sci(0.5 * tau_y),
+                        written(0.5 * tau_y, "Pa", sci),
                         sci(0.5 / m),
                         100.0 * 0.5 / (m * gy)
                     ),
@@ -2518,9 +2521,9 @@ fn rheology(f: &Facts, v: &mut Vec<Issue>) {
                 Issue::info(
                     mat.clone(),
                     format!(
-                        "{:.0} % of the cells stay below the yield stress of \"{name}\": there the regularised fluid creeps instead of standing still or moving as a plug. Read those regions from the stress (the viscosity × shear rate below {} Pa), and check that the results hold with a larger regularisation",
+                        "{:.0} % of the cells stay below the yield stress of \"{name}\": there the regularised fluid creeps instead of standing still or moving as a plug. Read those regions from the stress (the viscosity × shear rate below {}), and check that the results hold with a larger regularisation",
                         100.0 * share,
-                        sci(tau_y)
+                        written(tau_y, "Pa", sci)
                     ),
                 )
                 .rule("bp.physics.yield_stress_regularisation"),
@@ -2639,8 +2642,11 @@ fn waves(f: &Facts, v: &mut Vec<Issue>) {
     if let WaveSpec::Regular { theory, current, .. } = &w.wave {
         if height >= 0.9 * hb {
             v.push(
-                Issue::warning(node.clone(), format!("the wave is {:.0} % of the highest possible wave ({:.2} m) for this period and depth; it may break", 100.0 * height / hb, hb))
-                    .rule("bp.waves.breaking"),
+                Issue::warning(
+                    node.clone(),
+                    format!("the wave is {:.0} % of the highest possible wave ({:.2}) for this period and depth; it may break", 100.0 * height / hb, In(hb, "m")),
+                )
+                .rule("bp.waves.breaking"),
             );
         } else if let (Some(th), Ok(r)) = (theory, recommend(height, period, depth, *current, 0.02, w.g)) {
             let err = r.errors.iter().find(|(t, _)| t == th).and_then(|(_, e)| *e);
@@ -2660,15 +2666,25 @@ fn waves(f: &Facts, v: &mut Vec<Issue>) {
         let per_length = lambda / along;
         if per_length < 60.0 {
             v.push(
-                Issue::warning(node.clone(), format!("{per_length:.0} cells per wave length ({:.2} m cells, λ = {lambda:.1} m); about 80 keeps the wave from losing height", along))
-                    .rule("bp.waves.cells_per_length"),
+                Issue::warning(
+                    node.clone(),
+                    format!(
+                        "{per_length:.0} cells per wave length ({:.2} cells, λ = {lambda:.1}); about 80 keeps the wave from losing height",
+                        In(along, "m"),
+                        lambda = In(lambda, "m")
+                    ),
+                )
+                .rule("bp.waves.cells_per_length"),
             );
         }
         let per_height = height / up;
         if per_height < 8.0 {
             v.push(
-                Issue::warning(node.clone(), format!("{per_height:.0} cells over the wave height ({:.3} m cells, H = {height:.2} m); about 10–20 keep the crest sharp", up))
-                    .rule("bp.waves.cells_per_height"),
+                Issue::warning(
+                    node.clone(),
+                    format!("{per_height:.0} cells over the wave height ({:.3} cells, H = {height:.2}); about 10–20 keep the crest sharp", In(up, "m"), height = In(height, "m")),
+                )
+                .rule("bp.waves.cells_per_height"),
             );
         }
     }
@@ -2677,14 +2693,21 @@ fn waves(f: &Facts, v: &mut Vec<Issue>) {
         let want = if z.inlet { 1.0 } else { 1.5 };
         match z.length {
             None if !z.inlet => v.push(
-                Issue::warning(zn, format!("boundary \"{}\" reflects the waves: add an absorbing zone of two wave lengths ({:.1} m)", z.boundary, 2.0 * lambda))
+                Issue::warning(zn, format!("boundary \"{}\" reflects the waves: add an absorbing zone of two wave lengths ({:.1})", z.boundary, In(2.0 * lambda, "m")))
                     .rule("bp.waves.absorption")
                     .fix("Add an absorbing zone", "boundary.set", json!({"region": z.region, "name": z.boundary, "damping": true})),
             ),
             None => v.push(
-                Issue::info(zn, format!("the wave inlet \"{}\" has no forcing zone; one of a wave length ({lambda:.1} m) absorbs waves coming back from the domain", z.boundary))
-                    .rule("bp.waves.absorption")
-                    .fix("Add a forcing zone", "boundary.set", json!({"region": z.region, "name": z.boundary, "damping": true})),
+                Issue::info(
+                    zn,
+                    format!(
+                        "the wave inlet \"{}\" has no forcing zone; one of a wave length ({lambda:.1}) absorbs waves coming back from the domain",
+                        z.boundary,
+                        lambda = In(lambda, "m")
+                    ),
+                )
+                .rule("bp.waves.absorption")
+                .fix("Add a forcing zone", "boundary.set", json!({"region": z.region, "name": z.boundary, "damping": true})),
             ),
             Some(l) if l < want * lambda => v.push(
                 Issue::warning(zn, format!("the zone at \"{}\" is {:.1} wave lengths; {want} or more keeps reflection to a few per cent", z.boundary, l / lambda))
@@ -2738,9 +2761,9 @@ fn cavitation(f: &Facts, v: &mut Vec<Issue>) {
         let shift = 2.0 * G * h / (u * u);
         if sigma > 0.0 && shift > 0.1 * sigma {
             let text = format!(
-                "gravity is off, but over the body's {} m height the pressure changes by ρ g h = {} Pa, which moves the cavitation number by {} ({:.0} % of σ = {}) between its top and its bottom",
-                short(h),
-                sci(c.density * G * h),
+                "gravity is off, but over the body's {} height the pressure changes by ρ g h = {}, which moves the cavitation number by {} ({:.0} % of σ = {}) between its top and its bottom",
+                written(h, "m", short),
+                written(c.density * G * h, "Pa", sci),
                 short(shift),
                 100.0 * shift / sigma,
                 short(sigma)
@@ -2781,19 +2804,19 @@ fn multiphase(f: &Facts, v: &mut Vec<Issue>) {
         match m.cell {
             Some(h) if h > 0.0 && *t < 5.0 * h => {
                 let text = format!(
-                    "{fluid} starts {} m thick, {} cells of {} m: an interface takes about two cells, so it smears into its neighbours; refine to {} m or finer across it",
-                    short(*t),
+                    "{fluid} starts {} thick, {} cells of {}: an interface takes about two cells, so it smears into its neighbours; refine to {} or finer across it",
+                    written(*t, "m", short),
                     short(t / h),
-                    short(h),
-                    short(t / 5.0)
+                    written(h, "m", short),
+                    written(t / 5.0, "m", short)
                 );
                 v.push(Issue::warning(node.clone(), text).rule("bp.multiphase.interface_resolution"));
             }
             None => {
                 let text = format!(
-                    "{fluid} starts {} m thick: make the cells across it {} m or finer, five or more across the layer, as an interface takes about two cells",
-                    short(*t),
-                    short(t / 5.0)
+                    "{fluid} starts {} thick: make the cells across it {} or finer, five or more across the layer, as an interface takes about two cells",
+                    written(*t, "m", short),
+                    written(t / 5.0, "m", short)
                 );
                 v.push(Issue::info(node.clone(), text).rule("bp.multiphase.interface_resolution"));
             }
@@ -2859,7 +2882,7 @@ fn sea(f: &Facts, v: &mut Vec<Issue>) {
     let length = &m.domain_length;
     if length.locked && length.value < 0.8 * auto[0].value {
         v.push(
-            Issue::warning(node.clone(), format!("the sea is {:.0} m long; for this drop {:.0} m keeps the waves clear of the sides", length.value, auto[0].value))
+            Issue::warning(node.clone(), format!("the sea is {:.0} long; for this drop {:.0} keeps the waves clear of the sides", In(length.value, "m"), In(auto[0].value, "m")))
                 .rule("bp.domain.sea_size")
                 .fix("Use the automatic sea length", "value.reset", reset("domain_length")),
         );
@@ -2867,25 +2890,44 @@ fn sea(f: &Facts, v: &mut Vec<Issue>) {
     let band = &m.band;
     if band.locked && band.value < 0.5 * auto[4].value {
         v.push(
-            Issue::warning(node.clone(), format!("the free-surface band is ±{:.2} m; ±{:.2} m keeps splash and the bow wave in fine cells", band.value, auto[4].value))
-                .rule("bp.mesh.free_surface_band")
-                .fix("Use the automatic band", "value.reset", reset("band")),
+            Issue::warning(
+                node.clone(),
+                format!("the free-surface band is ±{:.2}; ±{:.2} keeps splash and the bow wave in fine cells", In(band.value, "m"), In(auto[4].value, "m")),
+            )
+            .rule("bp.mesh.free_surface_band")
+            .fix("Use the automatic band", "value.reset", reset("band")),
         );
     }
     let cell = &m.band_cell;
     if cell.locked && cell.value > 2.0 * auto[5].value {
         v.push(
-            Issue::warning(node.clone(), format!("cells in the free-surface band are {:.3} m, {:.1}× the {:.3} m best practice for this hull and level", cell.value, cell.value / auto[5].value, auto[5].value))
-                .rule("bp.mesh.free_surface_band")
-                .fix("Use the automatic band cells", "value.reset", reset("band_cell")),
+            Issue::warning(
+                node.clone(),
+                format!(
+                    "cells in the free-surface band are {:.3}, {:.1}× the {:.3} best practice for this hull and level",
+                    In(cell.value, "m"),
+                    cell.value / auto[5].value,
+                    In(auto[5].value, "m")
+                ),
+            )
+            .rule("bp.mesh.free_surface_band")
+            .fix("Use the automatic band cells", "value.reset", reset("band_cell")),
         );
     }
     let hull = &m.hull_cell;
     if hull.locked && hull.value > 2.0 * auto[7].value {
         v.push(
-            Issue::warning(node.clone(), format!("cells around the hull are {:.3} m, {:.1}× the {:.3} m best practice for slamming pressures", hull.value, hull.value / auto[7].value, auto[7].value))
-                .rule("bp.mesh.hull_cells")
-                .fix("Use the automatic hull cells", "value.reset", reset("hull_cell")),
+            Issue::warning(
+                node.clone(),
+                format!(
+                    "cells around the hull are {:.3}, {:.1}× the {:.3} best practice for slamming pressures",
+                    In(hull.value, "m"),
+                    hull.value / auto[7].value,
+                    In(auto[7].value, "m")
+                ),
+            )
+            .rule("bp.mesh.hull_cells")
+            .fix("Use the automatic hull cells", "value.reset", reset("hull_cell")),
         );
     }
 }
@@ -3029,7 +3071,12 @@ fn heat(f: &Facts, v: &mut Vec<Issue>) {
             if ri > 0.1 {
                 let mut on = e.clone();
                 on.buoyancy = true;
-                let text = format!("the Richardson number is {} (ΔT = {:.0} K, U = {} m/s): buoyancy changes this flow, but it is switched off", short(ri), dt, short(h.speed));
+                let text = format!(
+                    "the Richardson number is {} (ΔT = {:.0} K, U = {}): buoyancy changes this flow, but it is switched off",
+                    short(ri),
+                    dt,
+                    written(h.speed, "m/s", short)
+                );
                 let i = if ri > 1.0 { Issue::warning(enode.clone(), text) } else { Issue::info(enode.clone(), text) };
                 v.push(i.rule("bp.heat.buoyancy_off").fix("Switch buoyancy on", "energy.set", json!({"physics": h.physics, "energy": on})));
             }
@@ -3137,8 +3184,8 @@ fn radiation(f: &Facts, v: &mut Vec<Issue>) {
     };
     if rad.model == RadiationModel::P1 && thin {
         let how = match (tau, r.beam_length) {
-            (Some(t), Some(l)) => format!("the gas's optical thickness is {} ((κ + σ_s) = {} 1/m over a mean beam length of {} m)", short(t), short(beta), short(l)),
-            _ => format!("with (κ + σ_s) = {} 1/m the gas is optically thin in any domain smaller than {:.0} m", short(beta), 1.0 / beta),
+            (Some(t), Some(l)) => format!("the gas's optical thickness is {} ((κ + σ_s) = {} 1/m over a mean beam length of {})", short(t), short(beta), written(l, "m", short)),
+            _ => format!("with (κ + σ_s) = {} 1/m the gas is optically thin in any domain smaller than {:.0}", short(beta), In(1.0 / beta, "m")),
         };
         let mut dom = rad.clone();
         dom.model = RadiationModel::DiscreteOrdinates;
@@ -3175,7 +3222,7 @@ fn radiation(f: &Facts, v: &mut Vec<Issue>) {
             (Some(_), None) => false,
         };
         if hot {
-            let at = w.temperature.map_or("heated".to_string(), |t| format!("at {t:.0} K"));
+            let at = w.temperature.map_or("heated".to_string(), |t| format!("at {:.0}", In(t, "K")));
             v.push(
                 Issue::info(
                     NodePath::new(&["regions", &w.region, &w.boundary]),
@@ -3216,7 +3263,7 @@ fn periodic(f: &Facts, v: &mut Vec<Issue>) {
                 format!("nothing drives the flow through periodic pair \"{}\": the region has no inlet or outlet and no pair holds a flow, so the fluid slows down to rest", p.name),
             )
             .rule("bp.boundaries.periodic_flow_without_drive")
-            .fix(format!("Hold a bulk velocity of {} m/s", short(j.speed)), "periodic.set", json!({"region": j.region, "pair": held})),
+            .fix(format!("Hold a bulk velocity of {}", written(j.speed, "m/s", short)), "periodic.set", json!({"region": j.region, "pair": held})),
         );
     }
     for p in &j.pairs {
@@ -3273,11 +3320,11 @@ fn cht(f: &Facts, v: &mut Vec<Issue>) {
                     Issue::info(
                         node.clone(),
                         format!(
-                            "solid \"{}\" has a Biot number of about {} (h ≈ {} W/(m²·K) from the flow, L = V/A ≈ {} mm): it stays within a few per cent of one temperature and follows its surroundings in about {}; its conduction mesh is worth keeping only for the temperature pattern inside it",
+                            "solid \"{}\" has a Biot number of about {} (h ≈ {} W/(m²·K) from the flow, L = V/A ≈ {}): it stays within a few per cent of one temperature and follows its surroundings in about {}; its conduction mesh is worth keeping only for the temperature pattern inside it",
                             s.name,
                             short(bi),
                             short(h),
-                            short(l * 1e3),
+                            written(l * 1e3, "mm", short),
                             duration(tau)
                         ),
                     )
@@ -3440,11 +3487,11 @@ fn species(f: &Facts, v: &mut Vec<Issue>) {
                     Issue::warning(
                         node.child("releases").child(&r.name),
                         format!(
-                            "release zone \"{}\" is about {} cells across ({} m in {} m cells): give it a refinement zone with at least 4 cells across",
+                            "release zone \"{}\" is about {} cells across ({} in {} cells): give it a refinement zone with at least 4 cells across",
                             r.name,
                             short(n),
-                            short(r.size),
-                            short(h)
+                            written(r.size, "m", short),
+                            written(h, "m", short)
                         ),
                     )
                     .rule("bp.species.release_resolution"),
@@ -3924,9 +3971,9 @@ fn convergence(f: &Facts, v: &mut Vec<Issue>) {
             ),
             (n, _) => {
                 let like = if n > 1 { format!(" ({n} cells like it)") } else { String::new() };
-                let (near, speed) = (crate::courant::place(Some(e.at)), crate::courant::short(e.speed));
+                let (near, speed) = (crate::courant::place(Some(e.at)), written(e.speed, "m/s", crate::courant::short));
                 (
-                    format!("the flow is wrong{near}: it moves at {speed} m/s there and holds {:.0} times more energy than what drives it{like}", e.times),
+                    format!("the flow is wrong{near}: it moves at {speed} there and holds {:.0} times more energy than what drives it{like}", e.times),
                     if r.draft {
                         "run at Standard: its cells are half the size"
                     } else {

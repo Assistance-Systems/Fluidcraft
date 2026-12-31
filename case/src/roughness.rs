@@ -77,6 +77,7 @@
 
 use crate::issue::{Issue, NodePath};
 use crate::setup::{Boundary, BoundaryKind, Continuum, Region, Turbulence};
+use crate::units::{shown_in, written};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -355,9 +356,11 @@ pub const HULL_SURFACES: [(&str, f64, f64); 7] = [
     ("Heavy calcareous fouling", 10000.0, 10000.0),
 ];
 
-/// A length in m, mm or μm, whichever reads best.
+/// A length in m, mm or μm, whichever reads best, or in the unit preferred for lengths.
 pub fn length_text(x: f64) -> String {
-    if x >= 0.1 {
+    if shown_in("m") != "m" {
+        written(x, "m", trim)
+    } else if x >= 0.1 {
         format!("{} m", trim(x))
     } else if x >= 1e-4 {
         format!("{} mm", trim(x * 1e3))

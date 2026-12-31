@@ -18,7 +18,7 @@ use fluidcraft_case::rheology::{label_of, NonNewtonian, ViscosityLaw};
 use fluidcraft_case::fsi::{Acceleration, BeamSpec, CouplingScheme, Structure, Transport};
 use fluidcraft_case::setup::{part_length, BoundaryKind, Domain, DomainUnit, FluidSide, Initial, InletGiven, InletTurbulence, Phases, Setup, AXIS_SIDES, STANDARD_GRAVITY};
 use crate::quantity::{shown_unit, sig6, with_fx, Num, Out, Range, Typed};
-use fluidcraft_case::units::{parse_unit, Dim};
+use fluidcraft_case::units::{parse_unit, written, Dim, In};
 use serde_json::{json, Value};
 use std::path::Path;
 
@@ -2427,7 +2427,7 @@ impl Panel<'_> {
             },
             Phases::Single { .. } => None,
         };
-        text(ui, "Capillary length", lc.map_or("needs gravity and a coefficient".to_string(), |x| format!("{} mm", sig6(x * 1e3))));
+        text(ui, "Capillary length", lc.map_or("needs gravity and a coefficient".to_string(), |x| written(x * 1e3, "mm", sig6)));
         text(ui, "Contact angle", "set on each wall boundary (90° without one)".to_string());
     }
 
@@ -2627,7 +2627,7 @@ impl Panel<'_> {
                 let g = c.gravity.map(|g| (g[0] * g[0] + g[1] * g[1] + g[2] * g[2]).sqrt()).unwrap_or(9.80665);
                 let depth = w.depth.unwrap_or(1e4);
                 let note = match fluidcraft_waves::recommend(*height, *period, depth, *current, fluidcraft_waves::field::AUTO_TOLERANCE, g) {
-                    Ok(r) => format!("{} ({}); λ = {:.1} m, H/λ = {:.3}", r.theory.label(), r.reason, r.wave_length, r.steepness),
+                    Ok(r) => format!("{} ({}); λ = {:.1}, H/λ = {:.3}", r.theory.label(), r.reason, In(r.wave_length, "m"), r.steepness),
                     Err(e) => e,
                 };
                 text(ui, "Recommended", RichText::new(note).weak());
@@ -2727,7 +2727,7 @@ impl Panel<'_> {
         let l = self.size.map(part_length).filter(|l| *l > 0.0);
         if let Some(l) = l {
             ui.label("");
-            ui.add(egui::Label::new(RichText::new(format!("1 part length = {} m: the largest size of the parts' box", sig6(l))).weak()).wrap());
+            ui.add(egui::Label::new(RichText::new(format!("1 part length = {}: the largest size of the parts' box", written(l, "m", sig6))).weak()).wrap());
             ui.end_row();
         }
         let (unit, dim) = match d.unit {
@@ -3218,7 +3218,7 @@ impl Panel<'_> {
         let inlet = matches!(b.kind, BoundaryKind::Inlet { .. });
         if let Some(e) = &c.energy {
             let default = if inlet {
-                format!("Default: {} °C (the starting temperature)", sig6(e.initial_temperature - 273.15))
+                format!("Default: {} (the starting temperature)", written(e.initial_temperature - 273.15, "°C", sig6))
             } else if wall {
                 "Default: adiabatic".to_string()
             } else {
@@ -3592,7 +3592,7 @@ impl Panel<'_> {
                 me.num(ui, "heat_source.value", if cur == "total" { "Heat made" } else { "Heat made per volume" }, v, unit, Dim::NONE);
             }
             let physics = s.regions.get(0).map_or(288.15, |r| heat_start(s, &r.name));
-            let hint = format!("{} (the physics')", show_in(physics, "°C"));
+            let hint = format!("{} (the physics')", show_in(physics, shown_unit("°C", Dim::TEMPERATURE)));
             me.optional_num(ui, "initial_temperature", "Starting temperature", x.initial_temperature, "°C", Dim::TEMPERATURE, &hint, "Start at the physics' temperature");
             if matches!(x.shape, SolidShape::Part { .. }) {
                 let hint = "Let FluidCraft choose: twice the fluid's cells on the part, four across it, and small enough for its fins";

@@ -6,6 +6,7 @@
 //! run's `mooring.csv`.
 
 use crate::{Facts, MooringFacts, MooringLineFacts};
+use fluidcraft_case::units::{force, In};
 use fluidcraft_case::{Issue, NodePath};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -48,14 +49,6 @@ pub struct DynamicLineFacts {
     pub max_rise_rate: Option<f64>,
 }
 
-fn force(n: f64) -> String {
-    match n.abs() {
-        a if a >= 1e6 => format!("{:.3} MN", n / 1e6),
-        a if a >= 1e3 => format!("{:.2} kN", n / 1e3),
-        _ => format!("{n:.1} N"),
-    }
-}
-
 pub(crate) fn rules(f: &Facts, v: &mut Vec<Issue>) {
     for m in f.mooring.iter() {
         for l in m.lines.iter().filter(|l| l.dynamic.is_some()) {
@@ -79,8 +72,8 @@ fn segments(m: &MooringFacts, l: &MooringLineFacts, d: &DynamicLineFacts, node: 
             Issue::warning(
                 node.clone(),
                 format!(
-                    "dynamic line \"{}\" has {} segments of {:.1} m: too few to follow its shape and motion; the OC4 DeepCwind chains of a published lumped-mass model use {SEGMENTS_REFERENCE}, chosen from a convergence study of the fairlead loads",
-                    l.name, d.segments, d.segment_length
+                    "dynamic line \"{}\" has {} segments of {:.1}: too few to follow its shape and motion; the OC4 DeepCwind chains of a published lumped-mass model use {SEGMENTS_REFERENCE}, chosen from a convergence study of the fairlead loads",
+                    l.name, d.segments, In(d.segment_length, "m")
                 ),
             )
             .rule("bp.mooring.dynamic_segments"),
@@ -134,11 +127,12 @@ fn wavelength(m: &MooringFacts, l: &MooringLineFacts, d: &DynamicLineFacts, node
     let mut i = Issue::warning(
         node.clone(),
         format!(
-            "dynamic line \"{}\": a wave on it at the waves' {tw:.1} s period is about {lambda:.0} m long (T_w √(T/μ) for a tension of {} and {:.0} kg/m), only {per:.1} segments of {:.1} m; a travelling wave needs about {SEGMENTS_PER_WAVELENGTH:.0}",
+            "dynamic line \"{}\": a wave on it at the waves' {tw:.1} s period is about {lambda:.0} long (T_w √(T/μ) for a tension of {} and {:.0} kg/m), only {per:.1} segments of {:.1}; a travelling wave needs about {SEGMENTS_PER_WAVELENGTH:.0}",
             l.name,
             force(t),
             d.mass_per_length,
-            d.segment_length
+            In(d.segment_length, "m"),
+            lambda = In(lambda, "m")
         ),
     )
     .rule("bp.mooring.dynamic_wavelength");

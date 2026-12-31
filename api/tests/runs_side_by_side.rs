@@ -307,7 +307,7 @@ fn a_run_with_a_wrong_flow_gives_no_answer() {
     assert!(ok(&mut s, "report.get", json!({"run": 1})).get("wrong").is_none());
     let advice = ok(&mut s, "advice.list", json!({}));
     let told = advice["advice"].as_array().unwrap().iter().find(|i| i["rule"] == "bp.convergence.energy").unwrap_or_else(|| panic!("{advice}"));
-    assert!(told["message"].as_str().unwrap().contains("near [0.5, 0, 0.25] m"), "{told}");
+    assert!(told["message"].as_str().unwrap().contains("near (0.5, 0, 0.25) m"), "{told}");
 
     // the next run stands beside the first one, whose flow is sound
     ok(&mut s, "case.set", json!({"speed": 3.0}));

@@ -23,6 +23,7 @@
 
 use crate::{Facts, SolverKind};
 use fluidcraft_case::evaporation::{mesh_coefficient, Evaporation, COEFFICIENT_MARGIN};
+use fluidcraft_case::units::written;
 use fluidcraft_case::{Issue, NodePath};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -127,9 +128,9 @@ fn coefficient(e: &EvaporationFacts, ts: f64, lh: f64, v: &mut Vec<Issue>) {
             fixed.condensation_coefficient = Evaporation::default_coefficient();
         }
         let text = format!(
-            "the {which} coefficient of {} 1/s turns a surface cell of {} m into {into} only {} times as fast as heat crosses the cell (about {COEFFICIENT_MARGIN} or more keeps the surface at saturation): the surface drifts {} saturation, heat passes it into the {beyond} beyond, and the result changes with the mesh",
+            "the {which} coefficient of {} 1/s turns a surface cell of {} into {into} only {} times as fast as heat crosses the cell (about {COEFFICIENT_MARGIN} or more keeps the surface at saturation): the surface drifts {} saturation, heat passes it into the {beyond} beyond, and the result changes with the mesh",
             sci(r.value),
-            sci(cell),
+            written(cell, "m", sci),
             sci(ratio),
             if evaporating { "above" } else { "below" },
         );
@@ -152,7 +153,7 @@ fn walls(e: &EvaporationFacts, ts: f64, v: &mut Vec<Issue>) {
         let node = NodePath::new(&["regions", &w.region, &w.boundary]);
         let how = match (w.temperature, w.heat_flux) {
             (Some(t), _) if t - ts > NUCLEATE_ONSET && t - ts < LEIDENFROST => {
-                format!("is {} K above the saturation temperature ({} K)", sci(t - ts), sci(ts))
+                format!("is {} K above the saturation temperature ({})", sci(t - ts), written(ts, "K", sci))
             }
             (None, Some(q)) if q > ONSET_FLUX => format!("gives the fluid {} W/m²", sci(q)),
             _ => continue,
@@ -198,8 +199,8 @@ fn time_step(e: &EvaporationFacts, ts: f64, lh: f64, v: &mut Vec<Issue>) {
         Issue::warning(
             NodePath::new(&["physics", &e.physics]),
             format!(
-                "a {film} film one cell ({} m) thick on wall \"{}\", {} K from saturation, grows by a cell in about {} s, and the time step is {} s: the film's growth at the start, and the surface's speed with it, are not followed step by step",
-                sci(cell),
+                "a {film} film one cell ({}) thick on wall \"{}\", {} K from saturation, grows by a cell in about {} s, and the time step is {} s: the film's growth at the start, and the surface's speed with it, are not followed step by step",
+                written(cell, "m", sci),
                 w.boundary,
                 sci(d),
                 sci(tau),

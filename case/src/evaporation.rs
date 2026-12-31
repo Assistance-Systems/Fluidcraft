@@ -48,6 +48,7 @@ use crate::issue::{Issue, NodePath};
 use crate::resolved::{Input, Resolved};
 use crate::setup::{BodyMeshMotion, Continuum, Material, Phases, Setup};
 use crate::thermal::{Energy, ThermalProperties};
+use crate::units::In;
 use crate::Provenance;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -407,7 +408,7 @@ pub fn set(c: &mut Continuum, evaporation: Option<Evaporation>) -> Vec<String> {
         if c.energy.is_none() {
             let t = if e.saturation_temperature.value > 0.0 { e.saturation_temperature.value } else { water_saturation_temperature(e.reference_pressure) };
             c.energy = Some(Energy::at(t));
-            changed.push(format!("heat is on, starting at {t:.2} K: evaporation and condensation follow the temperature"));
+            changed.push(format!("heat is on, starting at {:.2}: evaporation and condensation follow the temperature", In(t, "K")));
         }
     }
     c.evaporation = evaporation;
@@ -498,7 +499,7 @@ pub fn issues(setup: &Setup, c: &Continuum) -> Vec<Issue> {
     if c.energy.is_none() {
         let t = if ev.saturation_temperature.value > 0.0 { ev.saturation_temperature.value } else { water_saturation_temperature(ATMOSPHERE) };
         v.push(Issue::error(node.clone(), "evaporation and condensation follow the temperature: switch heat on").rule("lee.no_energy").fix(
-            format!("Switch heat on at {t:.2} K"),
+            format!("Switch heat on at {:.2}", In(t, "K")),
             "energy.set",
             json!({"physics": c.name, "energy": Energy::at(t)}),
         ));
@@ -506,7 +507,7 @@ pub fn issues(setup: &Setup, c: &Continuum) -> Vec<Issue> {
     if ev.saturation_temperature.value <= 0.0 {
         v.push(
             Issue::error(node.clone(), format!("the saturation temperature of {liquid} is not known: set it (K, at the reference pressure)")).rule("lee.unknown_saturation").fix(
-                format!("Use water's at 1 atm, {:.2} K", water_saturation_temperature(ATMOSPHERE)),
+                format!("Use water's at 1 atm, {:.2}", In(water_saturation_temperature(ATMOSPHERE), "K")),
                 "evaporation.set",
                 json!({"physics": c.name, "evaporation": {"saturation_temperature": water_saturation_temperature(ATMOSPHERE)}}),
             ),

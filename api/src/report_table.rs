@@ -16,6 +16,7 @@ use fluidcraft_advisor::{Ended, Settling};
 use fluidcraft_case::setup::HeatSource;
 use fluidcraft_case::solver::EnergySpot;
 use fluidcraft_case::thermal::ThermalBc;
+use fluidcraft_case::units::written;
 use serde::Serialize;
 
 /// Where values that need no run come from.
@@ -609,11 +610,11 @@ pub const HEADINGS: [&str; 10] = ["Report", "Latest", "Mean", "Minimum", "Maximu
 /// A coefficient's reference values in words: "A = 0.785 m² (frontal area along X), U = 10 m/s
 /// (inlet), ρ = 1.2 kg/m³ (fluid)".
 pub fn reference_words(r: &ReferenceValues) -> String {
-    let mut s = format!("A = {} m² ({})", number(r.area), r.area_from);
+    let mut s = format!("A = {} ({})", written(r.area, "m²", number), r.area_from);
     if let (Some(l), Some(from)) = (r.length, &r.length_from) {
-        s += &format!(", L = {} m ({from})", number(l));
+        s += &format!(", L = {} ({from})", written(l, "m", number));
     }
-    s += &format!(", U = {} m/s ({}), ρ = {} kg/m³ ({})", number(r.speed), r.speed_from, number(r.density), r.density_from);
+    s += &format!(", U = {} ({}), ρ = {} kg/m³ ({})", written(r.speed, "m/s", number), r.speed_from, number(r.density), r.density_from);
     s
 }
 

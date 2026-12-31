@@ -13,6 +13,7 @@ use crate::solver::Collision;
 use crate::tunnel::{Sample, TunnelOpts};
 pub use fluidcraft_case::issue::{Fix, Issue as CaseIssue, NodePath, Severity};
 use fluidcraft_case::left_out::Runner;
+use fluidcraft_case::units::In;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::borrow::Cow;
@@ -1376,12 +1377,12 @@ impl Case {
         let node = NodePath::new(&["physics", &p.name]);
         let (smallest, for_one) = (if dt < 1.0 { format!("{} ms", two_digits(dt * 1e3)) } else { format!("{} s", two_digits(dt)) }, two_digits(h / speed));
         let message = format!(
-            "a time step of {smallest} gives a Courant number of about {} on the smallest cells of mesh \"{}\"{} ({} m across, flow of {} m/s): the solution may be inaccurate or diverge",
+            "a time step of {smallest} gives a Courant number of about {} on the smallest cells of mesh \"{}\"{} ({} across, flow of {}): the solution may be inaccurate or diverge",
             two_digits(co),
             m.name,
             if free.is_some() { " away from walls" } else { "" },
-            two_digits(h),
-            two_digits(speed)
+            In(two_digits(h), "m"),
+            In(two_digits(speed), "m/s")
         );
         Some(
             CaseIssue::warning(node.clone(), message)
@@ -5025,7 +5026,23 @@ impl Case {
                     continue;
                 }
                 if b.thin_wall.is_some() && (b.tables.temperature.is_some() || b.tables.temperature_profile.is_some()) {
-                    v.push(CaseIssue::warning(node.clone(), format!("boundary \"{}\": a temperature behind a thin wall does not follow its table: the run uses the temperature set ({} K)", b.name, match b.thermal { Some(fluidcraft_case::setup::ThermalBc::Temperature { value }) => value, _ => 0.0 })).rule("boundary.table_thin_wall"));
+                    v.push(
+                        CaseIssue::warning(
+                            node.clone(),
+                            format!(
+                                "boundary \"{}\": a temperature behind a thin wall does not follow its table: the run uses the temperature set ({})",
+                                b.name,
+                                In(
+                                    match b.thermal {
+                                        Some(fluidcraft_case::setup::ThermalBc::Temperature { value }) => value,
+                                        _ => 0.0,
+                                    },
+                                    "K"
+                                )
+                            ),
+                        )
+                        .rule("boundary.table_thin_wall"),
+                    );
                 }
                 for (what, t) in [("speed", baked.tables.speed.as_ref()), ("temperature", baked.tables.temperature.as_ref())] {
                     let Some(t) = t else { continue };

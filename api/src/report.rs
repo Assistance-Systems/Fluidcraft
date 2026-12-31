@@ -15,6 +15,7 @@ use fluidcraft::reports::Window;
 use fluidcraft::tunnel::{bytes_per_cell, collision_name, grids_of, lattice_speed, layout, level_cells, memory_of, InitMode, Sample, TunnelOpts, U_LAT};
 use fluidcraft_case::results::PanelRecord;
 use fluidcraft_case::solver::EnergySpot;
+use fluidcraft_case::units::{point, written, In};
 use fluidcraft_motion::panels::{Panel, PanelHistory};
 use fluidcraft_report::sections::PanelSection;
 use fluidcraft_report::goals::{ConvergenceRule, GoalStats};
@@ -371,10 +372,35 @@ pub fn settings(case: &Case, part_size: Option<[f64; 3]>, nb: bool) -> Vec<Setti
         if nb { "Gitter" } else { "Grid" },
         match (grids.len(), nb) {
             (1, _) => format!("{} × {} × {} = {} {}", dims[0], dims[1], dims[2], cells, if nb { "celler" } else { "cells" }),
-            (2, true) => format!("{} × {} × {} celler på {} m og én boks med finere celler rundt parten, {} celler til sammen", dims[0], dims[1], dims[2], num(coarsest.dx), cells),
-            (n, true) => format!("{} × {} × {} celler på {} m og {} bokser med finere celler inni hverandre rundt parten, {} celler til sammen", dims[0], dims[1], dims[2], num(coarsest.dx), n - 1, cells),
-            (2, false) => format!("{} × {} × {} cells of {} m and a box of finer cells round the part, {} cells together", dims[0], dims[1], dims[2], num(coarsest.dx), cells),
-            (n, false) => format!("{} × {} × {} cells of {} m and {} boxes of finer cells inside each other round the part, {} cells together", dims[0], dims[1], dims[2], num(coarsest.dx), n - 1, cells),
+            (2, true) => format!(
+                "{} × {} × {} celler på {} og én boks med finere celler rundt parten, {} celler til sammen",
+                dims[0],
+                dims[1],
+                dims[2],
+                written(coarsest.dx, "m", num),
+                cells
+            ),
+            (n, true) => format!(
+                "{} × {} × {} celler på {} og {} bokser med finere celler inni hverandre rundt parten, {} celler til sammen",
+                dims[0],
+                dims[1],
+                dims[2],
+                written(coarsest.dx, "m", num),
+                n - 1,
+                cells
+            ),
+            (2, false) => {
+                format!("{} × {} × {} cells of {} and a box of finer cells round the part, {} cells together", dims[0], dims[1], dims[2], written(coarsest.dx, "m", num), cells)
+            }
+            (n, false) => format!(
+                "{} × {} × {} cells of {} and {} boxes of finer cells inside each other round the part, {} cells together",
+                dims[0],
+                dims[1],
+                dims[2],
+                written(coarsest.dx, "m", num),
+                n - 1,
+                cells
+            ),
         },
         "",
         source::auto(
@@ -567,7 +593,7 @@ fn kind_definition(k: &ReportKind, section: bool, nb: bool) -> String {
         ReportKind::Probe { at, quantity, field, at_part, .. } => {
             let p = match at_part {
                 Some(part) => format!("\"{part}\""),
-                None => format!("({}, {}, {}) m", num(at[0]), num(at[1]), num(at[2])),
+                None => point(*at, "m", num),
             };
             let what = field.as_ref().map_or_else(|| quantity.label().to_lowercase(), |f| f.label().to_lowercase());
             if nb {
@@ -578,9 +604,9 @@ fn kind_definition(k: &ReportKind, section: bool, nb: bool) -> String {
         }
         ReportKind::CentreOfPressure { direction, plane, .. } => {
             if nb {
-                format!("angrepspunktet for kraften langs {} i planet {} = {}", dir(direction), plane.axis.label(), num(plane.value))
+                format!("angrepspunktet for kraften langs {} i planet {} = {}", dir(direction), plane.axis.label(), written(plane.value, "m", num))
             } else {
-                format!("centre of pressure of the force along {} on the plane {} = {}", dir(direction), plane.axis.label(), num(plane.value))
+                format!("centre of pressure of the force along {} on the plane {} = {}", dir(direction), plane.axis.label(), written(plane.value, "m", num))
             }
         }
         ReportKind::Volume { statistic, field, parts, .. } => {
@@ -589,7 +615,7 @@ fn kind_definition(k: &ReportKind, section: bool, nb: bool) -> String {
         }
         ReportKind::System { quantity } => format!("{} {}", if nb { "kjøringens" } else { "the run's" }, word(quantity.label())),
         ReportKind::Moment { axis, about } => {
-            let p = format!("({}, {}, {}) m", num(about[0]), num(about[1]), num(about[2]));
+            let p = point(*about, "m", num);
             if nb {
                 format!("moment om {} gjennom {p}", dir(axis))
             } else {
@@ -597,10 +623,10 @@ fn kind_definition(k: &ReportKind, section: bool, nb: bool) -> String {
             }
         }
         ReportKind::MomentCoefficient { axis, about, reference_area, reference_length, reference_speed, reference_density } => {
-            let p = format!("({}, {}, {}) m", num(about[0]), num(about[1]), num(about[2]));
+            let p = point(*about, "m", num);
             let a = area(reference_area);
             let l = match (reference_length, section, nb) {
-                (Some(l), ..) => format!("L = {} m", num(*l)),
+                (Some(l), ..) => format!("L = {}", written(*l, "m", num)),
                 (None, true, true) => "L = korden".into(),
                 (None, true, false) => "L = the chord".into(),
                 (None, false, true) => "L = referanselengde".into(),
@@ -1238,13 +1264,13 @@ fn mach_finding(c: &Case, nb: bool) -> Option<Finding> {
     let s = crate::advice::stream(c)?;
     let m = gas_mach(s.speed, s.density).filter(|m| *m >= INCOMPRESSIBLE_BELOW_MACH)?;
     let air = s.fluid.eq_ignore_ascii_case("air");
-    let (speed, pct) = (format!("{:.0}", s.speed.abs()), format!("{:.0}", 50.0 * m * m));
+    let (speed, pct) = (format!("{:.0}", In(s.speed.abs(), "m/s")), format!("{:.0}", 50.0 * m * m));
     let (message, fix) = if nb {
         let mach = format!("{m:.2}").replace('.', ",");
         let gas = if air { "i luft ved 15 °C".to_string() } else { format!("i «{}», regnet som luft ved 15 °C", s.fluid) };
         let what = if m < SHOCKS_FROM_MACH { format!("tetthetsendringer på omtrent {pct} %") } else { "tetthetsendringene og sjokkbølgene i en så rask strømning".to_string() };
         (
-            format!("Strømningen har Mach {mach} ({speed} m/s {gas}). Denne løseren holder tettheten konstant, så resultatet tar ikke med {what}."),
+            format!("Strømningen har Mach {mach} ({speed} {gas}). Denne løseren holder tettheten konstant, så resultatet tar ikke med {what}."),
             if m < SHOCKS_FROM_MACH {
                 "Les krefter og trykk som et første anslag. Under Mach 0,3 (omtrent 100 m/s i luft) holder det inkompressible resultatet."
             } else {
@@ -1255,7 +1281,7 @@ fn mach_finding(c: &Case, nb: bool) -> Option<Finding> {
         let gas = if air { "in air at 15 °C".to_string() } else { format!("in \u{201c}{}\u{201d}, taken as air at 15 °C", s.fluid) };
         let what = if m < SHOCKS_FROM_MACH { format!("density changes of about {pct} %") } else { "the density changes and the shock waves of a flow this fast".to_string() };
         (
-            format!("The flow is at Mach {m:.2} ({speed} m/s {gas}). This solver keeps the density constant, so this result leaves out {what}."),
+            format!("The flow is at Mach {m:.2} ({speed} {gas}). This solver keeps the density constant, so this result leaves out {what}."),
             if m < SHOCKS_FROM_MACH {
                 "Read forces and pressures as a first look. Below Mach 0.3 (about 100 m/s in air) the incompressible result holds."
             } else {
@@ -1309,9 +1335,19 @@ fn panel_section(c: &Case, run: &RunData, nb: bool) -> (Option<PanelSection>, Ve
     let sizes: Vec<f64> = c.setup.panels.iter().map(|p| p.size.value).collect();
     let size = sizes.iter().all(|s| *s == sizes[0]).then_some(sizes[0]);
     section.notes.push(match (nb, size) {
-        (false, Some(s)) => format!("From the pressures the run recorded on {n} panels of about {s} m, t = {} to {} s ({k} time steps); {wet_count} of them got wet.", num(t0), num(t1)),
+        (false, Some(s)) => format!(
+            "From the pressures the run recorded on {n} panels of about {s}, t = {} to {} s ({k} time steps); {wet_count} of them got wet.",
+            num(t0),
+            num(t1),
+            s = In(s, "m")
+        ),
         (false, None) => format!("From the pressures the run recorded on {n} panels, t = {} to {} s ({k} time steps); {wet_count} of them got wet.", num(t0), num(t1)),
-        (true, Some(s)) => format!("Fra trykkene kjøringen registrerte på {n} paneler på omtrent {s} m, t = {} til {} s ({k} tidssteg); {wet_count} av dem ble våte.", num(t0), num(t1)),
+        (true, Some(s)) => format!(
+            "Fra trykkene kjøringen registrerte på {n} paneler på omtrent {s}, t = {} til {} s ({k} tidssteg); {wet_count} av dem ble våte.",
+            num(t0),
+            num(t1),
+            s = In(s, "m")
+        ),
         (true, None) => format!("Fra trykkene kjøringen registrerte på {n} paneler, t = {} til {} s ({k} tidssteg); {wet_count} av dem ble våte.", num(t0), num(t1)),
     });
     section.notes.push(if nb {

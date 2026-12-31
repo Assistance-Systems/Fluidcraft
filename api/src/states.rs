@@ -25,6 +25,7 @@ use fluidcraft::case::Case;
 use fluidcraft_case::checkpoint::Reader;
 use fluidcraft_case::field::CellType;
 use fluidcraft_case::motion::Transform;
+use fluidcraft_case::units::In;
 use fluidcraft_mesh::build::{build, PatchSpec};
 use fluidcraft_mesh::{PatchKind, PolyMesh};
 use fluidcraft_post::data::next_revision;
@@ -401,12 +402,12 @@ fn warning_of(r: &Reference, from: ReferenceFrom) -> Option<String> {
     match from {
         ReferenceFrom::Run => None,
         ReferenceFrom::Case => Some(format!(
-            "This saved state keeps no reference values, so its coefficients use the open case's: density {} kg/m³, speed {} m/s, pressure {} Pa.",
-            r.density, r.speed, r.pressure
+            "This saved state keeps no reference values, so its coefficients use the open case's: density {} kg/m³, speed {}, pressure {}.",
+            r.density, In(r.speed, "m/s"), In(r.pressure, "Pa")
         )),
         ReferenceFrom::MadeUp => Some(format!(
-            "This saved state keeps no reference values and no case gives any, so its coefficients use made-up ones: density {} kg/m³, speed {} m/s, pressure {} Pa, length {} m and area {} m².",
-            r.density, r.speed, r.pressure, r.length, r.area
+            "This saved state keeps no reference values and no case gives any, so its coefficients use made-up ones: density {} kg/m³, speed {}, pressure {}, length {} and area {}.",
+            r.density, In(r.speed, "m/s"), In(r.pressure, "Pa"), In(r.length, "m"), In(r.area, "m²")
         )),
     }
 }

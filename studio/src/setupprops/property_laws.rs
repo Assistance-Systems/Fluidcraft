@@ -20,7 +20,7 @@ use fluidcraft_case::combustion::thermo::{self, THERMO};
 use fluidcraft_case::properties::{kinetic, Fluid, Property};
 use fluidcraft_case::setup::{Material, PropertyLaw, Sutherland};
 use fluidcraft_case::species::{library_gas, LibraryGas};
-use fluidcraft_case::units::Dim;
+use fluidcraft_case::units::{range, Dim};
 use serde_json::{json, Value};
 
 /// (key, JSON key of `laws`, label, unit, dim)
@@ -240,7 +240,7 @@ impl Panel<'_> {
             }
             // where a published law comes from, and the temperatures it is meant for
             if let Some(l) = law.filter(|l| !matches!(l, PropertyLaw::Constant | PropertyLaw::Polynomial { .. } | PropertyLaw::Table { .. })) {
-                let range = l.range(p).map(|(a, b)| format!(" (for {a:.0} to {b:.0} K)")).unwrap_or_default();
+                let range = l.range(p).map(|(a, b)| format!(" (for {})", range(a, "to", b, "K", |x| format!("{x:.0}")))).unwrap_or_default();
                 crate::app::field(ui, "   Source");
                 ui.add(egui::Label::new(egui::RichText::new(format!("{}{range}", l.source(p))).small()).wrap());
                 ui.end_row();

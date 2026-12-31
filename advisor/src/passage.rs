@@ -10,6 +10,7 @@ use crate::rules::set_turbulence;
 use crate::{Facts, SolverKind};
 use fluidcraft_case::regime::{PASSAGE_LAMINAR_BELOW_RE, PASSAGE_TURBULENT_FROM_RE};
 use fluidcraft_case::setup::Turbulence;
+use fluidcraft_case::units::written;
 use fluidcraft_case::{Issue, NodePath};
 
 pub(crate) fn rules(f: &Facts, v: &mut Vec<Issue>) {
@@ -19,7 +20,12 @@ pub(crate) fn rules(f: &Facts, v: &mut Vec<Issue>) {
         return;
     }
     let node = NodePath::new(&["physics", &p.name]);
-    let about = format!("the flow in the passages has a Reynolds number of about {} (mean speed {} m/s, hydraulic diameter {} m)", crate::rules::sci(re), crate::rules::short(passage.speed), crate::rules::short(passage.diameter));
+    let about = format!(
+        "the flow in the passages has a Reynolds number of about {} (mean speed {}, hydraulic diameter {})",
+        crate::rules::sci(re),
+        written(passage.speed, "m/s", crate::rules::short),
+        written(passage.diameter, "m", crate::rules::short)
+    );
     let issue = if p.turbulence == Turbulence::Laminar && re >= PASSAGE_TURBULENT_FROM_RE {
         Issue::warning(node, format!("{about}, which is turbulent, but the physics is laminar: the pressure drop comes out far too low"))
             .fix("Use k-ω SST", "physics.set", set_turbulence(&p.name, Turbulence::KOmegaSst))

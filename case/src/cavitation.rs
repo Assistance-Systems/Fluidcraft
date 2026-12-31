@@ -21,6 +21,7 @@
 use crate::issue::{Issue, NodePath};
 use crate::resolved::{Input, Resolved};
 use crate::setup::{BoundaryKind, Continuum, Initial, Phases, Setup, WATER_VAPOUR};
+use crate::units::In;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -333,8 +334,9 @@ pub fn issues(setup: &Setup, c: &Continuum) -> Vec<Issue> {
             Issue::error(
                 node.clone(),
                 format!(
-                    "the reference pressure ({} Pa absolute) is not above the vapour pressure ({pv} Pa): the liquid boils at gauge pressure zero, outlets included",
-                    cv.reference_pressure
+                    "the reference pressure ({} absolute) is not above the vapour pressure ({pv}): the liquid boils at gauge pressure zero, outlets included",
+                    In(cv.reference_pressure, "Pa"),
+                    pv = In(pv, "Pa")
                 ),
             )
             .rule("cavitation.reference_below_vapour")

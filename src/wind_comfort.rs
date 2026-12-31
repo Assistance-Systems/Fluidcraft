@@ -8,6 +8,7 @@ use crate::geometry::{Grid, Shape, V3};
 use crate::turntable::Turntable;
 use fluidcraft_case::scene::{ColorBy, ColorScaleSpec, Displayer, FieldRef, FieldScene, RangeSpec, Shape as Drawn, View};
 use fluidcraft_case::setup::turned_by;
+use fluidcraft_case::units::{range, In};
 use fluidcraft_case::wind::WindProfile;
 use fluidcraft_case::wind_comfort::{at_bearing, bearings, gust_equivalent, round_up, GroundMap, PointWind, WindComfort, WindStandard};
 use std::collections::HashMap;
@@ -80,9 +81,8 @@ impl WindPlan {
                 let (low, high) = floors.fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), z| (a.min(z), b.max(z)));
                 if high - low > 1e-3 * (hi[2] - lo[2]) {
                     return Err(format!(
-                        "the ground is the bottom of the domain, {:.1} to {:.1} m below the buildings as they turn: put it at their feet (region.set, domain z_min 0)",
-                        lo[2] - high,
-                        lo[2] - low
+                        "the ground is the bottom of the domain, {} below the buildings as they turn: put it at their feet (region.set, domain z_min 0)",
+                        range(lo[2] - high, "to", lo[2] - low, "m", |x| format!("{x:.1}"))
                     ));
                 }
                 low
@@ -92,7 +92,11 @@ impl WindPlan {
         let heights = heights(settings.height());
         let over = heights.iter().fold(ground, |m, h| m.max(ground + h));
         if tall <= 0.0 || over >= rooms.iter().fold(f64::INFINITY, |m, r| m.min(r.1[2])) {
-            return Err(format!("the points {} m above the ground at {ground:.2} m are over the domain: check the height of the ground in the inlet's wind (boundary.wind)", settings.height()));
+            return Err(format!(
+                "the points {} above the ground at {ground:.2} are over the domain: check the height of the ground in the inlet's wind (boundary.wind)",
+                In(settings.height(), "m"),
+                ground = In(ground, "m")
+            ));
         }
 
         // how far the box of the map is inside the domain, the least over the directions, and which has it
@@ -112,7 +116,7 @@ impl WindPlan {
         };
         let (room, from) = room_for(area);
         if room < 0.0 {
-            return Err(format!("the map reaches {:.1} m outside the domain when the wind comes from {from:.0}°: give the domain more room round the buildings (region.set), or make the area smaller", -room));
+            return Err(format!("the map reaches {:.1} outside the domain when the wind comes from {from:.0}°: give the domain more room round the buildings (region.set), or make the area smaller", In(-room, "m")));
         }
         let spacing = settings.spacing.unwrap_or_else(|| round_up((area[2] - area[0]).max(area[3] - area[1]) / POINTS_ALONG));
         let map = GroundMap::over(area, spacing)?;
@@ -207,7 +211,7 @@ impl WindPlan {
     /// Which of the heights is the one `settings` ask for.
     pub fn level(&self, settings: &WindComfort) -> Result<usize, String> {
         let h = settings.height();
-        self.heights.iter().position(|x| (x - h).abs() < 1e-9).ok_or_else(|| format!("the wind was not measured {h} m above the ground"))
+        self.heights.iter().position(|x| (x - h).abs() < 1e-9).ok_or_else(|| format!("the wind was not measured {h} above the ground", h = In(h, "m")))
     }
 
     /// What it is like at each point of the map: `shares` are those of [`WindPlan::shares`] for each of the bearings,

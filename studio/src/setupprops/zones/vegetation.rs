@@ -7,7 +7,7 @@
 use super::super::{show_in, text, Panel};
 use eframe::egui;
 use fluidcraft_case::resolved::Resolved;
-use fluidcraft_case::units::Dim;
+use fluidcraft_case::units::{written, Dim};
 use fluidcraft_case::vegetation::{up, CanopyTurbulence, LeafProfile, Plant};
 use fluidcraft_case::zones::{PhysicsZone, ZoneModel};
 use serde_json::{json, Value};
@@ -60,7 +60,7 @@ impl Panel<'_> {
         let up = up(physics.and_then(|c| c.gravity));
         let shadow = z.shape.shadow(up);
         text(ui, "Leaf area index", format!("{} m² of leaves over each m² of ground", short(v.leaf_area_index(&z.shape, up))));
-        text(ui, "Drag length", format!("{} m: little wind gets through plants several times as deep", short(v.drag_length())));
+        text(ui, "Drag length", format!("{}: little wind gets through plants several times as deep", written(v.drag_length(), "m", short)));
 
         self.pick(ui, "model.leaves", "Leaves over the height", v.leaves.id(), &options(LeafProfile::starts().map(|l| (l.id(), l.label()))));
         match &v.leaves {

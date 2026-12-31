@@ -41,6 +41,7 @@ use crate::resolved::{Input, Resolved};
 use crate::setup::{BoundaryKind, Change, Continuum, Setup, ZoneShape, STANDARD_GRAVITY};
 use crate::species::{wilke_viscosity, Component, DensityModel, GasProperties};
 use crate::thermal::Energy;
+use crate::units::In;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::fmt;
@@ -1023,7 +1024,11 @@ pub fn resolve(c: &mut Continuum) -> Vec<Change> {
     }
     if c.energy.is_none() {
         c.energy = Some(Energy::at(ROOM_TEMPERATURE));
-        out.push(Change { field: "energy".into(), value: format!("on, {ROOM_TEMPERATURE} K"), reason: "a fire heats the gas, so the run solves for its temperature".into() });
+        out.push(Change {
+            field: "energy".into(),
+            value: format!("on, {}", In(ROOM_TEMPERATURE, "K")),
+            reason: "a fire heats the gas, so the run solves for its temperature".into(),
+        });
     }
     if matches!(c.density, DensityModel::Constant | DensityModel::Boussinesq) {
         c.density = DensityModel::ideal_gas();

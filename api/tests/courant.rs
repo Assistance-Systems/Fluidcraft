@@ -127,7 +127,7 @@ fn advice_reports_where_a_run_went_above_the_courant_limit() {
     let i = rule_issue(&mut s, "bp.run.courant").expect("a Courant warning after the run");
     let m = i["message"].as_str().unwrap();
     // (the tunnel's sides are walls)
-    assert!(m.contains("the Courant number away from walls reached") && m.contains("near ["), "{m}");
+    assert!(m.contains("the Courant number away from walls reached") && m.contains("near ("), "{m}");
     assert_eq!(i["fix"]["params"]["field"], "time_step", "{i}");
     assert_eq!(i["fix"]["params"]["value"], 0.5, "{i}");
 }

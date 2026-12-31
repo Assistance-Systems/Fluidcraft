@@ -25,6 +25,7 @@ use fluidcraft_case::field::FieldSource;
 use fluidcraft_case::setup::{BodyMeshMotion, BodyMotion, BoundaryKind, Continuum, Initial, Region, Setup, TimeStepping, Turbulence, WallTreatment};
 use fluidcraft_case::setup::{Phases, Time};
 use fluidcraft_case::solver::{step_coupled, ReportQuantity, ReportSpec, Solver, SolverError};
+use fluidcraft_case::units::{point, In};
 use fluidcraft_fv::cht::case::SolidMeshes;
 use fluidcraft_fv::compressible::solver::GasSolver;
 use fluidcraft_fv::compressible::FluxScheme;
@@ -1949,11 +1950,11 @@ fn temperature_note(fields: &dyn FieldSource) -> Option<String> {
             // the coldest, or the first without a number
             let c = t.iter().position(|t| t.is_nan()).or_else(|| (0..t.len()).min_by(|&a, &b| t[a].total_cmp(&t[b]))).filter(|_| bad > 0)?;
             let place = match fields.mesh_view(zone) {
-                fluidcraft_case::field::MeshView::Poly { mesh, .. } => mesh.cell_centres().get(c).map(|[x, y, z]| format!(" at ({x:.4}, {y:.4}, {z:.4}) m")),
+                fluidcraft_case::field::MeshView::Poly { mesh, .. } => mesh.cell_centres().get(c).map(|at| format!(" at {}", point(*at, "m", |x| format!("{x:.4}")))),
                 _ => None,
             }
             .unwrap_or_default();
-            let what = if t[c].is_nan() { "is no number".to_string() } else { format!("falls to {:.1} K", t[c]) };
+            let what = if t[c].is_nan() { "is no number".to_string() } else { format!("falls to {:.1}", In(t[c], "K")) };
             Some(format!(
                 "{} {what}{place}, in {bad} of {} cells: nothing is colder than 0 K, so the heat of this run is wrong. Check that the temperatures you gave are in kelvin, that the walls do not take out more heat than the flow brings, and the mesh near that point",
                 f.name,

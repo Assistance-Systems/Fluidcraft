@@ -6,6 +6,7 @@
 
 use crate::{Facts, SolverKind};
 use fluidcraft_case::species::DensityModel;
+use fluidcraft_case::units::written;
 use fluidcraft_case::{Issue, NodePath};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -138,13 +139,13 @@ pub(crate) fn rules(f: &Facts, v: &mut Vec<Issue>) {
                     Issue::warning(
                         fnode.clone(),
                         format!(
-                            "fire \"{}\": D* is {} m and the cells there {} m, so D*/δx is {}: the plume is under-resolved below {}; give the fire a refinement zone with cells of {} m or less",
+                            "fire \"{}\": D* is {} and the cells there {}, so D*/δx is {}: the plume is under-resolved below {}; give the fire a refinement zone with cells of {} or less",
                             x.name,
-                            short(x.d_star),
-                            short(dx),
+                            written(x.d_star, "m", short),
+                            written(dx, "m", short),
                             short(n),
                             RESOLUTION.0,
-                            short(x.d_star / RESOLUTION.0)
+                            written(x.d_star / RESOLUTION.0, "m", short)
                         ),
                     )
                     .rule("bp.fire.resolution"),
@@ -154,12 +155,12 @@ pub(crate) fn rules(f: &Facts, v: &mut Vec<Issue>) {
                     Issue::info(
                         fnode.clone(),
                         format!(
-                            "fire \"{}\": D*/δx is {} (D* {} m, cells {} m), finer than the 4 to 16 the fire models were validated over: fine, but cells up to {} m would do for the plume",
+                            "fire \"{}\": D*/δx is {} (D* {}, cells {}), finer than the 4 to 16 the fire models were validated over: fine, but cells up to {} would do for the plume",
                             x.name,
                             short(n),
-                            short(x.d_star),
-                            short(dx),
-                            short(x.d_star / RESOLUTION.1)
+                            written(x.d_star, "m", short),
+                            written(dx, "m", short),
+                            written(x.d_star / RESOLUTION.1, "m", short)
                         ),
                     )
                     .rule("bp.fire.resolution"),
@@ -180,8 +181,8 @@ pub(crate) fn rules(f: &Facts, v: &mut Vec<Issue>) {
                 Issue::warning(
                     NodePath::new(&["physics", &fs.physics, "fires"]),
                     format!(
-                        "opening \"{name}\" is held at {} Pa against the surroundings: openings to still air outside are at the surroundings' pressure (0); a pressure difference blows through them and moves the smoke layer",
-                        short(*p)
+                        "opening \"{name}\" is held at {} against the surroundings: openings to still air outside are at the surroundings' pressure (0); a pressure difference blows through them and moves the smoke layer",
+                        written(*p, "Pa", short)
                     ),
                 )
                 .rule("bp.fire.opening_pressure"),

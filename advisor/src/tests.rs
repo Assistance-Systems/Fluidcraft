@@ -223,6 +223,24 @@ fn run_checks_residuals_settling_and_y_plus() {
     assert_eq!(verdict(&advise(&f), f.run.as_ref(), &f.study).stage, Stage::Verified);
 }
 
+/// Advice in `°C`, km/h and mm, as who prefers those reads it.
+fn in_everyday_units<R>(f: impl FnOnce() -> R) -> R {
+    let mut p = fluidcraft_case::units::Preferred::default();
+    for (kind, unit) in [("temperature", "°C"), ("speed", "km/h"), ("length", "mm")] {
+        p.set(kind, unit).unwrap();
+    }
+    fluidcraft_case::units::preferring(p, f)
+}
+
+#[test]
+fn advice_speaks_in_the_units_people_prefer() {
+    let mut f = fv(Turbulence::KOmegaSst, 100.0);
+    let spot = fluidcraft_case::solver::EnergySpot { at: [1.02, 0.03, 0.0], speed: 100.0, times: 246.2, cells: 12, gained: None };
+    f.run = Some(RunFacts { finished: true, steady: true, steps: 500, energy_spot: Some(spot), ..Default::default() });
+    let said = in_everyday_units(|| advise(&f).into_iter().find(|i| i.rule == "bp.convergence.energy").unwrap().message);
+    assert!(said.contains("wrong near (1020, 30, 0) mm: it moves at 360 km/h there"), "{said}");
+}
+
 #[test]
 fn a_flow_with_more_energy_than_drives_it_leaves_no_answer_to_use() {
     let mut f = fv(Turbulence::KOmegaSst, 100.0);
@@ -231,7 +249,7 @@ fn a_flow_with_more_energy_than_drives_it_leaves_no_answer_to_use() {
     let told = |f: &Facts| advise(f).into_iter().find(|i| i.rule == "bp.convergence.energy");
     f.run = Some(run.clone());
     let i = told(&f).unwrap();
-    assert!(i.severity == Severity::Warning && i.message.contains("wrong near [1.02, 0.03, 0] m: it moves at 471 m/s there and holds 246 times more energy"), "{}", i.message);
+    assert!(i.severity == Severity::Warning && i.message.contains("wrong near (1.02, 0.03, 0) m: it moves at 471 m/s there and holds 246 times more energy"), "{}", i.message);
     assert!(i.message.contains("(12 cells like it)") && i.hint.as_ref().unwrap().contains("Standard"), "{i:?}");
     assert!(plain_for(&i).unwrap().starts_with("Run at a finer fidelity, or make the cells finer"));
     // a Draft that found no more than a rough answer is not where this case stands
@@ -909,6 +927,10 @@ fn laminar_compressible_flow_wants_a_viscosity_that_follows_the_temperature() {
     let i = &v[0];
     assert_eq!((i.severity, i.node.0.as_str()), (Severity::Warning, "materials/Air"));
     assert!(i.message.contains("Mach 3.5") && i.message.contains("908 K") && i.message.contains("2.4 times"), "{}", i.message);
+    let said = in_everyday_units(|| {
+        advise(&gas(3.5, Turbulence::Laminar, Some(with.clone()))).into_iter().find(|i| i.rule == "bp.physics.constant_viscosity_compressible").unwrap().message
+    });
+    assert!(said.contains("towards 635 °C, where") && said.contains("as at -10 °C:"), "{said}");
     let fix = i.fix.as_ref().unwrap();
     assert_eq!(fix.command, "material.set");
     assert_eq!(fix.params["material"]["sutherland"]["constant"], 110.4);
@@ -2477,7 +2499,7 @@ fn courant_number_a_run_reached_and_a_failure_it_probably_caused() {
     assert!(mine(&run(None, co(0.8, 0.5))).is_none());
     // a run above 1: where, the share of cells, halved step and Courant limit
     let i = mine(&run(None, co(3.2, 2.0))).unwrap();
-    assert!(i.message.contains("reached 3.2 near [1.5, 0.25, -0.1] m") && i.message.contains("0 % of the cells above 1"), "{}", i.message);
+    assert!(i.message.contains("reached 3.2 near (1.5, 0.25, -0.1) m") && i.message.contains("0 % of the cells above 1"), "{}", i.message);
     let fix = i.fix.as_ref().unwrap();
     assert_eq!(fix.command, "value.set");
     assert_eq!(fix.params["value"]["max_dt"], 0.005);
@@ -2490,7 +2512,7 @@ fn courant_number_a_run_reached_and_a_failure_it_probably_caused() {
     c.max_interface = Some(0.9);
     c.interface_at = Some([0.0, 0.0, 0.1]);
     let i = mine(&run(None, c.clone())).unwrap();
-    assert!(i.message.contains("free surface reached 0.9 near [0, 0, 0.1] m"), "{}", i.message);
+    assert!(i.message.contains("free surface reached 0.9 near (0, 0, 0.1) m"), "{}", i.message);
     c.alpha_substeps = Some(2);
     assert!(mine(&run(None, c)).is_none());
     // a failed run with a high Courant number: named as the likely cause; with a low one, left alone

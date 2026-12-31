@@ -9,6 +9,7 @@ use fluidcraft::case::SolverMethod;
 use fluidcraft::model::WindRoundBuildings;
 use fluidcraft::preflight::Level;
 use fluidcraft::wind_site::{Site, Wish};
+use fluidcraft_case::units::In;
 use fluidcraft_case::wind::Land;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -48,17 +49,17 @@ pub struct Prepare {
 
 /// What was done to the case, in sentences.
 fn done(s: &Session, site: &Site) -> Vec<String> {
-    let m = |v: f64| format!("{} m", tidy(v, if v < 10.0 { 2 } else { 0 }));
+    let m = |v: f64| format!("{}", In(tidy(v, if v < 10.0 { 2 } else { 0 }), "m"));
     let region = s.case.setup.regions.get(0);
     let ground = region.and_then(|r| r.boundaries.iter().find(|b| b.surfaces.iter().any(|f| f == "domain/z-"))).map(|b| b.name.clone()).unwrap_or_default();
     let wind = region.and_then(|r| r.main_inlet()).and_then(|b| b.wind);
     let land = Land::nearest(site.roughness_length);
     let like = if land.roughness_length() == site.roughness_length { format!(" ({})", land.label().to_lowercase()) } else { String::new() };
     let mut v = vec![
-        format!("The ground is \"{ground}\", at the foot of the buildings, with a roughness length of {} m{like}.", site.roughness_length),
+        format!("The ground is \"{ground}\", at the foot of the buildings, with a roughness length of {}{like}.", In(site.roughness_length, "m")),
         format!(
-            "The wind comes in over that land: {} m/s {} above the ground, less below. The study scales it to the wind of the place.",
-            tidy(s.case.tunnel.speed, 2),
+            "The wind comes in over that land: {} {} above the ground, less below. The study scales it to the wind of the place.",
+            In(tidy(s.case.tunnel.speed, 2), "m/s"),
             m(wind.map_or(10.0, |w| w.reference_height))
         ),
         format!(
@@ -102,7 +103,9 @@ pub(super) fn prepare(s: &mut Session, p: Prepare) -> Result<Output, ApiError> {
     let roughness_length = match (p.land, p.roughness_length) {
         (Some(_), Some(_)) => return Err(bad("give land or roughness_length, not both")),
         (Some(l), None) => Some(l.roughness_length()),
-        (None, Some(z)) if !(1e-6..=5.0).contains(&z) => return Err(bad(format!("a roughness length of {z} m: the sea has 0.0002 m and the middle of a large town 2 m"))),
+        (None, Some(z)) if !(1e-6..=5.0).contains(&z) => {
+            return Err(bad(format!("a roughness length of {z}: the sea has 0.0002 m and the middle of a large town 2 m", z = In(z, "m"))))
+        }
         (None, z) => z,
     };
     let wish = Wish { roughness_length, level: p.level, cell: p.cell_size, lattice: p.solver == StudySolver::Lattice };

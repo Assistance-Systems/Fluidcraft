@@ -24,6 +24,7 @@
 //! ([`PropertyLaw::enthalpy`]), so that the energy equation stays consistent with it.
 
 use crate::properties::{kinetic, Fluid};
+use crate::units::In;
 use serde::{Deserialize, Serialize};
 
 /// Most coefficients of a polynomial and most points of a table the finite-volume solvers carry
@@ -266,13 +267,19 @@ impl PropertyLaw {
                 }
                 if !(t_min.is_finite() && t_max.is_finite() && *t_min > 0.0 && t_min < t_max) {
                     return Some(format!(
-                        "the temperature range of the {what} polynomial must be above 0 K with the lowest temperature below the highest (got {t_min} to {t_max} K)"
+                        "the temperature range of the {what} polynomial must be above 0 K with the lowest temperature below the highest (got {} to {})",
+                        In(*t_min, "K"),
+                        In(*t_max, "K")
                     ));
                 }
                 // the value must stay positive over the range (sampled)
                 let worst = (0..=20).map(|i| self.at(t_min + (t_max - t_min) * f64::from(i) / 20.0, 0.0)).fold(f64::INFINITY, f64::min);
                 if worst <= 0.0 {
-                    return Some(format!("the {what} polynomial is zero or negative within {t_min} to {t_max} K: check the coefficients (ascending powers of T in kelvin)"));
+                    return Some(format!(
+                        "the {what} polynomial is zero or negative within {} to {}: check the coefficients (ascending powers of T in kelvin)",
+                        In(*t_min, "K"),
+                        In(*t_max, "K")
+                    ));
                 }
                 None
             }

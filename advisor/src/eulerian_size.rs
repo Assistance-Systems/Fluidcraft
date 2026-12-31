@@ -5,6 +5,7 @@
 
 use crate::Facts;
 use fluidcraft_case::eulerian_pop::PopulationBalance;
+use fluidcraft_case::units::In;
 use fluidcraft_case::{Issue, NodePath};
 use serde_json::json;
 
@@ -31,8 +32,8 @@ pub(crate) fn rules(f: &Facts, v: &mut Vec<Issue>) {
             Issue::info(
                 node.clone(),
                 format!(
-                    "the gas fraction reaches {top} and the bubbles keep one diameter ({} mm): at this fraction bubbles meet often, coalesce and break up, so their size changes along the flow",
-                    (phase.diameter * 1e3 * 100.0).round() / 100.0
+                    "the gas fraction reaches {top} and the bubbles keep one diameter ({}): at this fraction bubbles meet often, coalesce and break up, so their size changes along the flow",
+                    In((phase.diameter * 1e3 * 100.0).round() / 100.0, "mm")
                 ),
             )
             .rule("bp.eulerian.single_size_bubbles")
@@ -45,7 +46,7 @@ pub(crate) fn rules(f: &Facts, v: &mut Vec<Issue>) {
             v.push(
                 Issue::info(
                     node.clone(),
-                    format!("the liquid's weight over the domain is {:.0} kPa, {:.0} % of the reference pressure: bubbles rising through it grow by about that much, which constant-density gas leaves out", head / 1e3, 100.0 * head / p_ref),
+                    format!("the liquid's weight over the domain is {:.0}, {:.0} % of the reference pressure: bubbles rising through it grow by about that much, which constant-density gas leaves out", In(head / 1e3, "kPa"), 100.0 * head / p_ref),
                 )
                 .rule("bp.eulerian.gas_expansion")
                 .fix("Let the gas expand", "eulerian.expansion", json!({"physics": e.physics, "enabled": true})),

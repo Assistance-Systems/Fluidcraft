@@ -17,6 +17,7 @@ use crate::scale_resolving::Statistics;
 use crate::setup::{
     inward_normal, unit, Body, BodyMotion, Boundary, BoundaryKind, BoundaryType, Continuum, DensityModel, Energy, EquationOfState, FlowStart, Initial, Phases, Region, Setup, ThermalBc, Time, Turbulence, WallTreatment,
 };
+use crate::units::In;
 use crate::zones::ZoneModel;
 use serde_json::{json, Value};
 
@@ -347,7 +348,7 @@ impl Run<'_> {
         }
         self.inflow_turbulence(b, v);
         let BoundaryKind::Inlet { speed, .. } = b.kind else { return };
-        let one_speed = format!("the flow comes in at {speed} m/s all over the inlet");
+        let one_speed = format!("the flow comes in at {} all over the inlet", In(speed, "m/s"));
         if self.reads_little() {
             if b.wind.is_some() {
                 v.push(self.left_out(b, "boundary.wind_left_out", "a wind profile", &one_speed, ("Remove the wind profile", "boundary.wind", "wind")));
@@ -367,7 +368,13 @@ impl Run<'_> {
                         .hint("The speed of the inlet is the mass flow over the density of the gas and the area of the inlet."),
                 ),
                 Runner::Lattice | Runner::TwoFluid | Runner::DensityBased => {
-                    v.push(self.left_out(b, "boundary.mass_flow_left_out", &format!("a mass flow of {m} kg/s"), &format!("the flow comes in at the inlet's speed, {speed} m/s"), remove));
+                    v.push(self.left_out(
+                        b,
+                        "boundary.mass_flow_left_out",
+                        &format!("a mass flow of {m} kg/s"),
+                        &format!("the flow comes in at the inlet's speed, {}", In(speed, "m/s")),
+                        remove,
+                    ));
                 }
                 Runner::OneFluid | Runner::FreeSurface => {}
             }
@@ -389,10 +396,13 @@ impl Run<'_> {
         let BoundaryKind::Outlet { pressure } = b.kind else { return };
         if self.runner == Runner::Lattice && pressure != 0.0 {
             v.push(
-                Issue::warning(self.at(b), format!("{} has a pressure of {pressure} Pa, which {} does not read: it holds 0 Pa there", named(b), self.runner.name()))
-                    .rule("boundary.outlet_pressure_left_out")
-                    .fix("Set the pressure to 0 Pa", "boundary.set", json!({"region": self.r.name, "name": b.name, "kind": {"type": "outlet", "pressure": 0.0}}))
-                    .hint("The flow and the forces on a part are the same at any pressure of the outlet; only the pressures themselves are lower by it."),
+                Issue::warning(
+                    self.at(b),
+                    format!("{} has a pressure of {}, which {} does not read: it holds {} there", named(b), In(pressure, "Pa"), self.runner.name(), In(0.0, "Pa")),
+                )
+                .rule("boundary.outlet_pressure_left_out")
+                .fix("Set the pressure to 0 Pa", "boundary.set", json!({"region": self.r.name, "name": b.name, "kind": {"type": "outlet", "pressure": 0.0}}))
+                .hint("The flow and the forces on a part are the same at any pressure of the outlet; only the pressures themselves are lower by it."),
             );
         }
         // (`lbm.boundary_unsupported` says both of the lattice; with one outlet the inlets give its flow, `boundary.target_mass_flow_only_outlet`)
@@ -417,7 +427,13 @@ impl Run<'_> {
         }
         if let Some(m) = b.target_mass_flow.filter(|_| more_outlets) {
             let what = format!("a target mass flow of {m} kg/s");
-            v.push(self.left_out(b, "boundary.target_mass_flow_left_out", &what, &format!("it holds {pressure} Pa, and takes the flow that gives"), ("Remove the target mass flow", "boundary.target_mass_flow", "target_mass_flow")));
+            v.push(self.left_out(
+                b,
+                "boundary.target_mass_flow_left_out",
+                &what,
+                &format!("it holds {}, and takes the flow that gives", In(pressure, "Pa")),
+                ("Remove the target mass flow", "boundary.target_mass_flow", "target_mass_flow"),
+            ));
         }
         // the free-surface solver takes it
         if self.runner != Runner::FreeSurface && self.c.energy.is_some() && matches!(b.thermal, Some(ThermalBc::Temperature { .. })) {
@@ -438,10 +454,17 @@ impl Run<'_> {
         }
         if let (ThermalBc::Convection { ambient, .. }, Runner::FreeSurface | Runner::DensityBased) = (heat, self.runner) {
             v.push(
-                Issue::error(self.at(b), format!("{} gives heat to its surroundings by convection, which {} does not do yet: the run stops at its start", named(b), self.runner.name()))
-                    .rule("boundary.convection_not_run")
-                    .fix(format!("Hold the wall at {ambient} K"), "boundary.thermal", json!({"region": self.r.name, "name": b.name, "thermal": {"type": "temperature", "value": ambient}}))
-                    .hint("Or give the wall a heat flux, or none (adiabatic)."),
+                Issue::error(
+                    self.at(b),
+                    format!("{} gives heat to its surroundings by convection, which {} does not do yet: the run stops at its start", named(b), self.runner.name()),
+                )
+                .rule("boundary.convection_not_run")
+                .fix(
+                    format!("Hold the wall at {}", In(ambient, "K")),
+                    "boundary.thermal",
+                    json!({"region": self.r.name, "name": b.name, "thermal": {"type": "temperature", "value": ambient}}),
+                )
+                .hint("Or give the wall a heat flux, or none (adiabatic)."),
             );
         } else if b.thin_wall.is_some() && heat.outside_resistance(b.thin_wall).is_some() {
             v.push(self.left_out(b, "boundary.thin_wall_left_out", "a thin wall", "the wall holds back no heat", ("Remove the thin wall", "boundary.thin_wall", "thin_wall")));
@@ -749,7 +772,8 @@ impl Run<'_> {
         }
         let automatic = |field: &str| json!({"node": node.to_string(), "field": field});
         if in_time && matches!(self.runner, Runner::Lattice | Runner::DensityBased) && c.initial_pressure != 0.0 {
-            let text = format!("the pressure the flow starts at, {} Pa, is left out of the run: {name} starts at the pressure of the flow that comes in", c.initial_pressure);
+            let text =
+                format!("the pressure the flow starts at, {}, is left out of the run: {name} starts at the pressure of the flow that comes in", In(c.initial_pressure, "Pa"));
             let i = if self.runner == Runner::Lattice { Issue::info(node.clone(), text) } else { Issue::warning(node.clone(), text) };
             v.push(i.rule("physics.start_left_out").fix("Start at 0 Pa", "initial.set", json!({"physics": c.name, "pressure": 0.0})));
         }

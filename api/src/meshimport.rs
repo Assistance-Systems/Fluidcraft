@@ -11,6 +11,7 @@ use crate::mesh::PartBox;
 use fluidcraft::case::{Case, MeshKind, MeshSurface, PolySource};
 use fluidcraft::parts::LengthUnit;
 use fluidcraft_case::setup::Boundary;
+use fluidcraft_case::units::In;
 use fluidcraft_mesh::{PatchKind, PolyMesh};
 use serde_json::{json, Value};
 use std::path::Path;
@@ -180,7 +181,12 @@ pub fn size_warnings(case: &Case, part_box: Option<PartBox>, raw: f64, unit: Len
     }
     let (speed, nu) = (case.tunnel.speed, case.tunnel.nu);
     if v.is_empty() && speed > 0.0 && nu > 0.0 && speed * l / nu > 1e10 {
-        v.push(ask(format!("the domain is {} long: at {speed} m/s its Reynolds number would be {:.1e}, more than a ship or an aircraft has", length(l), speed * l / nu)));
+        v.push(ask(format!(
+            "the domain is {} long: at {speed} its Reynolds number would be {:.1e}, more than a ship or an aircraft has",
+            length(l),
+            speed * l / nu,
+            speed = In(speed, "m/s")
+        )));
     }
     v
 }

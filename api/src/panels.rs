@@ -10,6 +10,7 @@ use fluidcraft_case::motion::{add, qconj, rotate, sub, RigidBodyState};
 use fluidcraft_case::results::{read_panels, PanelLayout, RunWriter};
 use fluidcraft_case::setup::Setup;
 use fluidcraft_case::solver::{Solver, WallFace};
+use fluidcraft_case::units::In;
 use fluidcraft_motion::panels::panel_grid;
 use std::path::{Path, PathBuf};
 
@@ -179,8 +180,9 @@ fn lay_out(sets: &[Set], faces: &[Vec<WallFace>], pose: Option<&RigidBodyState>)
             owner.push(vec![None; pts.len()]);
             let left = if panels.is_empty() { String::new() } else { format!("{room} left of the ") };
             notes.push(format!(
-                "no hull panel pressures on \"{}\": panels of {} m would make {boxes} of them over its faces, more than the {left}{MAX_PANELS} a case records: make them bigger",
-                s.name, s.size
+                "no hull panel pressures on \"{}\": panels of {} would make {boxes} of them over its faces, more than the {left}{MAX_PANELS} a case records: make them bigger",
+                s.name,
+                In(s.size, "m")
             ));
             continue;
         }

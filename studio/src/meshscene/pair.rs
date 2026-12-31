@@ -3,6 +3,7 @@
 use super::{edge_quad, fan, rgb, rgba, Layer, Polygons, V3};
 use eframe::egui::{self, Sense, Shape, Vec2};
 use fluidcraft::meshview::VolumePair;
+use fluidcraft_case::units::point;
 
 pub(super) const COLOURS: [[u8; 3]; 2] = [[219, 105, 22], [36, 143, 193]];
 
@@ -43,8 +44,7 @@ impl Inspection {
                 let (key, _) = ui.allocate_exact_size(egui::vec2(12.0, 12.0), Sense::hover());
                 ui.painter().rect_filled(key, 2.0, rgb(*colour));
                 ui.strong(format!("Cell {}", pair.cells[i]));
-                let [x, y, z] = pair.centres[i];
-                ui.monospace(format!("{:.5e} m³   ({x:.6e}, {y:.6e}, {z:.6e}) m", pair.volumes[i]));
+                ui.monospace(format!("{:.5e} m³   {}", pair.volumes[i], point(pair.centres[i], "m", |x| format!("{x:.6e}"))));
             });
         }
         ui.weak("Only these two cells are shown. Dots mark their centres. Drag to orbit, scroll to zoom, double-click to fit.");

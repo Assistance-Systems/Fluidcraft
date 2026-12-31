@@ -9,10 +9,10 @@
 
 use super::{text, Panel};
 use eframe::egui::{self, RichText};
-use fluidcraft_api::mooring::{force, summary, Summary};
+use fluidcraft_api::mooring::{summary, Summary};
 use fluidcraft_case::mooring::{new_line, LineType, MooringLine, Sea, CHAIN_DIAMETER, CHAIN_EA, CHAIN_WEIGHT};
 use fluidcraft_case::setup::Setup;
-use fluidcraft_case::units::Dim;
+use fluidcraft_case::units::{force, Dim, In};
 use serde_json::{json, Value};
 
 /// Force per length: a spring's stiffness ("40 kN/m"), a line's weight in water ("1 kN/m").
@@ -190,7 +190,7 @@ impl Panel<'_> {
                         t.push_str(&format!(" ({:.0} % of its breaking load)", 100.0 * share));
                     }
                     if l.laid > 0.0 {
-                        t.push_str(&format!(", {:.1} m on the seabed", l.laid));
+                        t.push_str(&format!(", {:.1} on the seabed", In(l.laid, "m")));
                     }
                     if l.slack {
                         t.push_str(", slack");
@@ -258,7 +258,7 @@ impl Panel<'_> {
                     }
                 });
             });
-            crate::app::note(ui, RichText::new(format!("Largest offset {:.2} m: {}. body.mooring_curve gives other ranges.", sum.max_offset, sum.max_offset_source)).weak());
+            crate::app::note(ui, RichText::new(format!("Largest offset {:.2}: {}. body.mooring_curve gives other ranges.", In(sum.max_offset, "m"), sum.max_offset_source)).weak());
             {
                 // the lines' shapes at the start, side on (a dynamic line's nodes lie on this curve at the start)
                 use egui_plot::{Line, PlotPoints};

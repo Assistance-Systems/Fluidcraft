@@ -16,6 +16,7 @@ use crate::issue::{Issue, NodePath};
 use crate::objects::{named, Named, ObjectList};
 use crate::provenance::Provenance;
 use crate::resolved::{Input, Resolved};
+use crate::units::In;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::path::PathBuf;
@@ -1324,7 +1325,7 @@ impl Continuum {
             self.energy = Some(Energy::at(Energy::STANDARD_TEMPERATURE));
             c.push(Change {
                 field: "energy".into(),
-                value: format!("on, {} K", Energy::STANDARD_TEMPERATURE),
+                value: format!("on, {}", In(Energy::STANDARD_TEMPERATURE, "K")),
                 reason: "the density of an ideal gas follows its temperature, so the run solves for it".into(),
             });
         }
@@ -1332,7 +1333,7 @@ impl Continuum {
             self.energy = Some(Energy::at(Energy::STANDARD_TEMPERATURE));
             c.push(Change {
                 field: "energy".into(),
-                value: format!("on, {} K", Energy::STANDARD_TEMPERATURE),
+                value: format!("on, {}", In(Energy::STANDARD_TEMPERATURE, "K")),
                 reason: "the density polynomial follows the temperature, so the run solves for it".into(),
             });
         }
@@ -1713,8 +1714,8 @@ pub fn direction_words(d: [f64; 3]) -> String {
 /// An inlet's velocity in words: "40 m/s along +X", "40 m/s normal to the boundary".
 fn inlet_words(speed: f64, direction: [f64; 3], given: InletGiven) -> String {
     match given {
-        InletGiven::Normal => format!("{speed} m/s normal to the boundary"),
-        _ => format!("{speed} m/s along {}", direction_words(direction)),
+        InletGiven::Normal => format!("{} normal to the boundary", In(speed, "m/s")),
+        _ => format!("{} along {}", In(speed, "m/s"), direction_words(direction)),
     }
 }
 
@@ -4376,12 +4377,12 @@ impl Setup {
         if let Some(k) = b.and_then(|b| b.earlier_kind(ty)) {
             let value = match *k {
                 BoundaryKind::Inlet { speed, direction, given } => inlet_words(speed, direction, given),
-                BoundaryKind::Outlet { pressure } => format!("{pressure} Pa"),
-                BoundaryKind::CalmSea { level, .. } => format!("level {level} m"),
+                BoundaryKind::Outlet { pressure } => In(pressure, "Pa").to_string(),
+                BoundaryKind::CalmSea { level, .. } => format!("level {}", In(level, "m")),
                 BoundaryKind::FreeStream { mach, .. } => format!("Mach {mach}"),
                 BoundaryKind::MassFlowInlet { mass_flow_rate, .. } => format!("{mass_flow_rate} kg/s"),
-                BoundaryKind::VolumeFlowInlet { volume_flow_rate, .. } => format!("{volume_flow_rate} m\u{b3}/s"),
-                BoundaryKind::TotalPressureInlet { total_pressure, .. } => format!("{total_pressure} Pa total pressure"),
+                BoundaryKind::VolumeFlowInlet { volume_flow_rate, .. } => format!("{volume_flow_rate} m³/s"),
+                BoundaryKind::TotalPressureInlet { total_pressure, .. } => format!("{} total pressure", In(total_pressure, "Pa")),
                 BoundaryKind::Outflow { split } => format!("split {split}"),
                 _ => String::new(),
             };
@@ -5234,7 +5235,7 @@ impl Setup {
                 v.push(
                     Issue::warning(
                         node.clone(),
-                        format!("the sea's cells around the hull zone ({bg:.3} m) are {:.1}× the hull zone's outer cells ({outer:.3} m); overset hands over best between cells of about the same size (0.5–2×)", bg / outer),
+                        format!("the sea's cells around the hull zone ({bg:.3}) are {:.1}× the hull zone's outer cells ({outer:.3}); overset hands over best between cells of about the same size (0.5–2×)", bg / outer, bg = In(bg, "m"), outer = In(outer, "m")),
                     )
                     .rule("sea.hull_zone_hand_over")
                     .fix("Match the hull zone", "value.reset", json!({"node": node.to_string(), "field": "background_cell_at_hull_zone"})),

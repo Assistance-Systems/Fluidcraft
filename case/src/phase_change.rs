@@ -33,6 +33,7 @@
 use crate::issue::{Issue, NodePath};
 use crate::setup::{Continuum, Phases, Setup, Time};
 use crate::thermal::ThermalProperties;
+use crate::units::In;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -185,8 +186,9 @@ impl PhaseChange {
         }
         if self.liquidus < self.solidus {
             return Some(format!(
-                "the liquidus ({} K) must be at or above the solidus ({} K): the material is liquid above the liquidus and solid below the solidus",
-                self.liquidus, self.solidus
+                "the liquidus ({}) must be at or above the solidus ({}): the material is liquid above the liquidus and solid below the solidus",
+                In(self.liquidus, "K"),
+                In(self.solidus, "K")
             ));
         }
         if !(self.latent_heat.is_finite() && self.latent_heat > 0.0) {
@@ -211,12 +213,13 @@ impl PhaseChange {
     /// Where the melting range comes from, in plain words.
     pub fn explain_range(&self) -> String {
         let (ts, tl) = self.melting_range();
+        let (ts, tl) = (In(ts, "K"), In(tl, "K"));
         if self.is_pure() {
             format!(
-                "melts between {ts} K and {tl} K: a pure substance (liquidus = solidus) gets a melting range of {AUTO_MELTING_RANGE} K above its melting point, a FluidCraft numerical choice (the enthalpy–porosity method needs a range over which the liquid fraction goes from 0 to 1)"
+                "melts between {ts} and {tl}: a pure substance (liquidus = solidus) gets a melting range of {AUTO_MELTING_RANGE} K above its melting point, a FluidCraft numerical choice (the enthalpy–porosity method needs a range over which the liquid fraction goes from 0 to 1)"
             )
         } else {
-            format!("melts between the solidus {ts} K and the liquidus {tl} K, the liquid fraction rising linearly between them (Voller & Prakash 1987)")
+            format!("melts between the solidus {ts} and the liquidus {tl}, the liquid fraction rising linearly between them (Voller & Prakash 1987)")
         }
     }
 

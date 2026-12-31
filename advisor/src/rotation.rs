@@ -19,6 +19,7 @@ use crate::{Facts, FvSource, SolverKind};
 use fluidcraft_case::rotation::{degrees_per_step, RotatingMode, Spin, WallMotion, SLIDING_DEGREES_PER_STEP, SLIDING_DEGREES_PER_STEP_RANGE, SLIDING_SETTLING_REVOLUTIONS};
 use fluidcraft_case::rotation::{NOTE_SLIDING_COURANT, NOTE_SURFACE_AT_FROZEN, NOTE_SURFACE_AT_SLIDING};
 use fluidcraft_case::setup::{unit, BoundaryKind, Initial, Setup, Time, ZoneShape};
+use fluidcraft_case::units::written;
 use fluidcraft_case::zones::{PhysicsZone, Rotating, ZoneModel};
 use fluidcraft_case::{Issue, NodePath};
 use serde::{Deserialize, Serialize};
@@ -283,7 +284,7 @@ fn shape(z: &RotorFacts, spin: &Spin, node: &NodePath, v: &mut Vec<Issue>) {
             if off > 1e-3 * radius {
                 let on = foot(spin, *centre);
                 v.push(tell(
-                    format!("zone \"{name}\" is a sphere whose centre is {} m off the rotation axis: as the rotor turned, it would sweep through the stator", num(off)),
+                    format!("zone \"{name}\" is a sphere whose centre is {} off the rotation axis: as the rotor turned, it would sweep through the stator", written(off, "m", num)),
                     "Centre it on the axis",
                     set_zone(z, |zone| zone.shape = ZoneShape::Sphere { centre: on, radius: *radius }),
                 ));
@@ -296,9 +297,9 @@ fn shape(z: &RotorFacts, spin: &Spin, node: &NodePath, v: &mut Vec<Issue>) {
             let (tilted, shifted) = (tilt > 0.1, off > 1e-3 * radius);
             let how = match (tilted, shifted) {
                 (false, false) => return,
-                (true, true) => format!("is tilted {tilt:.1}° from the rotation axis and {} m off it", num(off)),
+                (true, true) => format!("is tilted {tilt:.1}° from the rotation axis and {} off it", written(off, "m", num)),
                 (true, false) => format!("is tilted {tilt:.1}° from the rotation axis"),
-                (false, true) => format!("runs {} m off the rotation axis", num(off)),
+                (false, true) => format!("runs {} off the rotation axis", written(off, "m", num)),
             };
             v.push(tell(
                 format!("zone \"{name}\": the cylinder's axis {how}, so as the rotor turned, the cylinder would sweep through the stator"),
@@ -496,7 +497,9 @@ fn free_surface(z: &RotorFacts, m: &Rotating, node: &NodePath, v: &mut Vec<Issue
     let Some(s) = &z.surface else { return };
     let name = &z.zone.name;
     let found = |prefix: &str| z.run_notes.iter().find(|n| n.starts_with(prefix));
-    let place = |level: f64| format!("the still water level ({} m) runs through zone \"{name}\" (from {} m to {} m up)", num(level), num(s.bottom), num(s.top));
+    let place = |level: f64| {
+        format!("the still water level ({}) runs through zone \"{name}\" (from {} to {} up)", written(level, "m", num), written(s.bottom, "m", num), written(s.top, "m", num))
+    };
     match m.mode {
         RotatingMode::FrozenRotor if m.rpm.is_finite() && m.rpm != 0.0 => {
             let text = match (s.crossing(), found(NOTE_SURFACE_AT_FROZEN)) {
