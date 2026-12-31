@@ -535,7 +535,7 @@ residual. **Run on** (CPU or GPU) is a value too (`value.set` field `device`).
 Agents use `value.set` and `value.reset` on
 `solvers/solver` (fields `momentum_convection`, `turbulence_convection` and `time_order`, `first`
 or `second`; `momentum_relaxation`, `pressure_relaxation`, `turbulence_relaxation`,
-`energy_relaxation`, `mesh_correction_passes`, `start_iterations`). The density-based and
+`energy_relaxation`, `mesh_correction_passes`, `thin_layer_gradient`, `start_iterations`). The density-based and
 free-surface solvers keep their own numerics: of the free surface's, only the alpha sub-steps
 (see *Time stepping*) are a setting of the case; its interface scheme, gradient limiter and
 pressure tolerances are not yet.

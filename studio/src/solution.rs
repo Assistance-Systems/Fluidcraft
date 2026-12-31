@@ -665,6 +665,7 @@ fn numerics_fold(ui: &mut egui::Ui, transient: bool, running: bool, rows: &[serd
                     let n = Num::new(egui::Id::unique(("fv numerics value", field.as_str())), Some(now), "", Dim::NONE).width(56.0).fit().source(!locked);
                     let n = match field.as_str() {
                         "mesh_correction_passes" => n.whole().range(Range::between(0.0, 5.0)),
+                        "thin_layer_gradient" => n.whole().range(Range::between(0.0, 1.0)),
                         "pressure_max_iterations" | "momentum_max_iterations" => n.whole().range(Range::between(1.0, 100_000.0)),
                         _ if count => n.whole().range(Range::between(0.0, 100_000.0)),
                         _ => n.range(Range::above_to(0.0, 1.0)),

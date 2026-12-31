@@ -198,6 +198,7 @@ struct OwnNumerics {
     alpha_u: f64,
     alpha_p: f64,
     non_orth_correctors: usize,
+    thin_layer_gradient: bool,
     scalar_relax: f64,
     turbulence: Option<f64>,
 }
@@ -2666,6 +2667,7 @@ impl Solver for FvSolver {
             alpha_u: st.alpha_u,
             alpha_p: st.alpha_p,
             non_orth_correctors: st.non_orth_correctors,
+            thin_layer_gradient: st.thin_layer_gradient,
             scalar_relax: self.flow.scalar_relax,
             turbulence,
         });
@@ -2677,6 +2679,7 @@ impl Solver for FvSolver {
         st.alpha_u = n.momentum_relaxation.unwrap_or(own.alpha_u);
         st.alpha_p = n.pressure_relaxation.unwrap_or(own.alpha_p);
         st.non_orth_correctors = n.mesh_correction_passes.unwrap_or(own.non_orth_correctors);
+        st.thin_layer_gradient = n.thin_layer_gradient.map_or(own.thin_layer_gradient, |v| v == 1);
         self.flow.scalar_relax = n.energy_relaxation.unwrap_or(own.scalar_relax);
         if let (Some(t), Some(alpha)) = (self.flow.turbulence.as_mut(), n.turbulence_relaxation.or(own.turbulence)) {
             t.model.set_relaxation(alpha);
