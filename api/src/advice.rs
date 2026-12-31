@@ -19,6 +19,7 @@ mod blades;
 mod eulerian;
 mod evaporation;
 mod film;
+mod fins;
 mod phase_change;
 mod fire;
 mod mixture;
@@ -1091,6 +1092,7 @@ fn solid_facts(c: &Case, p: Option<&fluidcraft_case::setup::Continuum>, flow: Op
                 }
                 SolidShape::ThinWall { thickness, .. } => (true, Some(*thickness)),
             };
+            let coupled = !x.interface_surfaces(s).is_empty();
             SolidFacts {
                 name: x.name.clone(),
                 thin_wall,
@@ -1099,8 +1101,9 @@ fn solid_facts(c: &Case, p: Option<&fluidcraft_case::setup::Continuum>, flow: Op
                 conductivity: props.max_conductivity(),
                 length: length.filter(|l| l.is_finite() && *l > 0.0),
                 h,
-                coupled: !x.interface_surfaces(s).is_empty(),
+                coupled,
                 unwatched: !thin_wall && x.makes_heat() && !temperatures,
+                across: x.part_name().filter(|_| coupled).and_then(|part| fins::across(c, geometry.as_ref()?, part)),
             }
         })
         .collect()

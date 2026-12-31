@@ -283,6 +283,10 @@ of the part, and a steady run goes on until that has settled, also when the drag
 How closely it has settled is a share of how far the temperature has gone from the one the air came
 with, so a part 30 °C above the air is within 0.3 °C at Draft.
 
+* The stream goes along X. The fins of a heat sink should stand along it too: across it, little of the
+  air gets in between them. FluidCraft says so before the run, with a button that turns the part a
+  quarter round. A heat sink with 12 fins and 20 W was 17.7 °C warmer than the air one way, and
+  10.5 °C the other.
 * The heat is spread evenly over the part. When a chip sits on a heat sink, import both, give the chip
   its heat under *Solids*, and add the heat sink there as a solid without any.
 * Air that rises because it is warm is left out, and so is the heat that the part radiates. Both count

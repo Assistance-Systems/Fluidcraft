@@ -575,6 +575,24 @@ pub struct SolidFacts {
     /// It has a mesh of its own and makes heat, and no report of the case is a temperature.
     #[serde(default)]
     pub unwatched: bool,
+    /// Set where its fins stand across the stream and a quarter turn would let the stream in between them.
+    #[serde(default)]
+    pub across: Option<AcrossStream>,
+}
+
+/// A part whose fins stand across the stream, one behind another.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct AcrossStream {
+    /// The part's name (tree node `parts/<name>`).
+    pub part: String,
+    /// How many fins the stream meets one behind another, on average over what it sees of the part.
+    pub in_a_row: f64,
+    /// The axis a quarter turn about which lets the stream in between them: 0 X, 1 Y, 2 Z.
+    pub axis: usize,
+    /// The part's placement after that turn, as the command `part.set` takes it. None for a part placed in a frame of
+    /// its own.
+    pub turned: Option<serde_json::Value>,
 }
 
 impl SolidFacts {

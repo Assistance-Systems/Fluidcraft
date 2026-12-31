@@ -1580,7 +1580,7 @@ fn time_steps_that_all_run_out_of_inner_iterations_are_flagged() {
 }
 
 fn conducting(name: &str, density: f64, k: f64, length: Option<f64>, h: Option<f64>) -> SolidFacts {
-    SolidFacts { name: name.into(), thin_wall: false, density, specific_heat: 900.0, conductivity: k, length, h, coupled: true, unwatched: false }
+    SolidFacts { name: name.into(), thin_wall: false, density, specific_heat: 900.0, conductivity: k, length, h, coupled: true, unwatched: false, across: None }
 }
 
 #[test]

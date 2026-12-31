@@ -510,6 +510,39 @@ fn solid_of_boxes(s: &mut Session, dir: &std::path::Path, boxes: &[[[f64; 3]; 2]
     part
 }
 
+/// A heat sink comes out of CAD turned any way, and the stream of a new case goes along X. Across the stream its fins get
+/// next to none of it in between them, so the advice offers the quarter turn that lets it through. Pins are the same either
+/// way, and a single plate is no fins.
+#[test]
+fn fins_across_the_stream_are_offered_a_quarter_turn() {
+    let dir = std::env::temp_dir().join(format!("fluidcraft-advice-across-{}", std::process::id()));
+    let rule = "bp.cht.fins_across";
+    let turn = |s: &mut Session, part: &str, z: f64| execute(s, "part.set", json!({"name": part, "placement": {"rotate": [0.0, 0.0, z], "pivot": "centre"}})).unwrap();
+    let mut s = ball(&dir, 2.0);
+    let part = solid_of_boxes(&mut s, &dir, &fins(0.002));
+    assert!(find(&advice(&mut s), rule).is_none(), "the stream goes in between them");
+    turn(&mut s, &part, 90.0);
+    let i = find(&advice(&mut s), rule).expect("they stand across it").clone();
+    let says = i["message"].as_str().unwrap();
+    assert!(says.contains("solid \"Sink\"") && says.contains("about 5 one behind another") && says.contains("90° about Z"), "{i}");
+    let fix = i["fix"].clone();
+    execute(&mut s, fix["command"].as_str().unwrap(), fix["params"].clone()).unwrap();
+    assert_eq!(s.case.tunnel.parts[0].placement.rotate[2].abs(), 180.0);
+    assert!(find(&advice(&mut s), rule).is_none());
+    // turned a little off square is across it still, and half-way round is neither
+    turn(&mut s, &part, 75.0);
+    assert!(find(&advice(&mut s), rule).is_some());
+    turn(&mut s, &part, 45.0);
+    assert!(find(&advice(&mut s), rule).is_none());
+    let pins = (0..16).map(|k| [[0.02 * (k % 4) as f64, 0.02 * (k / 4) as f64, 0.0], [0.02 * (k % 4) as f64 + 0.01, 0.02 * (k / 4) as f64 + 0.01, 0.1]]).collect::<Vec<_>>();
+    for boxes in [pins, vec![[[0.0; 3], [0.002, 0.1, 0.1]]]] {
+        let mut s = ball(&dir, 2.0);
+        solid_of_boxes(&mut s, &dir, &boxes);
+        assert!(find(&advice(&mut s), rule).is_none(), "{} boxes", boxes.len());
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A solid that makes heat is there for its temperature: the advice asks for a report of it until
 /// there is one, its menu makes the same report, and the case knows what that is taken on.
 #[test]

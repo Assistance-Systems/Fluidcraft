@@ -1170,6 +1170,13 @@ pub const CATALOG: &[RuleInfo] = &[
         source: "Incropera & DeWitt, Fundamentals of Heat and Mass Transfer, §5.1–5.2 (lumped capacitance, Bi < 0.1)",
     },
     RuleInfo {
+        id: "bp.cht.fins_across",
+        category: Category::Physics,
+        title: "Fins across the stream",
+        why: "Fins give off their heat to the air that moves along them. Where they stand across the stream, the first one takes it, and the rest stand in its wake with air between them that hardly moves. A part comes out of CAD turned any way, and the stream of a new case goes along X.",
+        source: "FluidCraft: an aluminium heat sink 140 mm long and 100 mm wide with 12 fins 35 mm high, giving off 20 W in air at 2 m/s, was 17.7 K warmer than the air with its fins across the stream, and 10.5 K with them along it",
+    },
+    RuleInfo {
         id: "bp.cht.interface_wall_law",
         category: Category::Mesh,
         title: "Heat through a fluid–solid interface from a wall law",
@@ -3311,6 +3318,21 @@ fn cht(f: &Facts, v: &mut Vec<Issue>) {
                 "report.add",
                 json!({ "report": report }),
             ));
+        }
+        if let Some(a) = &s.across {
+            let about = ["X", "Y", "Z"][a.axis.min(2)];
+            let i = Issue::warning(
+                node.clone(),
+                format!(
+                    "the fins of solid \"{}\" stand across the stream, about {:.0} one behind another, so little of it gets in between them: turned 90° about {about} they let it through, and the heat gets away more easily",
+                    s.name, a.in_a_row
+                ),
+            )
+            .rule("bp.cht.fins_across");
+            v.push(match &a.turned {
+                Some(placement) => i.fix(format!("Turn it 90° about {about}"), "part.set", json!({ "name": a.part, "placement": placement })),
+                None => i,
+            });
         }
         // a part that stays at one temperature
         if let (false, Some(l), Some(h)) = (s.thin_wall, s.length, s.h) {

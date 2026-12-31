@@ -270,6 +270,7 @@ const PLAIN: &[(&str, &str)] = &[
     ("bp.phase_change.buoyancy", "Melted material rises along hot walls. Switch on gravity and buoyancy."),
     ("bp.phase_change.pure_substance", "A pure substance melts at one temperature. The model needs a small range. FluidCraft has made one; check it."),
     ("bp.phase_change.turbulence", "The turbulence model is not told about the solid. Expect some error in melting runs."),
+    ("bp.cht.fins_across", "The air meets the fins side on, so little of it gets in between them. Turn the part a quarter round."),
     ("bp.cht.biot", "The solid conducts heat so well that it stays at one temperature. You could skip modelling its inside."),
     ("bp.cht.interface_wall_law", "Heat between fluid and solid comes from a shortcut. Use a finer wall mesh for accuracy."),
     ("bp.cht.time_scales", "A solid takes much longer to heat up than the flow takes to settle. Your run is too short to see it."),
