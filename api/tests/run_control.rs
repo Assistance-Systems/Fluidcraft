@@ -44,10 +44,13 @@ fn a_steady_run_stops_at_its_residual_limit() {
     let dir = std::env::temp_dir().join(format!("fluidcraft-run-control-residual-{}", std::process::id()));
     let mut s = steady_ball(&dir);
     assert_eq!(names(&s), ["Flow-throughs", "Residual limit", "Maximum steps"]);
+    let unused =
+        |check: &Value| -> Vec<Value> { check["issues"].as_array().unwrap().iter().filter(|i| i["rule"] == "stopping.not_applicable").map(|i| i["node"].clone()).collect() };
     let check = execute(&mut s, "case.check", json!({})).unwrap().json;
-    let unused: Vec<&Value> = check["issues"].as_array().unwrap().iter().filter(|i| i["rule"] == "stopping.not_applicable").collect();
-    assert_eq!(unused.len(), 1, "{check}");
-    assert_eq!(unused[0]["node"], "stopping/Flow-throughs");
+    assert_eq!(unused(&check), Vec::<Value>::new(), "nobody asked for the flow-throughs that every case has from its start");
+    execute(&mut s, "case.set", json!({"flow_throughs": 5.0})).unwrap();
+    let check = execute(&mut s, "case.check", json!({})).unwrap().json;
+    assert_eq!(unused(&check), ["stopping/Flow-throughs"], "{check}");
     assert_eq!(check["status"]["stopping"], "ok", "a tip, not a warning: {check}");
 
     // a limit this coarse case reaches in a few iterations

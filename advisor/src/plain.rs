@@ -177,7 +177,7 @@ const PLAIN: &[(&str, &str)] = &[
     ("bp.mesh.hull_cells", "The cells at the hull are too coarse. Peak pressures will be under-predicted."),
     ("bp.boundary.inlet_turbulence", "The inlet turbulence is outside normal ranges for a wind tunnel or open air. Check the number."),
     ("bp.boundary.reflecting_sides", "The far sides bounce shock waves back onto the model. Use open boundaries."),
-    ("bp.boundary.wind_profile", "Real wind is slower near the ground. A flat inflow gives too much wind low down. Use a wind profile."),
+    ("bp.boundary.wind_profile", "Real wind is slower near the ground. A flat inflow gives a building too much wind low down, so use a wind profile. For a car that drives through still air the flat one is right."),
     ("bp.boundary.ground_roughness", "The inflow wind profile was made for a different ground roughness than the ground in your model. It will change along the way."),
     ("bp.mesh.lattice_resolution", "Too few cells across the body. Drag only becomes reliable with enough cells; add more."),
     ("bp.mesh.lattice_under_resolved", "Good for pictures and flow patterns. At this speed the quick lattice solver cannot resolve the turbulence, so the forces it gives are indicative, not validated. For forces, switch to the finite-volume solver, and compare any result with a reference."),

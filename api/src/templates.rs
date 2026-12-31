@@ -78,6 +78,13 @@ fn import(s: &mut Session, file: &Path, scale: Option<f64>, largest: f64, turn: 
     Ok((name, note))
 }
 
+/// How the part `name` stands in the stream, "the wind" or "the flow", which runs along +X: whoever sees no picture of the case
+/// finds here that it lies on its side, or meets the flow with its back.
+pub(crate) fn stands(name: &str, (lo, hi): ([f64; 3], [f64; 3]), stream: &str) -> String {
+    let [long, wide, high] = [0, 1, 2].map(|a| crate::changes::with_unit(hi[a] - lo[a], "m"));
+    format!("{name} is {long} along {stream}, {wide} across it and {high} high")
+}
+
 /// The box around the part, m: its lowest and its highest corner.
 fn part_box(s: &Session) -> Result<([f64; 3], [f64; 3]), ApiError> {
     s.part_box().filter(|(lo, hi)| (0..3).all(|a| hi[a] > lo[a])).ok_or_else(|| bad("the part has no volume: it is flat, or its file is empty"))

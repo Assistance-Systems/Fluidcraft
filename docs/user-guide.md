@@ -257,9 +257,10 @@ height along Z. An STL file larger than 1000 units is taken to be in millimetres
   the slower the wind near the ground ([the roughness lengths](models/wind-comfort.md#the-tunnel-round-the-buildings)).
 
 The case gets the ground as a rough wall under the building, a wind at the inlet that follows the
-logarithmic law of that ground, and the room that the guidelines ask for: 5 building heights before
-the building, to its sides and over it, and 15 behind it (COST Action 732, Franke et al. 2007), with
-more to the sides where the building would fill over 3 % of the wind's way.
+logarithmic law of that ground and fills the whole room when the run starts, and the room that the
+guidelines ask for: 5 building heights before the building, to its sides and over it, and 15 behind
+it (COST Action 732, Franke et al. 2007), with more to the sides where the building would fill over
+3 % of the wind's way.
 
 Several buildings in one file are one surface, and the forces are those on all of them together.
 *Best practice* (under **Study**) then offers **Split apart**, which gives each building a surface of its

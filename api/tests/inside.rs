@@ -114,6 +114,10 @@ fn a_new_case_starts_with_the_fluid_inside_its_part() {
     let out = run(&mut s, "template.apply", apply(json!({"template": "internal_flow", "part": stl})));
     assert!(out.get("part_not_read").is_none() && out["notes"].to_string().contains("2 openings of part \\\"Part\\\" got a lid"), "{}", out["notes"]);
     assert_eq!(boundaries(&s)[..2], [("Inlet".into(), vec!["Part/Opening 1".into()]), ("Outlet".into(), vec!["Part/Opening 2".into()])]);
+    // which end it comes in at is told, in words and by where the openings are
+    assert!(out["notes"].to_string().contains("the fluid comes in through Part/Opening 1 and leaves through Part/Opening 2"), "{}", out["notes"]);
+    let openings: Vec<_> = out["inside"]["openings"].as_array().unwrap().iter().map(|o| (o["type"].as_str().unwrap(), o["centre_m"][0].as_f64().unwrap())).collect();
+    assert!(matches!(openings[..], [("inlet", from), ("outlet", to)] if from < to), "{openings:?}");
     assert_eq!(names(&s.case.reports), ["Pressure drop"]);
     // water at 1 m/s through a bore 0.1 m wide
     let flow = |s: &Session| (s.advice_facts().passage.map(|p| (p.speed, (p.diameter * 100.0).round())), s.case.tunnel_material().unwrap().name);

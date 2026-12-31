@@ -2491,6 +2491,8 @@ fn template_apply(s: &mut Session, p: TemplateApply) -> Result<Output, ApiError>
     let mut inputs = p.inputs;
     if let Some(made) = crate::templates::make(s, &inputs) {
         let notes = made?;
+        // what is told of the case is told of the one that will run
+        s.refresh_auto();
         let mut r = whole_case(s);
         r["notes"] = json!(notes);
         return Ok(r.into());
@@ -2544,6 +2546,11 @@ fn template_apply(s: &mut Session, p: TemplateApply) -> Result<Output, ApiError>
         }
     }
     notes.extend(not_read.as_ref().map(|e| format!("the part could not be read yet: {e}")));
+    if matches!(inputs, TemplateInputs::WindTunnel(_)) && !inside && buildings.is_none() {
+        // (a part is named after the import; the case's own one is "Part")
+        let name = s.case.tunnel.parts.first().map_or("Part", |p| p.name.as_str());
+        notes.extend(s.part_box().map(|b| crate::templates::stands(name, b, "the flow")));
+    }
     // the part stands on the ground: the floor at its lowest point, whichever solver runs the case
     if not_read.is_none() && matches!(&inputs, TemplateInputs::WindTunnel(w) if w.ground == Some(true)) {
         if let Err(e) = s.case.ground_parts() {
@@ -2571,7 +2578,11 @@ fn template_apply(s: &mut Session, p: TemplateApply) -> Result<Output, ApiError>
             let _ = fluidcraft::preflight::set_level(&mut s.case, level);
         }
     }
+    s.refresh_auto();
     let mut r = whole_case(s);
+    if s.case.fluid_inside() {
+        r["inside"] = crate::inside::describe(&s.case);
+    }
     if let Some(e) = not_read {
         r["part_not_read"] = json!(e);
     }

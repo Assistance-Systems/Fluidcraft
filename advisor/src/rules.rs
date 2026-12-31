@@ -5,6 +5,7 @@
 
 use crate::{Category, Facts, FvSource, RuleInfo, SolidFacts, SolverKind, Trend};
 use fluidcraft_case::regime::{gas_mach, recommend_turbulence, Regime, INCOMPRESSIBLE_BELOW_MACH, LAMINAR_BELOW_RE, SHOCKS_FROM_MACH, TURBULENT_BELOW_SHARE};
+use fluidcraft_case::rotation::WallMotion;
 use fluidcraft_case::setup::{Time, Turbulence, WallTreatment};
 use fluidcraft_case::units::{written, In};
 use fluidcraft_case::{room, Issue, NodePath, Severity};
@@ -3552,12 +3553,15 @@ fn inlet(f: &Facts, v: &mut Vec<Issue>) {
         // the profile sets the turbulence; the intensity and ratio are not used
         return;
     }
-    if f.domain.as_ref().is_some_and(|d| d.z_min == 0.0) {
-        v.push(
-            Issue::info(node.clone(), "the body stands on the ground or sea, but the wind comes in uniform; outdoors it comes in with a boundary layer, slower and more turbulent near the ground")
-                .rule("bp.boundary.wind_profile")
-                .fix("Use an open-sea wind profile", "boundary.wind", json!({"region": t.region, "name": t.boundary, "wind": {"reference_height": 10.0, "roughness_length": 0.0002}})),
-        );
+    // (a road that moves with the air belongs to a car, and then the air is still)
+    let road = f.rotation.as_ref().is_some_and(|r| r.moving_walls.iter().any(|(region, _, m)| *region == t.region && matches!(m, WallMotion::Slides { .. })));
+    if !road && f.domain.as_ref().is_some_and(|d| d.z_min == 0.0) {
+        let text = "the wind comes in with the same speed at every height, which is right for a car or a train that drives through still air. A building, a mast or a ship stands in a wind that is slower and more turbulent near the ground or the sea";
+        v.push(Issue::info(node.clone(), text).rule("bp.boundary.wind_profile").fix(
+            "Use an open-sea wind profile",
+            "boundary.wind",
+            json!({"region": t.region, "name": t.boundary, "wind": {"reference_height": 10.0, "roughness_length": 0.0002}}),
+        ));
     }
     let tnode = format!("regions/{}/{}/turbulence", t.region, t.boundary);
     if t.intensity > 0.05 && t.intensity <= 1.0 {

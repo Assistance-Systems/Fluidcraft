@@ -3544,8 +3544,9 @@ impl Case {
             };
             v.push(CaseIssue::warning(stopping.clone(), what).rule("stopping.no_limit").fix(format!("Also {after}"), "stopping.add", json!({ "criterion": limit })));
         }
-        // criteria this kind of run does not check
-        for c in self.stopping.iter().filter(|c| c.enabled) {
+        // criteria this kind of run does not check, but for the one that every case has from its start
+        let from_the_start = StopKind::FlowThroughs { passes: TunnelOpts::default().flow_throughs };
+        for c in self.stopping.iter().filter(|c| c.enabled && c.kind != from_the_start) {
             if let Some(why) = c.kind.not_applicable(run) {
                 v.push(
                     CaseIssue::info(node_path(Kind::Stop, &c.name), format!("\"{}\" ({}) does not apply to {}, which ignore it: {why}", c.name, c.kind.describe(), run.runs()))
@@ -6367,8 +6368,8 @@ mod tests {
 
     /// Switching to a steady finite-volume solver brings its residual limit and maximum steps,
     /// as STAR-CCM+ brings its automatic criteria; switching back takes them away unless you
-    /// changed them. The check says which criteria a steady run does not use, and that a steady
-    /// run with no limit stops at the safety limit.
+    /// changed them. The check says which criteria that you set a steady run does not use, and that
+    /// a steady run with no limit stops at the safety limit.
     #[test]
     fn steady_runs_get_their_criteria() {
         let mut c = Case::default();
@@ -6379,8 +6380,12 @@ mod tests {
         assert_eq!(names(&c), ["Flow-throughs", "Residual limit", "Maximum steps"]);
         assert_eq!(c.stopping.get(1).unwrap().kind, StopKind::Residual { equations: vec![], below: 1e-5 });
         assert_eq!(c.stopping.get(2).unwrap().kind, StopKind::Steps { steps: 2000 });
-        // the flow-throughs do not apply: an info with a fix, no warning that nothing limits
-        let i = c.issues();
+        // the flow-throughs do not apply: no word of those every case has from its start; others are told as a tip with a
+        // fix, and nothing warns that no criterion limits the run
+        assert!(!c.issues().iter().any(|i| i.rule.starts_with("stopping.")), "{:?}", c.issues());
+        let mut five = c.clone();
+        five.stopping.0[0].kind = StopKind::FlowThroughs { passes: 5.0 };
+        let i = five.issues();
         let unused = i.iter().find(|i| i.rule == "stopping.not_applicable").expect("flow-throughs unused");
         assert_eq!((unused.node.0.as_str(), unused.severity), ("stopping/Flow-throughs", Severity::Info));
         assert!(!i.iter().any(|i| i.rule == "stopping.no_limit"), "{i:?}");
@@ -6640,9 +6645,9 @@ mod tests {
         // and switching back to LBM clears everything
         c.apply(Edit::SetSolver { method: SolverMethod::FvRans { time: TimeScheme::Steady, turbulence: RansModel::KOmegaSst } }).unwrap();
         c.apply(Edit::UseMesh { mesh: "Lattice".into() }).unwrap();
-        // (a steady run does not use the tunnel's flow-throughs: a tip, not a problem)
+        // (a steady run does not use the tunnel's flow-throughs, which is no problem)
         let problems = |c: &Case| c.issues().into_iter().filter(|i| i.severity != Severity::Info).collect::<Vec<_>>();
-        assert!(c.issues().iter().all(|i| i.severity == Severity::Info && i.rule == "stopping.not_applicable" || i.is_error()));
+        assert!(c.issues().iter().all(|i| i.is_error()));
         let i = problems(&c);
         assert!(i.iter().all(|i| i.is_error()));
         assert_eq!(i[0].node.0, "meshes/Lattice");

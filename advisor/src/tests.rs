@@ -145,6 +145,12 @@ fn a_grounded_body_in_uniform_wind_is_offered_a_wind_profile() {
     f.domain.as_mut().unwrap().z_min = 0.0;
     let i = advise(&f).into_iter().find(|i| i.rule == "bp.boundary.wind_profile").unwrap();
     assert_eq!(i.fix.as_ref().unwrap().command, "boundary.wind");
+    assert!(i.message.contains("right for a car") && i.message.contains("A building"), "{}", i.message);
+    // a road that moves with the air is a car's, and needs none
+    let road = fluidcraft_case::rotation::WallMotion::Slides { velocity: [10.0, 0.0, 0.0] };
+    f.rotation = Some(crate::RotationFacts { moving_walls: vec![("Tunnel".into(), "Road".into(), road)], ..Default::default() });
+    assert!(!rules(&f).contains(&"bp.boundary.wind_profile".to_string()));
+    f.rotation = None;
     f.inlet.as_mut().unwrap().wind = true;
     assert!(!rules(&f).contains(&"bp.boundary.wind_profile".to_string()));
 }

@@ -25,7 +25,7 @@ pub(super) fn set_up(s: &mut Session, h: &HotPart) -> Result<Vec<String>, ApiErr
         bad(format!("material \"{material}\" is not one of the template's: give one of {}", all.join(", ")))
     })?;
     let (name, unit) = import(s, &h.part, h.scale, HotPart::LARGEST, 0.0)?;
-    super::part_box(s)?;
+    let of_it = super::part_box(s)?;
 
     // the flow carries heat, and the part makes it
     let of = region(s)?;
@@ -45,5 +45,6 @@ pub(super) fn set_up(s: &mut Session, h: &HotPart) -> Result<Vec<String>, ApiErr
     step(s, "object.move", json!({"kind": "monitor", "name": "Temperature monitor", "by": -(before as i64)}))?;
     picture(s, &name, "Temperature", "plasma", degrees)?;
     step(s, "case.level", json!({"level": "standard"}))?;
-    Ok(unit.into_iter().collect())
+    let how = format!("{}; turn the part when it should meet the flow another way", super::stands(&name, of_it, "the flow"));
+    Ok(unit.into_iter().chain([how]).collect())
 }

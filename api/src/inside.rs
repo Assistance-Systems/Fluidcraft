@@ -165,6 +165,17 @@ pub fn describe(case: &Case) -> Value {
     })
 }
 
+/// Where the fluid comes in and where it goes out, in words.
+fn in_and_out(case: &Case) -> Option<String> {
+    let (made, region) = (case.inside()?.ok()?, case.setup.regions.get(0)?);
+    let ways = |of: fn(&BoundaryKind) -> bool| -> Option<String> {
+        let names: Vec<String> = made.openings().into_iter().filter(|o| region.boundary_for(&o.name).is_some_and(|b| of(&b.kind))).map(|o| o.name).collect();
+        (!names.is_empty()).then(|| crate::meshstudy::and(&names))
+    };
+    let (from, to) = (ways(|k| matches!(k, BoundaryKind::Inlet { .. }))?, ways(|k| matches!(k, BoundaryKind::Outlet { .. }))?);
+    Some(format!("the fluid comes in through {from} and leaves through {to}"))
+}
+
 /// Before `e` changes the setup: when it moves the fluid of the case's region inside the parts, what
 /// that needs is done first, and told. `None` for a change that leaves the fluid on its side.
 pub(crate) fn before(s: &mut Session, e: &SetupEdit) -> Result<Option<Vec<String>>, ApiError> {
@@ -228,6 +239,7 @@ pub(crate) fn after(s: &mut Session, mut told: Vec<String>, out: &mut Value) {
         if !ways(|k| matches!(k, BoundaryKind::Inlet { .. })) && !ways(|k| matches!(k, BoundaryKind::Outlet { .. })) {
             told.push("no surface of the parts is an opening: all of them are walls".into());
         }
+        told.extend(in_and_out(&s.case));
         out["inside"] = describe(&s.case);
     }
     if !told.is_empty() {

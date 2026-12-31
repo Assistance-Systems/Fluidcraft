@@ -86,6 +86,27 @@ fn a_building_stands_on_the_ground_in_a_wind_from_where_it_blows() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+/// What a ready-made start can set itself it sets. A button that puts something right is left only for what the file alone tells,
+/// such as a part whose surface is one piece, and for what the part's user has to say, such as whether the wind it meets is a car's.
+#[test]
+fn a_ready_made_start_leaves_nothing_to_put_right() {
+    let (dir, part) = block("plain", [4.0, 2.0, 2.0]);
+    for (inputs, wanted) in [
+        (json!({"template": "wind_tunnel", "part": part}), vec!["bp.reports.split_parts"]),
+        (json!({"template": "wind_tunnel", "part": part, "ground": true}), vec!["bp.boundary.wind_profile", "bp.reports.split_parts"]),
+        (json!({"template": "wind_on_building", "part": part}), vec!["bp.reports.split_parts"]),
+        (json!({"template": "hot_part", "part": part}), vec![]),
+    ] {
+        let mut s = Session::default();
+        run(&mut s, "template.apply", json!({ "inputs": inputs }));
+        let issues = s.issues();
+        let mut left: Vec<&str> = issues.iter().filter(|i| i.fix.is_some()).map(|i| i.rule.as_str()).collect();
+        left.sort();
+        assert_eq!(left, wanted, "{inputs}: {:?}", issues.iter().map(|i| &i.message).collect::<Vec<_>>());
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 /// The wind from elsewhere is the same house turned: what is on the site turns with it and the room
 /// round it fits it as it stands then. It is one change, one step to undo, and a study's to try.
 #[test]
@@ -196,7 +217,8 @@ fn a_hot_part_makes_its_heat_and_the_run_waits_for_its_temperature() {
     let (dir, file) = block("sink", [40.0, 40.0, 20.0]);
     let mut s = Session::default();
     let made = run(&mut s, "template.apply", json!({"inputs": {"template": "hot_part", "part": file, "heat": 15.0, "material": "Copper", "speed": 3.0, "temperature": 303.15}}));
-    assert_eq!(made["notes"][0], "the unit of sink.stl is taken to be mm");
+    let turn = "sink is 0.04 m along the flow, 0.04 m across it and 0.02 m high; turn the part when it should meet the flow another way";
+    assert_eq!(made["notes"], json!(["the unit of sink.stl is taken to be mm", turn]));
     assert!(close(size(&s).0[0], 0.04));
     let solid = s.case.setup.solids.iter().next().expect("the part is a solid");
     assert_eq!((solid.name.as_str(), solid.material.as_str()), ("sink", "Copper"));
