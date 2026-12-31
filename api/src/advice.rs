@@ -1487,9 +1487,20 @@ impl Session {
     /// works out whether the mesh is up to date): the checks of a run's preflight and `case.check`.
     pub fn prerun_issues(&self) -> Vec<CaseIssue> {
         let mut v = self.issues();
-        let stale = crate::mesh::status(&self.case, self.case_path.as_deref(), self.part_box(), &self.case.solver.mesh).ok().and_then(|st| crate::mesh::stale_issue(&st));
-        v.extend(stale);
+        if let Ok(st) = crate::mesh::status(&self.case, self.case_path.as_deref(), self.part_box(), &self.case.solver.mesh) {
+            v.extend(self.mesh_issues(&st));
+        }
         v
+    }
+
+    /// What the state `st` of the solver's mesh tells before a run: that the mesh is out of date, and that the run does not fit
+    /// in the memory.
+    pub fn mesh_issues(&self, st: &crate::mesh::MeshStatus) -> Vec<CaseIssue> {
+        let memory = || {
+            let left = fluidcraft_mesh::memory::Left::now()?;
+            crate::cost::memory_issue(&st.mesh, &self.fv_estimate(Some(st))?, &self.fv_levels(Some(st)), left)
+        };
+        crate::mesh::stale_issue(st).into_iter().chain(memory()).collect()
     }
 
     /// An error when the lattice's refinement boxes cannot be laid out around the part, such as

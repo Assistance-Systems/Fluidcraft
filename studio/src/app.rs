@@ -2962,7 +2962,7 @@ impl Studio {
     /// the statuses the tree keeps, so it costs nothing).
     fn preflight_issues(&self) -> Vec<fluidcraft::case::CaseIssue> {
         let mut v = self.mesh_status.advice(&self.session).0;
-        v.extend(self.solver_mesh().and_then(fluidcraft_api::mesh::stale_issue));
+        v.extend(self.solver_mesh().map(|st| self.session.mesh_issues(st)).unwrap_or_default());
         v
     }
 

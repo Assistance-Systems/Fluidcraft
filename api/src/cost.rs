@@ -8,7 +8,7 @@
 //! Studio keeps those for its next sessions ([`speeds`], [`use_speeds`]).
 
 use crate::mesh::MeshStatus;
-use fluidcraft::case::{applicable, limits_run, Basis, Case, Logic, ObjectList, RunKind, SolverMethod, StopCriterion, StopKind, STEADY_ITERATION_CAP};
+use fluidcraft::case::{applicable, limits_run, Basis, Case, CaseIssue, Logic, NodePath, ObjectList, RunKind, SolverMethod, StopCriterion, StopKind, STEADY_ITERATION_CAP};
 use fluidcraft::preflight::{duration, gpu_info, level_of, set_level, GpuInfo, Level};
 use fluidcraft_case::free_surface_turbulence::damping_applies;
 use fluidcraft_case::numerics::{FvNumerics, RunDevice};
@@ -16,6 +16,7 @@ use fluidcraft_case::outlet::Backflow;
 use fluidcraft_case::periodic::{PeriodicPair, PeriodicTransform};
 use fluidcraft_case::rotation::WallMotion;
 use fluidcraft_case::setup::{BoundaryKind, Continuum, DesBase, Phases, SubgridModel, Time, Turbulence};
+use fluidcraft_mesh::memory::{self, Fit, Left};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
@@ -31,6 +32,9 @@ pub struct FvEstimate {
     pub cells_exact: bool,
     /// What the run holds in memory, about, bytes.
     pub memory: u64,
+    /// What it can do with at the least, bytes: a run that does not get that is refused.
+    #[serde(skip)]
+    pub least_memory: u64,
     /// The device the run will use: "GPU: …" or "CPU: 8 threads".
     pub device: String,
     pub on_gpu: bool,
@@ -190,6 +194,7 @@ fn estimate_for(case: &Case, cells: usize, cells_exact: bool, size: Option<[f64;
         Err(why) => (format!("CPU: {threads} thread{}", if threads == 1 { "" } else { "s" }), why.clone()),
     };
     let on_gpu = card.is_ok();
+    let (least, most) = memory_per_cell(&case.solver.method);
     let speed = speed(Kind::of(case, on_gpu), card.as_ref().ok(), threads);
     let seconds_per_step = speed.map(|(rate, _)| cells as f64 / rate);
     let list = applicable(&case.stopping, kind);
@@ -210,7 +215,8 @@ fn estimate_for(case: &Case, cells: usize, cells_exact: bool, size: Option<[f64;
         level: level_of(case),
         cells,
         cells_exact,
-        memory: BASE_MEMORY + cells as u64 * BYTES_PER_CELL,
+        memory: BASE_MEMORY + cells as u64 * most,
+        least_memory: cells as u64 * least,
         device,
         on_gpu,
         not_on_gpu,
@@ -225,11 +231,43 @@ fn estimate_for(case: &Case, cells: usize, cells_exact: bool, size: Option<[f64;
     })
 }
 
-/// Memory of a run, about: measured for the pressure-based solver with k-ω SST and the γ
-/// transition model on meshes of 42 000 to 73 000 cells (4 200 to 4 900 bytes a cell beside the
-/// 100 MB the program takes itself).
-const BYTES_PER_CELL: u64 = 5_000;
+/// The memory of a run, bytes a cell: the least it can do with, and what it holds when more is there. A run takes 2.5 kB with
+/// the density-based solver and 3.3 kB with the pressure-based one (steady k-ω SST on 451,600 cells), and up to 1.6 kB more is
+/// held from making the mesh: 4.2 to 4.9 kB in all with k-ω SST and the γ transition model on 42,000 to 73,000 cells.
+pub(crate) fn memory_per_cell(method: &SolverMethod) -> (u64, u64) {
+    if matches!(method, SolverMethod::FvDensity { .. }) {
+        (2_000, 3_800)
+    } else {
+        (3_000, 4_900)
+    }
+}
+
+/// What the program takes itself, bytes.
 const BASE_MEMORY: u64 = 100_000_000;
+
+/// What is wrong when a run that costs `e`, on the mesh `mesh`, takes more memory than is `left`: an error when the run would
+/// be refused once its mesh is made (`memory_note` in [`crate::fv`]), else a warning. A fidelity of `levels` ([`levels`]) that
+/// fits is its fix.
+pub(crate) fn memory_issue(mesh: &str, e: &FvEstimate, levels: &[(Level, FvEstimate)], left: Left) -> Option<CaseIssue> {
+    let fit = left.fit(e.memory);
+    if fit == Fit::Ram {
+        return None;
+    }
+    let node = NodePath::new(&["meshes", mesh]);
+    let what = format!("a run on {} takes about {} of memory, and this computer has {} left", e.cells_text(), memory::size(e.memory), memory::size(left.ram));
+    let issue = if left.fit(e.least_memory) == Fit::No {
+        CaseIssue::error(node, format!("{what}, so it cannot run here"))
+    } else if fit == Fit::No {
+        CaseIssue::warning(node, format!("{what}: if it runs out, the system ends the program with every case that is open in it"))
+    } else {
+        CaseIssue::warning(node, format!("{what}: the disk stands in for the rest, which makes the run many times slower"))
+    }
+    .rule("mesh.memory");
+    Some(match levels.iter().rev().find(|(l, x)| Some(*l) != e.level && x.memory <= left.ram) {
+        Some((l, x)) => issue.fix(format!("Use the {} level ({})", l.label(), x.cells_text()), "case.level", serde_json::json!({ "level": l })),
+        None => issue.hint("A mesh with larger cells, or a smaller domain, takes less."),
+    })
+}
 
 /// The threads a run of `cells` cells takes ([`crate::run::spawn`]).
 fn threads_for(case: &Case, cells: usize) -> usize {
@@ -728,6 +766,31 @@ mod tests {
             self::levels(&c, &st, None).iter().map(|(l, e)| (*l, e.cells)).collect::<Vec<_>>(),
             [(Level::Draft, 10_000), (Level::Standard, 40_000), (Level::Final, 160_000)]
         );
+    }
+
+    /// A pump of 22 million cells was to run on a computer with 15 GB of memory, and nothing was said before its mesh was made.
+    #[test]
+    fn a_run_that_does_not_fit_in_the_memory_is_told_before_it_starts() {
+        const GB: u64 = 1_000_000_000;
+        let mut c = case(Turbulence::KOmegaSst);
+        set_level(&mut c, Level::Standard).unwrap();
+        let at = |cells: usize| estimate_for(&c, cells, false, None, none).unwrap();
+        let levels = [(Level::Draft, at(2_800_000)), (Level::Standard, at(22_000_000)), (Level::Final, at(170_000_000))];
+        let told = |cells: usize, ram: u64, all: u64| memory_issue("Automated", &at(cells), &levels, Left { ram: ram * GB, all: all * GB });
+        assert!(told(2_800_000, 15, 15).is_none());
+        let i = told(22_000_000, 15, 20).unwrap();
+        assert_eq!((i.is_error(), i.node.0.as_str()), (true, "meshes/Automated"));
+        assert_eq!(i.message, "a run on about 22 M cells takes about 108 GB of memory, and this computer has 15.0 GB left, so it cannot run here");
+        let f = i.fix.unwrap();
+        assert_eq!((f.label.as_str(), f.command.as_str(), &f.params), ("Use the Draft level (about 2.8 M cells)", "case.level", &serde_json::json!({"level": "draft"})));
+        // it is refused by the least it can do with, as the run would be
+        assert!(told(5_100_000, 15, 15).unwrap().is_error());
+        let i = told(4_900_000, 15, 15).unwrap();
+        assert!(!i.is_error() && i.message.ends_with("the system ends the program with every case that is open in it"), "{}", i.message);
+        let i = told(4_000_000, 15, 40).unwrap();
+        assert!(!i.is_error() && i.message.contains("the disk stands in for the rest"), "{}", i.message);
+        // no fidelity fits
+        assert!(told(4_000_000, 8, 8).unwrap().fix.is_none());
     }
 
     #[test]

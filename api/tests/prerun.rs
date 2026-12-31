@@ -51,6 +51,22 @@ fn a_mesh_out_of_date_says_it_is_made_first() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+/// That a computer has too little memory for a run was found out only when its mesh had been made.
+#[test]
+fn a_mesh_too_large_for_the_memory_cannot_run() {
+    let (mut s, dir) = ball("memory");
+    let block = |cells: [usize; 3]| json!({"kind": "mesh", "name": "Block", "object": {"name": "Block", "type": "polyhedral", "source": "block", "cells": cells}});
+    assert!(issue(&execute(&mut s, "run.preflight", json!({})).unwrap().json, "mesh.memory").is_none());
+    execute(&mut s, "object.set", block([40_000, 4_000, 4_000])).unwrap();
+    for id in ["run.preflight", "case.check"] {
+        let p = execute(&mut s, id, json!({})).unwrap().json;
+        let i = issue(&p, "mesh.memory").unwrap_or_else(|| panic!("{p}"));
+        assert!(i["message"].as_str().is_some_and(|m| m.ends_with("cannot run here")), "{i}");
+        assert_eq!((&p["can_run"], &i["fix"]), (&json!(false), &Value::Null), "{p}");
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 #[test]
 fn a_fixed_time_step_that_gives_a_high_courant_number_has_a_fix() {
     let (mut s, dir) = ball("courant");

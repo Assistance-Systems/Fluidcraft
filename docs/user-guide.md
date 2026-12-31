@@ -118,7 +118,8 @@ it shows the memory, the time of an iteration and what ends the run. The speed i
 until a run on this computer has measured it, and Studio remembers what the runs measured. When a
 run could use the graphics card but stays on the CPU, it says why: some models, such as the γ
 transition model, do not run there yet. On an imported mesh, which has no fidelity, the cost stands
-there alone.
+there alone. When a run takes more memory than the computer has left, it says so before it starts,
+with a button for a fidelity that fits; one that takes far more than there is does not start.
 
 **While it runs** the box shows the drag so far. A finite-volume run without an up-to-date mesh
 makes one first, and the box says how far that has come. **Stop** works then too. The mesh stays in
