@@ -50,13 +50,15 @@ pub(crate) fn rules(f: &Facts, v: &mut Vec<Issue>) {
             .fix("Split apart", "part.surface.split", split("apart"))
             .hint("Split apart makes a surface of each piece that shares no edge with another, with names like Body_1, Body_2. Rename them (F2) and tick Per surface on the force report to see each one's share. Split by angle cuts a piece at its sharp edges")
         } else {
-            Issue::info(node, format!("part \"{part}\" is one surface, so a force report can only give the load on all of it; to read the load on a wheel, a mirror or a panel, split it into surfaces first"))
+            Issue::info(node, format!("part \"{part}\" is one surface, so a force report can only give the load on all of it; to read the load on a wheel, a mirror or a wall, split it into surfaces first"))
                 .fix("Split by angle", "part.surface.split", split("angle"))
                 .hint("Split by angle cuts where neighbouring triangles bend by more than 89° (or the part's feature angle): the pieces get names like Body_1, Body_2. Rename them (F2) and tick Per surface on the force report to see each one's share")
         };
         v.push(issue.rule("bp.reports.split_parts"));
     } else if surfaces > 1 {
-        if let Some(r) = l.total_only.first() {
+        // (on the lattice, one that takes some of the surfaces has all there is to tell of already)
+        let known = f.solver != SolverKind::Fv && l.loads > l.total_only.len();
+        if let Some(r) = l.total_only.first().filter(|_| !known) {
             let whole = format!("\"{r}\" is the load on the whole body; the body has {surfaces} surfaces");
             let issue = |then: &str| Issue::info(NodePath::new(&["reports", r]), format!("{whole}, and {then}"));
             let issue = if f.solver == SolverKind::Fv {

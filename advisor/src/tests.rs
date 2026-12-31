@@ -2898,6 +2898,9 @@ fn one_surface_part_with_a_force_report_is_offered_a_split_and_many_surfaces_a_b
     let found = crate::rules::all(&f);
     let i = found.iter().find(|i| i.rule == "bp.reports.per_surface").expect("breakdown rule");
     assert!(i.fix.is_none() && i.message.contains("a report of its own"), "{i:?}");
+    // and nothing where one of the surfaces has its own
+    f.load_parts = Some(LoadPartFacts { loads: 2, ..five(vec!["Drag".into()]) });
+    assert!(!rules(&f).iter().any(|r| r.starts_with("bp.reports.")));
     f.solver = SolverKind::Fv;
     // already per surface: quiet
     f.load_parts = Some(five(vec![]));
