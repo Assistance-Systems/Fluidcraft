@@ -52,7 +52,7 @@ guards the fix from then on.
 ## The cases
 
 Shapes: sphere (Re 1e6 with k-ω SST, with and without prism layers, and laminar Re 100), cube
-(sharp edges), thin plate across the flow, a finite cylinder, a NACA 0012 wing, and a lofted
+(sharp edges), thin plate across the flow, a finite cylinder, a NACA 0012 wing (sharp and blunt trailing edge), and a lofted
 car-like body on a moving road, each with and without prism layers where that matters. `quick`
 meshes have 40 000 to 330 000 cells; `standard` adds the medium and fine meshes people run.
 
