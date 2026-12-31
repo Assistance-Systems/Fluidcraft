@@ -1138,7 +1138,7 @@ mod tests {
         let (each, more) = (heat("solid.heat_source", "per_volume", 8.0), heat("solid.heat_source", "per_volume", 9e6));
         assert_eq!(told_of(&five, &eight, Shape::Same), ["Heat source of solid \"Chip\" 5 → 8 W"]);
         assert_eq!(told_of(&each, &more, Shape::Same), ["Heat source of solid \"Chip\" 8 → 9e6 W/m³"]);
-        assert_eq!(told_of(&five, &each, Shape::Same), ["Heat source of solid \"Chip\" 5 → 8", "Heat source type of solid \"Chip\" total → per volume"]);
+        assert_eq!(told_of(&five, &each, Shape::Same), ["Heat source type of solid \"Chip\" total → per volume", "Heat source of solid \"Chip\" 5 → 8"]);
         // how much the air grows with its temperature is by the kelvin
         let before = s.case.clone();
         ok(&mut s, "object.patch", json!({"kind": "material", "name": "Air", "path": "/thermal/expansion", "value": 0.004}));
