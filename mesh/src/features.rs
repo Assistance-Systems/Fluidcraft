@@ -293,18 +293,36 @@ impl FeatureLines {
 
     /// Do two lines run side by side, less than `r` apart, one through `a` and one of `others` through `b`? The two edges round
     /// a sheet do. A line that has both points does not, nor do two that meet at a corner, however narrow it is: the space
-    /// between them runs out there.
+    /// between them runs out there. Nor do two with a third between them that meets the first like that: a surface that folds to
+    /// and fro, as a nose that was closed the wrong way round, has such lines by the dozen, and no rim.
     pub fn beside(&self, a: V3, others: &FeatureLines, b: V3, r: f64) -> bool {
         let tol = 1e-6 * r;
-        let way = |s: &[V3; 2]| scale(sub(s[1], s[0]), 1.0 / norm(sub(s[1], s[0])));
         let at_a = self.within(a, tol);
         others.within(b, tol).into_iter().any(|(j, _)| {
             let ends = others.ends.get(&others.line[j]);
             let meet = |i: usize| self.ends.get(&self.line[i]).zip(ends).is_some_and(|(one, other)| one.iter().any(|c| other.contains(c)));
-            let along = |i: usize| dot(way(&self.segs[i]), way(&others.segs[j])).abs() > SAME_WAY;
+            let along = |i: usize| dot(self.way(i), others.way(j)).abs() > SAME_WAY;
             let off = || others.within(a, r).into_iter().filter(|(k, _)| others.line[*k] == others.line[j]).map(|(_, d)| d).fold(f64::INFINITY, f64::min);
-            at_a.iter().any(|&(i, _)| along(i) && !meet(i)) && (tol..r).contains(&off())
+            at_a.iter().filter(|&&(i, _)| along(i) && !meet(i)).any(|&(i, _)| {
+                let off = off();
+                (tol..r).contains(&off) && !self.folds(i, a, off)
+            })
         })
+    }
+
+    /// Does another line come nearer to `p` than `off`, from a corner that it shares with the line of segment `i`, less than 45°
+    /// from that one?
+    fn folds(&self, i: usize, p: V3, off: f64) -> bool {
+        let ends = |k: usize| self.ends.get(&self.line[k]).map(Vec::as_slice).unwrap_or(&[]);
+        let away = |k: usize, c: &V3| scale(self.way(k), if norm(sub(self.segs[k][0], *c)) < norm(sub(self.segs[k][1], *c)) { 1.0 } else { -1.0 });
+        let narrow = |k: usize| ends(i).iter().filter(|c| ends(k).contains(c)).any(|c| dot(away(i, c), away(k, c)) > SAME_WAY);
+        self.within(p, off).into_iter().any(|(k, _)| self.line[k] != self.line[i] && narrow(k))
+    }
+
+    /// The way that segment `i` goes, 1 long.
+    fn way(&self, i: usize) -> V3 {
+        let along = sub(self.segs[i][1], self.segs[i][0]);
+        scale(along, 1.0 / norm(along))
     }
 
     /// The segments within `r` of `p`, each with how far off it is.
@@ -412,6 +430,22 @@ mod tests {
         let (over, under) = ([0.9, 0.01, 0.0], [0.9, -0.01, 0.0]);
         assert!(wedge.nearest(over, 1e-9, 0.0).is_some() && wedge.nearest(under, 1e-9, 0.0).is_some());
         assert!(!wedge.beside(over, &wedge, under, 0.1));
+    }
+
+    /// A nose closed the wrong way round: each point of the ring goes to the other side of the line at its tip, so every second
+    /// triangle looks backwards. Its sharp edges run side by side too, 1758 times here, and none of them is that of a sheet.
+    #[test]
+    fn a_surface_that_folds_to_and_fro_has_no_rim() {
+        let n = 48;
+        let round = |i: usize| (std::f64::consts::TAU * i as f64 / n as f64).sin_cos();
+        let (ring, tip) = (|i: usize| [0.03, 0.4 * round(i).1, 0.2 * round(i).0], |i: usize| [0.0, 0.0, -0.05 * round(i).0]);
+        let nose: Vec<[V3; 3]> = (0..n).flat_map(|i| [[tip(i), ring(i), ring(i + 1)], [tip(i), ring(i + 1), tip(i + 1)]]).collect();
+        let f = FeatureLines::new(&nose, 40.0);
+        assert!(f.len() > n, "{} sharp edges", f.len());
+        let on: Vec<V3> = f.segs.iter().map(|s| add(s[0], scale(sub(s[1], s[0]), 0.4))).collect();
+        let beside: usize = on.iter().map(|a| on.iter().filter(|b| f.beside(*a, &f, **b, 0.05)).count()).sum();
+        // (a few cross one another, with nothing between them there)
+        assert!(beside < 20, "{beside}");
     }
 
     #[test]
