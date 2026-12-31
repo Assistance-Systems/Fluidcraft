@@ -1353,7 +1353,8 @@ What you select in the tree is **highlighted** in the geometry scene in the pick
 in every case: a boundary's surfaces of the parts and its sides of the domain (see-through, with
 bold edges), a part's surfaces, a region's domain (its edges bold) with the surfaces of the parts
 in it, the surfaces a force report, a body, a periodic pair, a mesh interface or a surface
-control is on, and the shape of a derived part or a physics zone. The physics zones (trees, propeller
+control is on, the openings the report of a flow or a pressure drop is on, and the shape of a derived
+part or a physics zone. The physics zones (trees, propeller
 disks, fans, porous media, rotating frames) and the derived parts that have a shape of their own
 (plane sections cut to the domain, boxes, spheres, cylinders, sample grids, lines and points) are
 drawn over the geometry scene as thin outlines; the selected one is filled. A zone shows see-through
