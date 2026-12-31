@@ -499,7 +499,10 @@ pub fn in_unit(own: &str, temperature: bool, unit: &str) -> Result<ShownAs, Stri
         // (a field function of yours that says it is in °C is)
         _ if own == unit => shown(1.0, 0.0),
         (zero, _) if temperature => shown(size, zero),
-        _ => Err(format!("\"{unit}\" has one number for a temperature and another for a difference of temperatures, and which of the two its values are cannot be told")),
+        _ => {
+            let two = if zero_of(unit) == 0.0 { own } else { unit };
+            Err(format!("\"{two}\" has one number for a temperature and another for a difference of temperatures, and which of the two its values are cannot be told"))
+        }
     }
 }
 
@@ -1052,6 +1055,10 @@ mod tests {
             assert!(close(s.of(held), shown) && close(s.si(shown), held), "{held} {own}: {} {unit}", s.of(held));
         }
         assert_eq!(in_unit("%", false, "%"), Ok(ShownAs::own("%")));
+        // (of the two units it is the one in degrees that cannot be told)
+        for (own, unit) in [("K", "°C"), ("°C", "K")] {
+            assert!(in_unit(own, false, unit).unwrap_err().starts_with("\"°C\" has one number for a temperature"), "{own} in {unit}");
+        }
     }
 
     /// Every unit Studio shows can be typed back.

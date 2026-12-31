@@ -500,6 +500,10 @@ impl Telling {
             };
             return heat(&self.a).filter(|dim| heat(&self.b) == Some(*dim)).map(fluidcraft_case::params::unit_of).unwrap_or_default();
         }
+        // (a scalar has an expansion too, for each of its own units)
+        if name == "expansion" && d.path.iter().any(|k| k == "thermal") {
+            return fluidcraft_case::params::unit_of(Dim::EXPANSION);
+        }
         unit_of(name)
     }
 
@@ -1135,6 +1139,11 @@ mod tests {
         assert_eq!(told_of(&five, &eight, Shape::Same), ["Heat source of solid \"Chip\" 5 → 8 W"]);
         assert_eq!(told_of(&each, &more, Shape::Same), ["Heat source of solid \"Chip\" 8 → 9e6 W/m³"]);
         assert_eq!(told_of(&five, &each, Shape::Same), ["Heat source of solid \"Chip\" 5 → 8", "Heat source type of solid \"Chip\" total → per volume"]);
+        // how much the air grows with its temperature is by the kelvin
+        let before = s.case.clone();
+        ok(&mut s, "object.patch", json!({"kind": "material", "name": "Air", "path": "/thermal/expansion", "value": 0.004}));
+        let told = told_of(&before, &s.case, Shape::Same);
+        assert!(matches!(told.as_slice(), [one] if one.contains("xpansion of material \"Air\"") && one.ends_with(" → 0.004 1/K")), "{told:?}");
     }
 
     /// How the lattice Boltzmann solver starts is told where that solver runs, a share of the wind in per cent.
