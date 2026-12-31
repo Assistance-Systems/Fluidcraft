@@ -550,6 +550,7 @@ impl Session {
         if self.running() {
             return Err("a run is already going; stop it first (run.stop)".into());
         }
+        let earlier = resume.as_deref().and_then(|file| self.earlier(file)).map(Arc::new);
         // the new run's fields are what scenes show from now on
         self.opened = None;
         if self.study.as_ref().is_some_and(|s| s.running()) {
@@ -594,6 +595,7 @@ impl Session {
             record,
             fv,
             resume,
+            earlier,
             surface_part: self.case.plain_part(),
             budget,
             normalisation: self.case.residual_normalisation(),

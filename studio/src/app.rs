@@ -1912,6 +1912,7 @@ impl Studio {
                     run.status = status;
                 }
                 FromWorker::Reports(changed) => fluidcraft_api::run::take_reports(&mut run.samples, changed),
+                FromWorker::Earlier(e) => (run.samples, run.residuals) = (e.samples.clone(), e.residuals.clone()),
                 FromWorker::Steps { mlups, .. } => run.mlups = mlups,
                 // the time step the run picked: the physics' automatic time step shows it
                 FromWorker::TimeStep(_) => {

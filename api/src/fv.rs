@@ -159,6 +159,8 @@ fn sampled(samples: &[fluidcraft_case::solver::Sample], id: &str) -> f64 {
 pub struct Restart {
     pub autosave: fluidcraft_case::restart::AutosaveSettings,
     pub resume: Option<std::path::PathBuf>,
+    /// What the run takes along of the one that saved that file.
+    pub earlier: Option<Arc<crate::earlier::Earlier>>,
     pub budget: crate::run::Budget,
 }
 
@@ -1304,8 +1306,18 @@ fn run_solver(
         }
         _ => None,
     };
-    let mut samples: Vec<Sample> = vec![];
     let writes_courant = writes_courant(case);
+    // a run that goes on begins with the values of the one it goes on from
+    let earlier = restart.earlier.as_deref().cloned().map(|e| e.up_to(steps0)).unwrap_or_default();
+    let judged = earlier.judged();
+    let mut samples: Vec<Sample> = earlier.samples.clone();
+    if !samples.is_empty() {
+        if let Some((w, _)) = rec.as_mut() {
+            earlier.write(w, &columns, writes_courant, sink);
+            crate::surface_reports::rewrite_values(w, &reports, &columns, stats.as_ref(), &samples, sink);
+        }
+        sink(RunEvent::Earlier(Arc::new(earlier)));
+    }
     // the latest residuals, and how a steady run's residual limit reads them: as the case's
     // residual plot shows them (it may change while the run goes)
     let mut latest: Option<ResidualRow> = None;
@@ -1375,13 +1387,15 @@ fn run_solver(
                 }
             }
             let (mut ends, mut out_of_time) = (None, false);
-            if let Some(last) = samples.last().filter(|_| budget.criteria()) {
+            // (what the run it goes on from came to ends no run before its first step)
+            if let Some(last) = samples.last().filter(|_| budget.criteria() && steps > steps0) {
                 // the latest residuals as the residual plot shows them, for a steady run's
                 // residual limit
                 let shown = latest.as_ref().map(|r| r.shown(read)).unwrap_or_default();
                 let residuals = if transient { &[][..] } else { &shown[..] };
                 let wall = wall + started.elapsed().as_secs_f64();
-                let p = StopProgress { step: steps, time: last.time, wall, dt: dt0, dt_varies: varies, pass_time: pass, samples: &samples, reports: &reports, ctx, residuals };
+                let since = samples.get(judged..).unwrap_or_default();
+                let p = StopProgress { step: steps, time: last.time, wall, dt: dt0, dt_varies: varies, pass_time: pass, samples: since, reports: &reports, ctx, residuals };
                 let now = fluidcraft::case::met_now(&stopping, &p);
                 if now != met {
                     sink(RunEvent::Met(now.clone()));
@@ -1517,13 +1531,7 @@ fn run_solver(
                 w.follow(&mut snaps, solver.fields(), steps, solver.time(), false);
             }
             if let Some((w, save)) = rec.as_mut() {
-                let mut row = vec![force[0], force[1], force[2], sample.cd, moment[0], moment[1], moment[2]];
-                row.extend(columns.0.iter().map(|p| sample.probe(p.key())));
-                row.extend(columns.1.iter().map(|l| sample.load(l.key())));
-                if writes_courant {
-                    row.extend(sample.courant);
-                }
-                let r = w.sample(steps as u64, sample.time, &row);
+                let r = w.sample(steps as u64, sample.time, &crate::surface_reports::line_of(&sample, &columns, writes_courant));
                 written(w, "samples.csv", r, sink);
                 crate::surface_reports::write_values(w, &reports, &columns, stats.as_ref(), &sample, sink);
                 // one snapshot of the fields for a saved state and the pictures due at this step
@@ -1731,7 +1739,8 @@ fn run_solver(
                     if let Some(last) = samples.last().filter(|_| budget.criteria()) {
                         let shown = latest.as_ref().map(|r| r.shown(read)).unwrap_or_default();
                         let residuals = if transient { &[][..] } else { &shown[..] };
-                        let p = StopProgress { step: steps, time: last.time, wall, dt: dt0, dt_varies: varies, pass_time: pass, samples: &samples, reports: &reports, ctx, residuals };
+                        let since = samples.get(judged..).unwrap_or_default();
+                        let p = StopProgress { step: steps, time: last.time, wall, dt: dt0, dt_varies: varies, pass_time: pass, samples: since, reports: &reports, ctx, residuals };
                         if let Some(r) = should_stop(&stopping, &p) {
                             let _ = reply.send(Err(crate::run::met_already(&r)));
                             continue;

@@ -168,7 +168,11 @@ run had finer cells, the box says what that one gave.
 **Run after a run.** After a run you stopped, **Run** goes on where it stopped. After one that ended by
 itself Studio asks what you want: the same case at the next fidelity, more iterations, or to start
 over. In a case you open again **Run** starts afresh, and **Continue** on the **Solve** tab goes on
-from where the last run left off, as a run of its own.
+from where the last run left off, as a run of its own. It has the curves and the values of that run
+too, from the start of the flow, so what it answers is judged over all of it. After a change of the
+part, the flow, the models or the mesh its curves begin where it went on: that is another flow. A run
+that was cut off, by a power cut say, goes on in the same way from the last state it saved. It saves
+one every 15 minutes and when it ends.
 
 ### The runs side by side
 
@@ -200,12 +204,13 @@ When a run is done its answer is in the table and on the chart, and the lowest a
 are named. A study that turns the part or changes its size shows the force first, since each run then
 divides its coefficient by another area. A study of several designs of a part finds the best of them
 [at Final](#a-run-from-start-to-answer). A value with a star still changed when its run ended, so it is
-not final: **Run it twice as long** under the table makes those runs again with twice the iterations
-and keeps the others. Each run of a study is one of the case's own: it is in the **Runs** tab with the
-others, with its flow and its set-up a click away, and **Stop** leaves what there is, to go on with
-later. The values are of the case as it was when the study ran. When you change something else in it
-afterwards, the tab says what, until you run the study again. **Write a report…** puts the table and
-the charts on a page that opens in any browser.
+not final: **Run it twice as long** under the table lets those runs go on to twice the iterations and
+keeps the others. Each run of a study is one of the case's own: it is in the **Runs** tab with the
+others, with its flow and its set-up a click away. **Stop** leaves what there is, and **Run the study**
+makes the rest later. The run that was stopped goes on from where it was, and so does one that was cut
+off with the program, from the last state it saved. The values are of the case as it was when the
+study ran. When you change something else in it afterwards, the tab says what, until you run the study
+again. **Write a report…** puts the table and the charts on a page that opens in any browser.
 
 ![The Study tab after a house was tried with the wind from five directions: what to vary and the values, the chart of the drag force, and the table of all the answers](images/studio-study-dark.png)
 

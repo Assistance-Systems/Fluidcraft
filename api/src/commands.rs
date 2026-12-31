@@ -949,7 +949,7 @@ pub fn registry() -> &'static [CommandSpec] {
             cmd(
                 "run.resume",
                 false,
-                "Continue a run from its newest restart file: after a crash, a power cut or a restarted machine, or to run a finished run for longer, also one of a case opened again (steps says how much longer, whatever its stopping criteria say; or raise them first). Runs save restart files as set by run.autosave (every 15 minutes, keeping two, unless changed) and when they end. The continuation is a new run in results.list that starts where the file was saved; the case must still have the same mesh and models.",
+                "Continue a run from its newest restart file: after a crash, a power cut or a restarted machine, or to run a finished run for longer, also one of a case opened again (steps says how much longer, whatever its stopping criteria say; or raise them first). Runs save restart files as set by run.autosave (every 15 minutes, keeping two, unless changed) and when they end. The continuation is a new run in results.list that starts where the file was saved, with the values and residuals of the run before it from the start of the flow (unless what is solved was changed since: `whole` in its manifest says so); the case must still have the same mesh and models.",
                 run_resume,
             ),
             cmd(
@@ -1109,13 +1109,13 @@ pub fn registry() -> &'static [CommandSpec] {
             cmd(
                 "study.plan",
                 true,
-                "Lay out a parameter study without running it: the variants of the design table (every combination, or one parameter at a time around a base case), each in words, with its cells and the time it takes, the run the case has of it already, or why it cannot run. Use it to check a study before study.start.",
+                "Lay out a parameter study without running it: the variants of the design table (every combination, or one parameter at a time around a base case), each in words, with its cells and the time it takes, the run the case has of it already (already_run) or the one that ended too soon and that it goes on from (goes_on_from), or why it cannot run. Use it to check a study before study.start.",
                 study_plan,
             ),
             cmd(
                 "study.start",
                 false,
-                "Run a parameter study in the background: each variant of the design table in turn, on a copy of the case (the case itself is not changed). Each is an ordinary run of the case, stored with the others: results.list has them all with what they gave, and version.restore {\"name\": \"run N\"} gives the case the set-up of one. A variant the case has a finished run of is not run again, so a study that was stopped, or gets more values, goes on where it was. Follow it with study.status.",
+                "Run a parameter study in the background: each variant of the design table in turn, on a copy of the case (the case itself is not changed). Each is an ordinary run of the case, stored with the others: results.list has them all with what they gave, and version.restore {\"name\": \"run N\"} gives the case the set-up of one. A variant the case has a finished run of is not run again, and one whose run was stopped, was cut off, or came to a limit that the case has further on now goes on from there. So a study that was stopped, or gets more values, goes on where it was. Follow it with study.status.",
                 study_start,
             ),
             cmd(
@@ -4474,8 +4474,10 @@ fn run_resume(s: &mut Session, p: RunResume) -> Result<Output, ApiError> {
     };
     let budget = p.steps.map_or(crate::run::Budget::Criteria, crate::run::Budget::Exactly);
     if budget.criteria() {
-        // a run past its limit already would end before its first step
-        if let Some((name, _)) = crate::cost::limits(&s.case, s.part_size()).into_iter().find(|(_, end)| step >= *end as u64) {
+        // a run past its limit already would end before its first step, and one that has settled soon after
+        let limit = crate::cost::limits(&s.case, s.part_size()).into_iter().find(|(_, end)| step >= *end as u64).map(|l| l.0);
+        let ended = || s.earlier(&file)?.ended.filter(|(at, _)| *at as u64 == step).map(|e| e.1);
+        if let Some(name) = limit.or_else(ended) {
             let from = p.run.map_or(String::new(), |n| format!("\"run\": {n}, "));
             return Err(state(met_already_error(s, crate::run::met_already(&name), &GoOn { more: format!("run.resume {{{from}\"steps\": N}}"), again: "run.resume" })));
         }
@@ -6111,9 +6113,9 @@ fn time_of(planned: &[crate::study::Planned]) -> Option<(f64, f64)> {
 }
 
 fn study_plan(s: &mut Session, mut p: StudyDef) -> Result<Output, ApiError> {
-    use crate::study::{finished, look_at, plan, time_words};
+    use crate::study::{look_at, plan, runs_before, time_words};
     let variants = plan(&mut p.parameters, p.design, s).map_err(bad)?;
-    let before = finished(s);
+    let before = runs_before(s);
     let planned: Vec<_> = variants.iter().map(|v| look_at(s, &p.parameters, v, &before)).collect();
     let rows: Vec<Value> = variants
         .iter()
@@ -6135,6 +6137,9 @@ fn study_plan(s: &mut Session, mut p: StudyDef) -> Result<Output, ApiError> {
             } else if x.cannot.is_none() {
                 r["cells"] = json!(x.cost.cells);
                 r["time"] = json!(x.cost.seconds.map(time_words));
+                if let Some((run, step)) = x.goes_on {
+                    r["goes_on_from"] = json!({"run": run, "step": step});
+                }
             }
             r
         })
@@ -6161,7 +6166,7 @@ fn study_plan(s: &mut Session, mut p: StudyDef) -> Result<Output, ApiError> {
 }
 
 fn study_start(s: &mut Session, mut p: StudyDef) -> Result<Output, ApiError> {
-    use crate::study::{finished, look_at, plan, StudyHandle, StudySpec};
+    use crate::study::{look_at, plan, runs_before, StudyHandle, StudySpec};
     if s.running() {
         return Err(state("a run is going; stop it first (run.stop)"));
     }
@@ -6173,7 +6178,7 @@ fn study_start(s: &mut Session, mut p: StudyDef) -> Result<Output, ApiError> {
         return Err(state(m));
     }
     let variants = plan(&mut p.parameters, p.design, s).map_err(bad)?;
-    let before = finished(s);
+    let before = runs_before(s);
     let planned: Vec<_> = variants.iter().map(|v| look_at(s, &p.parameters, v, &before)).collect();
     if let Some((v, why)) = variants.iter().zip(&planned).find_map(|(v, x)| Some((v, x.cannot.as_ref()?))) {
         return Err(bad(format!("{} cannot run: {why}", crate::study::words(v, &p.parameters))));
@@ -6220,10 +6225,12 @@ fn study_status(s: &mut Session, p: StudyStatus) -> Result<Output, ApiError> {
     let next = s.study_longer().map(|l| {
         let to = json!({"kind": "stop", "name": l.criterion.name, "object": l.criterion});
         let runs = if l.runs == 1 { "the run".to_string() } else { format!("the {} runs", l.runs) };
-        format!(
-            "values under still_changing are not final. object.set {to} and study.start with these parameters make {runs} that \"{}\" ended at {} again, with {}, and keep the others",
-            l.criterion.name, l.was, l.to
-        )
+        let (name, was, to_go) = (&l.criterion.name, &l.was, &l.to);
+        let do_it = format!("values under still_changing are not final. object.set {to} and study.start with these parameters");
+        match l.go_on {
+            true => format!("{do_it} go on with {runs} that \"{name}\" ended at {was}, to {to_go}, and keep the others"),
+            false => format!("{do_it} make {runs} that \"{name}\" ended at {was} again, with {to_go}, and keep the others"),
+        }
     });
     let told: Vec<Value> = pr
         .outcomes
@@ -6241,11 +6248,11 @@ fn study_status(s: &mut Session, p: StudyStatus) -> Result<Output, ApiError> {
         "state": pr.state,
         "running_variant": pr.running().map(|v| v.id.clone()),
         "running_in_words": pr.running().map(words),
-        "running_step": now.map(|n| n.0),
+        "running_step": now.map(|n| n.step),
         "time_left": left.map(crate::study::time_words),
         "done": pr.outcomes.len(),
         "count": pr.variants.len(),
-        "elapsed_s": pr.elapsed_s + now.map_or(0.0, |n| n.2),
+        "elapsed_s": pr.elapsed_s + now.map_or(0.0, |n| n.seconds),
         "parameters": parameters,
         "goals": pr.first,
         "units": pr.units,

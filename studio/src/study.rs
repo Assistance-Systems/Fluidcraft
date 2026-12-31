@@ -515,6 +515,8 @@ impl StudyTab {
                                 ui.colored_label(error_text(ui), why);
                             } else if let Some(n) = v["already_run"].as_u64() {
                                 ui.label(format!("run {n} has it already"));
+                            } else if let Some(n) = v["goes_on_from"]["run"].as_u64() {
+                                ui.label(format!("goes on from step {} of run {n}", v["goes_on_from"]["step"]));
                             } else if v["is_the_case_as_it_is"] == true {
                                 ui.weak("the case as it is");
                             }
@@ -561,7 +563,7 @@ impl StudyTab {
                 }
                 None => {
                     ui.weak(match p.state.as_str() {
-                        "stopped" => format!("stopped, {} of {} runs done", outcomes.len(), p.variants.len()),
+                        "stopped" => format!("stopped, {} of {} runs done", outcomes.iter().filter(|o| o.state != "stopped").count(), p.variants.len()),
                         _ => format!("{} run{}", outcomes.len(), if outcomes.len() == 1 { "" } else { "s" }),
                     });
                 }
@@ -633,7 +635,8 @@ impl StudyTab {
             ui.colored_label(warning_text(ui), "* This value still changed when the run ended, so it is not final: let the runs go on for longer, or compare with care.");
             if let Some(l) = &self.longer {
                 let (which, them) = if l.runs == 1 { ("it".to_string(), "this run") } else { (format!("these {}", l.runs), "these runs") };
-                let tip = format!("\"{}\" goes from {} to {} in the case, and the study makes {them} again. It keeps the others.", l.criterion.name, l.was, l.to);
+                let then = if l.go_on { format!("goes on with {them} from there") } else { format!("makes {them} again") };
+                let tip = format!("\"{}\" goes from {} to {} in the case, and the study {then}. It keeps the others.", l.criterion.name, l.was, l.to);
                 if ui.add_enabled(!s.running(), egui::Button::new(format!("Run {which} twice as long"))).on_hover_text(tip).clicked() {
                     ask = Some(Ask::Longer(l.clone()));
                 }
@@ -829,11 +832,11 @@ pub fn in_a_line(s: &Session) -> Option<String> {
 fn progress(ui: &mut egui::Ui, p: &StudyProgress, v: &Variant, h: &study::StudyHandle) {
     let now = h.run_now();
     // (how far the run that goes has come, by the step it ends at the latest)
-    let part = now.and_then(|(step, last, _)| Some(step as f32 / last.filter(|n| *n > 0)? as f32)).unwrap_or(0.0).min(1.0);
+    let part = now.map_or(0.0, |n| n.part() as f32);
     let (done, all) = (p.outcomes.len(), p.variants.len());
     ui.horizontal(|ui| {
         ui.add(egui::ProgressBar::new((done as f32 + part) / all.max(1) as f32).desired_width(220.0).text(format!("run {} of {all}", done + 1)));
-        let step = now.filter(|n| n.0 > 0).map(|n| format!(", step {}", n.0)).unwrap_or_default();
+        let step = now.filter(|n| n.step > 0).map(|n| format!(", step {}", n.step)).unwrap_or_default();
         let to_go = h.left().map(|l| format!(", {} left", study::time_words(l))).unwrap_or_default();
         ui.colored_label(ok_text(ui), format!("{}{step}{to_go}", v.words(&p.spec.parameters)));
     });

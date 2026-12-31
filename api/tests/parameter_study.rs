@@ -4,7 +4,7 @@
 //! that a study's variants are ordinary runs of the case, which are not made twice, are there when
 //! the case is opened again, and give the case their set-up (`version.restore`).
 
-use fluidcraft_api::study::{time_words, StudyProgress};
+use fluidcraft_api::study::{time_words, Now, StudyProgress};
 use fluidcraft_api::{execute, Session};
 use fluidcraft_report::study::{Outcome, Variant};
 use serde_json::{json, Value};
@@ -77,8 +77,9 @@ fn runs(s: &mut Session) -> Vec<(u64, String)> {
     l["runs"].as_array().unwrap().iter().filter(|r| r.get("of_case").is_none()).map(of).collect()
 }
 
-/// The runs of a study that a limit ended before they had settled get twice the time, and the others are not made
-/// again. (Until 2026-12-25 another limit meant that every run was.)
+/// The runs of a study that a limit ended before they had settled go on for twice the time, and the others are not made
+/// again. (Until 2026-12-25 another limit meant that every run was, and until 2026-12-31 a run that went on began from the
+/// start.)
 #[test]
 fn the_runs_that_had_not_settled_get_more_time() {
     let dir = tmp("longer");
@@ -102,18 +103,25 @@ fn the_runs_that_had_not_settled_get_more_time() {
     assert!(st["outcomes"][0]["still_changing"].as_array().is_some_and(|v| v.contains(&json!("Drag force"))), "{st}");
 
     let l = s.study_longer().expect("the limit that ended the first run, twice as long");
-    assert_eq!((l.was.as_str(), l.to.as_str(), l.runs), ("60 iterations", "120 iterations", 1));
+    assert_eq!((l.was.as_str(), l.to.as_str(), l.runs, l.go_on), ("60 iterations", "120 iterations", 1, true));
     let next = st["next"].as_str().unwrap();
-    assert!(next.contains("make the run that \"Maximum steps\" ended at 60 iterations again, with 120 iterations"), "{next}");
+    assert!(next.contains("go on with the run that \"Maximum steps\" ended at 60 iterations, to 120 iterations"), "{next}");
     ok(&mut s, "object.set", json!({"kind": "stop", "name": l.criterion.name, "object": l.criterion}));
     assert_eq!(s.study_longer(), None, "the case has another limit now: running the study again does it");
     let again = s.study.as_ref().unwrap().progress(|p| p.spec.given());
     let plan = ok(&mut s, "study.plan", again.clone());
     assert_eq!((&plan["to_run"], &plan["variants"][1]["already_run"]), (&json!(1), &json!(2)), "{plan}");
-    let st = study(&mut s, again);
+    assert_eq!(plan["variants"][0]["goes_on_from"], json!({"run": 1, "step": 60}), "{plan}");
+    let st = study(&mut s, again.clone());
     assert_eq!((&st["name"], &st["outcomes"][0]["run"], &st["outcomes"][1]["run"]), (&json!("Two angles"), &json!(3), &json!(2)), "{st}");
     let now = ended_by(&mut s);
     assert_eq!((now.len(), now[2].2), (3, 120), "{now:?}");
+    // it did the 60 iterations that were left, and has the values of all 120
+    let of = |s: &mut Session, run: u64| ok(s, "results.get", json!({"run": run, "samples": true, "max_rows": 1000}));
+    let (first, g) = (of(&mut s, 1), of(&mut s, 3));
+    assert!(g["manifest"]["resumed_from"].as_str().is_some_and(|f| f.contains("restart-0000000060")), "{g}");
+    let rows = |g: &Value| g["rows"].as_array().unwrap().clone();
+    assert!(rows(&g).len() == 120 && rows(&g).starts_with(&rows(&first)), "{g}");
 
     // the case has the answer of a run that would have ended there all the same, and not of the one that would not
     let has = |s: &mut Session, angle: f64| {
@@ -121,6 +129,81 @@ fn the_runs_that_had_not_settled_get_more_time() {
         fluidcraft_api::runs::as_now(s).map(|r| r.run)
     };
     assert_eq!((has(&mut s, 8.0), has(&mut s, 0.0)), (Some(2), Some(3)));
+
+    // one that was let go on past its limit until it settled is the study's, whatever the limit
+    ok(&mut s, "run.resume", json!({"run": 3, "steps": 330}));
+    ok(&mut s, "run.status", json!({"wait_s": 300, "until_end": true}));
+    for most in [120, 500] {
+        ok(&mut s, "object.set", json!({"kind": "stop", "name": "Maximum steps", "object": {"name": "Maximum steps", "type": "steps", "steps": most}}));
+        let plan = ok(&mut s, "study.plan", again.clone());
+        let of = |i: usize| &plan["variants"][i]["already_run"];
+        assert_eq!((&plan["to_run"], of(0), of(1)), (&json!(0), &json!(4), &json!(2)), "{most}: {plan}");
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// Have the folder of a run of 40 iterations as it is when the power goes at iteration 35, without what it saves at its end.
+fn cut(folder: &Path) {
+    say(folder, "running");
+    let file = folder.join("samples.csv");
+    let text = std::fs::read_to_string(&file).unwrap();
+    // (in the middle of a line)
+    std::fs::write(&file, text.lines().take(35).collect::<Vec<_>>().join("\n") + "\n35,0.3").unwrap();
+    std::fs::remove_file(folder.join("restart/restart-0000000040.fcck")).unwrap();
+}
+
+/// Write in the folder of a run how it stands.
+fn say(folder: &Path, state: &str) {
+    let file = folder.join("run.json");
+    let mut m: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    (m["state"], m["reason"], m["finished_ms"]) = (json!(state), Value::Null, Value::Null);
+    if state == "running" {
+        // (known when it ends)
+        (m["steps"], m["time"]) = (json!(0), json!(0.0));
+    }
+    std::fs::write(&file, m.to_string()).unwrap();
+}
+
+/// A study goes on with a run that was cut off, or stopped, from the last state it saved, and gives what a run that was
+/// left alone gives. One that did only the steps it was asked for is no answer either, and goes on in the same way.
+#[test]
+fn a_study_goes_on_with_a_run_that_was_cut_off() {
+    let dir = tmp("cut");
+    let mut s = session(&dir);
+    ok(&mut s, "mesh.airfoil", json!({"naca": "0012", "points_around": 40, "radius_chords": 10}));
+    ok(&mut s, "object.set", json!({"kind": "stop", "name": "Maximum steps", "object": {"name": "Maximum steps", "type": "steps", "steps": 40}}));
+    ok(&mut s, "run.autosave", json!({"every_steps": 15, "every_minutes": 0, "keep": 2}));
+    let given = json!({"parameters": [{"key": "angle_of_attack", "values": [2, 4]}]});
+    let first = study(&mut s, given.clone())["outcomes"][1].clone();
+    let folder = |n: u64| Path::new(first["folder"].as_str().unwrap()).with_file_name(format!("{n:03}"));
+    assert_eq!(folder(2).as_os_str().to_str(), first["folder"].as_str());
+    for (state, n) in [("running", 3), ("stopped", 4)] {
+        if state == "stopped" {
+            // the run made of it was cut off before it saved anything, so the one that was stopped is what there is
+            say(&folder(2), state);
+            cut(&folder(3));
+        } else {
+            cut(&folder(2));
+        }
+        let plan = ok(&mut s, "study.plan", given.clone());
+        assert_eq!((&plan["to_run"], &plan["variants"][0]["already_run"]), (&json!(1), &json!(1)), "{state}: {plan}");
+        assert_eq!(plan["variants"][1]["goes_on_from"], json!({"run": 2, "step": 30}), "{state}: {plan}");
+        let st = study(&mut s, given.clone());
+        let now = &st["outcomes"][1];
+        assert_eq!((&now["run"], drag(now)), (&json!(n), drag(&first)), "{state}: {st}");
+        let g = ok(&mut s, "results.get", json!({"run": n, "samples": true, "max_rows": 100}));
+        assert_eq!((g["rows"].as_array().unwrap().len(), &g["manifest"]["steps"]), (40, &json!(40)), "{state}: {g}");
+    }
+
+    ok(&mut s, "case.set", json!({"angle_of_attack": 6}));
+    ok(&mut s, "run.step", json!({"n": 5}));
+    ok(&mut s, "run.status", json!({"wait_s": 300, "until_end": true}));
+    let given = json!({"parameters": [{"key": "angle_of_attack", "values": [6]}]});
+    let plan = ok(&mut s, "study.plan", given.clone());
+    assert_eq!((plan["variants"][0].get("already_run"), &plan["variants"][0]["goes_on_from"]), (None, &json!({"run": 5, "step": 5})), "{plan}");
+    let st = study(&mut s, given);
+    let g = ok(&mut s, "results.get", json!({"run": 6, "samples": true, "max_rows": 100}));
+    assert_eq!((&st["outcomes"][0]["run"], g["rows"].as_array().unwrap().len()), (&json!(6), 40), "{st}");
     std::fs::remove_dir_all(&dir).ok();
 }
 
@@ -487,21 +570,25 @@ fn the_time_left_follows_the_runs() {
     let variants = ["V01", "V02", "V03"].map(|id| Variant { id: id.into(), values: vec![] }).to_vec();
     let mut p = StudyProgress { variants, state: "running".into(), current: Some(0), expected: vec![Some((100.0, 200.0)); 3], ..Default::default() };
     assert_eq!(p.left(None), Some((300.0, 600.0)));
+    let at = |step, seconds| Some(Now { step, from: 0, last: Some(100), seconds });
     // the first steps have the time the mesh took in them
-    assert_eq!(p.left(Some((5, Some(100), 20.0))), Some((280.0, 580.0)));
+    assert_eq!(p.left(at(5, 20.0)), Some((280.0, 580.0)));
     // half of the steps in a quarter of the time: twice as fast as expected
-    assert_eq!(p.left(Some((50, Some(100), 50.0))), Some((100.0, 250.0)));
+    assert_eq!(p.left(at(50, 50.0)), Some((100.0, 250.0)));
+    // and so it is for one that goes on from step 40 and has done half of the 60 it has left
+    let on = Now { step: 70, from: 40, last: Some(100), seconds: 50.0 };
+    assert_eq!((on.part(), p.left(Some(on))), (0.5, Some((100.0, 250.0))));
     // one ended after 80 of its 200 s, so the others are taken to do that as well
     p.outcomes = vec![Outcome { id: "V01".into(), state: "finished".into(), seconds: Some(80.0), ..Default::default() }];
     p.current = Some(1);
-    assert_eq!(p.left(Some((50, Some(100), 30.0))), Some((130.0, 130.0)));
+    assert_eq!(p.left(at(50, 30.0)), Some((130.0, 130.0)));
     // the second takes longer than that: its steps can last for 60 s more, and the third is still to come
-    assert_eq!(p.left(Some((60, Some(100), 90.0))), Some((80.0, 140.0)));
+    assert_eq!(p.left(at(60, 90.0)), Some((80.0, 140.0)));
     p.outcomes.push(Outcome { id: "V02".into(), state: "finished".into(), seconds: Some(80.0), ..Default::default() });
     p.current = Some(2);
-    let last = p.left(Some((60, Some(100), 90.0)));
+    let last = p.left(at(60, 90.0));
     assert_eq!((last, time_words(last.unwrap())), (Some((0.0, 60.0)), "at most 60 s".to_string()));
-    assert_eq!(p.left(Some((100, Some(100), 90.0))), None, "it can end at any moment");
+    assert_eq!(p.left(at(100, 90.0)), None, "it can end at any moment");
 }
 
 /// A case made after another one ran shows the run that its study made of it as it is, and nothing of

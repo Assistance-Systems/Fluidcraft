@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use fluidcraft_case::restart::{Autosave, AutosaveSettings};
 use fluidcraft_case::results::{FieldSaves, RunWriter, SaveFieldsSettings};
+use crate::earlier::Earlier;
 use crate::fields::{fields_due, lbm_snapshot, save_post, FieldSet, Sent};
 use crate::guard::{caught, lock};
 use crate::meshjob::Job;
@@ -73,6 +74,8 @@ pub struct RunSpec {
     pub fv: Option<crate::fv::FvJob>,
     /// Continue from this restart file instead of starting afresh (`run.resume`).
     pub resume: Option<PathBuf>,
+    /// What it takes along of the run that saved that file.
+    pub earlier: Option<Arc<Earlier>>,
     /// The setup's first part (name, surfaces): names the surfaces of a part read from one STL file.
     pub surface_part: Option<(String, Vec<String>)>,
     /// How far the run goes before it waits ([`Budget::Criteria`]: until its stopping criteria
@@ -132,6 +135,13 @@ impl Budget {
             Budget::Exactly(_) => format!("Step: {n} {what} done"),
             _ => format!("{n} more {what} done"),
         }
+    }
+
+    /// Whether a run that ended for `reason` had done the steps it was asked for ([`Budget::reason`]), and would have gone on
+    /// by its stopping criteria.
+    pub fn gave(reason: &str) -> bool {
+        let steps = reason.strip_suffix(" done").map(|r| r.strip_prefix("Step: ").unwrap_or(r));
+        reason == "initialised" || steps.is_some_and(|r| r.split(' ').next().is_some_and(|n| n.parse::<usize>().is_ok()))
     }
 }
 
@@ -264,10 +274,7 @@ impl Rec {
     }
 
     fn sample(&mut self, x: &Sample, reports: &ObjectList<Report>, sink: &dyn Fn(RunEvent)) {
-        let mut row = vec![x.force[0], x.force[1], x.force[2], x.cd, x.moment[0], x.moment[1], x.moment[2]];
-        row.extend(self.started.0.iter().map(|p| x.probe(p.key())));
-        row.extend(self.started.1.iter().map(|l| x.load(l.key())));
-        let r = self.w.sample(x.step as u64, x.time, &row);
+        let r = self.w.sample(x.step as u64, x.time, &crate::surface_reports::line_of(x, &self.started, false));
         written(&mut self.w, "samples.csv", r, sink);
         // the system reports, and what was made since the run started
         crate::surface_reports::write_values(&mut self.w, reports, &self.started, None, x, sink);
@@ -484,6 +491,8 @@ pub enum RunEvent {
         precursor: bool,
         from: usize,
     },
+    /// What the run has of the run it goes on from, up to the step it starts at: its plots and values begin with those.
+    Earlier(Arc<Earlier>),
     /// The sample is boxed: with its probe and surface-load slots it is much larger than the
     /// other events. `status`: how a finite-volume run goes (the lattice gives its speed in
     /// MLUPS instead).
@@ -989,8 +998,7 @@ impl Normaliser {
     /// starting again at about 1. New when that run kept no residuals.
     pub fn resumed(restart: &std::path::Path) -> Normaliser {
         let mut n = Normaliser::default();
-        let run = restart.parent().filter(|d| d.file_name().is_some_and(|x| x == "restart")).and_then(std::path::Path::parent);
-        let earlier = run.and_then(|d| fluidcraft_case::results::read_residuals(d).ok()).unwrap_or_default();
+        let earlier = fluidcraft_case::restart::run_of(restart).and_then(|d| fluidcraft_case::results::read_residuals(d).ok()).unwrap_or_default();
         for l in earlier.iter().take(5) {
             // as the solver measured them: what the run's own normaliser was given
             n.apply(l.values.iter().filter(|(_, v)| v[2].is_finite()).map(|(f, v)| Residual { field: f.clone(), value: v[2] }).collect());
@@ -1177,11 +1185,11 @@ pub(crate) fn surface_notes(reports: &ObjectList<fluidcraft::case::Report>, surf
 }
 
 fn run(spec: RunSpec, sink: &dyn Fn(RunEvent), mut rx: Requests) {
-    let RunSpec { opts, gpu, mut stopping, mut reports, live_slices, mut scenes, live_fields, record, fv, resume, surface_part, budget, normalisation } = spec;
+    let RunSpec { opts, gpu, mut stopping, mut reports, live_slices, mut scenes, live_fields, record, fv, resume, earlier, surface_part, budget, normalisation } = spec;
     if let Some(job) = fv {
         let autosave = record.as_ref().map_or(AutosaveSettings::OFF, |r| r.autosave);
         let rec = record.and_then(|r| lock(&r.writer).take().map(|w| (w, r.save_fields)));
-        return crate::fv::run_live(job, stopping, reports, live_fields.then_some(scenes), rec, sink, rx, crate::fv::Restart { autosave, resume, budget });
+        return crate::fv::run_live(job, stopping, reports, live_fields.then_some(scenes), rec, sink, rx, crate::fv::Restart { autosave, resume, earlier, budget });
     }
     // the lattice runs in time: residual limits do not apply
     stopping = applicable(&stopping, RunKind::Lattice);
@@ -1310,7 +1318,22 @@ fn run(spec: RunSpec, sink: &dyn Fn(RunEvent), mut rx: Requests) {
     if let Some((info, _)) = resumed.as_ref() {
         pump.norm = Normaliser::resumed(&info.path);
     }
-    let mut samples: Vec<Sample> = vec![];
+    // a run that goes on begins with the values of the one it goes on from
+    let steps0 = case.step;
+    let mut earlier = earlier.as_deref().cloned().map(|e| e.up_to(steps0)).unwrap_or_default();
+    // (the restart file has the sample that was under way, which is given at its end)
+    if !case.sample_ends(steps0) {
+        earlier.samples.retain(|s| s.step < steps0);
+    }
+    let judged = earlier.judged();
+    let mut samples: Vec<Sample> = earlier.samples.clone();
+    if !samples.is_empty() {
+        if let Some(r) = rec.as_mut() {
+            earlier.write(&mut r.w, &r.started, false, sink);
+            crate::surface_reports::rewrite_values(&mut r.w, &reports, &r.started, None, &samples, sink);
+        }
+        sink(RunEvent::Earlier(Arc::new(earlier)));
+    }
     // told once that reports added to a run that started with none get their values from the next run
     let mut told = false;
     // wall-clock seconds the run went in its earlier stretches: a wall-clock limit counts them all
@@ -1365,9 +1388,12 @@ fn run(spec: RunSpec, sink: &dyn Fn(RunEvent), mut rx: Requests) {
                 }
             }
             // criteria are checked before each chunk, so changed ones take effect right away
-            if let Some(last) = samples.last().filter(|_| budget.criteria() && ending.is_none()) {
+            // (what the run it goes on from came to ends no run before its first sample)
+            if let Some(last) = samples.last().filter(|s| budget.criteria() && ending.is_none() && s.step > steps0) {
                 let wall = wall + started.elapsed().as_secs_f64();
-                let p = StopProgress { step: last.step, time: last.time, wall, dt, dt_varies: false, pass_time: pass, samples: &samples, reports: &reports, ctx: rctx, residuals: &[] };
+                let since = samples.get(judged..).unwrap_or_default();
+                let p =
+                    StopProgress { step: last.step, time: last.time, wall, dt, dt_varies: false, pass_time: pass, samples: since, reports: &reports, ctx: rctx, residuals: &[] };
                 let now = fluidcraft::case::met_now(&stopping, &p);
                 if now != met {
                     sink(RunEvent::Met(now.clone()));
@@ -1463,7 +1489,9 @@ fn run(spec: RunSpec, sink: &dyn Fn(RunEvent), mut rx: Requests) {
                 p.set_scenes(&scenes, case.step as u64, case.step as f64 * case.dt);
             }
             if let Some(last) = samples.last().filter(|_| budget.criteria()) {
-                let p = StopProgress { step: last.step, time: last.time, wall, dt, dt_varies: false, pass_time: pass, samples: &samples, reports: &reports, ctx: rctx, residuals: &[] };
+                let since = samples.get(judged..).unwrap_or_default();
+                let p =
+                    StopProgress { step: last.step, time: last.time, wall, dt, dt_varies: false, pass_time: pass, samples: since, reports: &reports, ctx: rctx, residuals: &[] };
                 if let Some(r) = should_stop(&stopping, &p) {
                     let _ = reply.send(Err(met_already(&r)));
                     continue;
@@ -1804,6 +1832,7 @@ impl RunHandle {
                             }
                         }
                     }
+                    RunEvent::Earlier(e) => (p.samples, p.residuals) = (e.samples.clone(), e.residuals.clone()),
                     RunEvent::Reports(changed) => {
                         take_reports(&mut p.samples, changed.clone());
                         p.reports_taken += 1;

@@ -128,6 +128,10 @@ pub struct RunManifest {
     /// another run.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resumed_from: Option<String>,
+    /// Its samples and residuals begin with those of the run it continued, back to where the flow began: it is as one run
+    /// that was made in one go. (Not when the set-up was changed in between.)
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub whole: bool,
     /// The reference values the run's coefficients divide by. Runs from before 0.10 have none:
     /// their reference area is recovered from the Fx and Cd columns.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -212,6 +216,7 @@ impl RunManifest {
             post: vec![],
             restarts: vec![],
             resumed_from: None,
+            whole: false,
             reference: None,
             pictures: vec![],
             shape: None,

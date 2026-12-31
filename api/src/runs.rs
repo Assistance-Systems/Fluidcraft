@@ -9,6 +9,7 @@ use crate::commands::stl_part;
 use crate::mesh::Digest;
 use crate::report::StoredRun;
 use crate::report_table::{answer, number, on_its_way, rows, Answer, End, Row, Trend};
+use crate::run::Budget;
 use crate::session::Session;
 use crate::states::{Listing, Meant};
 use fluidcraft::case::{Case, MeshKind, ObjectList, PolySource, RunKind, StopCriterion, StopKind};
@@ -16,6 +17,7 @@ use fluidcraft::parts::{Part, PartSource};
 use fluidcraft::preflight::level_of;
 use fluidcraft::reference::PartGeometry;
 use fluidcraft_case::fsi::{ModalSpec, Structure};
+use fluidcraft_case::restart::{RestartDir, RestartFile};
 use fluidcraft_case::results::{self, RunManifest};
 use serde::Serialize;
 use std::collections::{BTreeMap, HashMap};
@@ -320,7 +322,7 @@ pub(crate) struct Files {
 }
 
 impl Files {
-    fn of(m: &RunManifest) -> Files {
+    pub(crate) fn of(m: &RunManifest) -> Files {
         Files { shape: m.shape.clone(), others: m.files.clone() }
     }
 
@@ -475,7 +477,67 @@ fn live(s: &Session, folder: PathBuf, mut manifest: RunManifest) -> Option<CaseR
 
 // ------------------------------------------------------------------------ side by side
 
+/// The stopping criterion that ended the run `m` of the case `then`, by name, where the case is `now` and has it as it was:
+/// a run that went on from there would end at once. (Those that end a run together have their names joined. A limit on the
+/// time it takes begins afresh.)
+pub(crate) fn ended_by(m: &RunManifest, then: &Case, now: &Case) -> Option<String> {
+    let has = |name: &str| {
+        let it = now.stopping.by_name(name).filter(|c| c.enabled && !matches!(c.kind, StopKind::WallTime { .. }));
+        it.is_some_and(|c| then.stopping.by_name(name) == Some(c))
+    };
+    let by = m.reason.as_ref().filter(|_| m.state == "finished")?;
+    (has(by) || by.split(" and ").all(has)).then(|| by.clone())
+}
+
+/// Whether a run of the session's case goes on past `step`, if nothing but the limits among its stopping criteria ends it.
+fn may_pass(s: &Session, step: u64) -> bool {
+    crate::cost::limits(&s.case, s.part_size()).iter().all(|(_, end)| *end as u64 > step)
+}
+
+/// `reports`, and those that end a run of `case`.
+fn watched<'a>(case: &'a Case, reports: &[&'a str]) -> Vec<&'a str> {
+    let end = case.stopping.iter().filter(|c| c.enabled).filter_map(|c| c.kind.report());
+    reports.iter().copied().chain(end).collect()
+}
+
 impl CaseRun {
+    /// It has all its values from the start of its flow: it began there, or took along those of the run it went on from.
+    pub(crate) fn whole(&self) -> bool {
+        self.manifest.resumed_from.is_none() || self.manifest.whole
+    }
+
+    /// A steady run whose values had settled when it ended: it has its answer, whatever ended it.
+    pub(crate) fn settled(&self) -> bool {
+        let judged = self.rows.iter().any(|r| r.trend.is_some());
+        self.case.solver.method.run_kind() == RunKind::Steady && judged && !self.rows.iter().any(on_its_way)
+    }
+
+    /// It came as far as the stopping criteria of the session's case take it: it was not ended by a fault, by a stop, or by the
+    /// steps it was asked to do where they let it go on. A steady run that had settled has come far enough either way.
+    pub(crate) fn came_far_enough(&self, s: &Session) -> bool {
+        let m = &self.manifest;
+        let steady = self.case.solver.method.run_kind() == RunKind::Steady;
+        let by_itself = !m.reason.as_deref().is_some_and(Budget::gave);
+        m.state == "finished" && (by_itself || steady && (self.settled() || !may_pass(s, m.steps)))
+    }
+
+    /// The restart file that a run of the session's case, which has `files`, goes on from to end where one made from the start
+    /// does: this run had the same set-up, and it was stopped, was cut off, or came to a limit that the case has further on now.
+    /// What the values of `reports` are worked out with counts as a part of the set-up, as in [`CaseRun::had`].
+    pub(crate) fn left_off(&self, s: &Session, files: &Files, reports: &[&str]) -> Option<RestartFile> {
+        let m = &self.manifest;
+        let sound = m.state != "failed" && m.energy_spot.is_none() && self.whole();
+        if !sound || !self.set_up_as(&s.case, files, reports) || ended_by(m, &self.case, &s.case).is_some() {
+            return None;
+        }
+        self.restarts().list().pop().filter(|last| may_pass(s, last.step))
+    }
+
+    /// Its restart files.
+    pub(crate) fn restarts(&self) -> RestartDir {
+        RestartDir::new(self.folder.join("restart"), 1)
+    }
+
     /// It ended, not by a fault and with a flow that can be: its values can stand beside another run's.
     pub(crate) fn counts(&self) -> bool {
         let m = &self.manifest;
@@ -494,12 +556,14 @@ impl CaseRun {
     /// Whether it was made with the set-up of `case`, which has `files`; what the values of `reports` are worked out with counts
     /// as a part of it, and so does what those that end the run are.
     pub(crate) fn had(&self, case: &Case, files: &Files, reports: &[&str]) -> bool {
+        self.set_up_as(case, files, reports) && (self.ends_as_with(case) || self.changed_in(case, files, &watched(case, reports)).is_empty())
+    }
+
+    /// [`CaseRun::had`], but for when a run ends.
+    fn set_up_as(&self, case: &Case, files: &Files, reports: &[&str]) -> bool {
         // (what it read has to be known: a file may hold another part, or another mesh, than when it ran)
-        let read = Files::of(&self.manifest);
-        let known = read.had(files);
-        let watched = case.stopping.iter().filter(|c| c.enabled).filter_map(|c| c.kind.report());
-        let reports: Vec<&str> = reports.iter().copied().chain(watched).collect();
-        known && self.changed_in(case, files, &reports).iter().all(|c| c.bears == Bears::Length && self.ends_as_with(case))
+        let known = Files::of(&self.manifest).had(files);
+        known && self.changed_in(case, files, &watched(case, reports)).iter().all(|c| c.bears == Bears::Length)
     }
 
     /// What was changed from the case as it ran to `case`, which has `files` ([`changed`]).
@@ -509,19 +573,16 @@ impl CaseRun {
 
     /// It has the answer that the criteria of `case` give too: they are the ones it had, but for limits that it did not
     /// come to. A run that settled after 900 iterations is the same with 2000 of them at most and with 4000. A steady
-    /// one that had settled when its limit ended it needs no longer one either.
+    /// one that had settled when its limit ended it, or some iterations later, needs no longer one either.
     fn ends_as_with(&self, case: &Case) -> bool {
-        let judged = self.rows.iter().any(|r| r.trend.is_some());
-        let done = self.case.solver.method.run_kind() == RunKind::Steady && judged && !self.rows.iter().any(on_its_way);
-        let of = |c: &Case| -> Vec<StopCriterion> {
-            let no_matter = |x: &StopCriterion| match x.kind {
-                StopKind::Steps { steps } => steps as u64 > self.manifest.steps || done && steps as u64 == self.manifest.steps,
-                StopKind::PhysicalTime { seconds } => seconds > self.manifest.time,
-                _ => false,
-            };
-            c.stopping.iter().filter(|x| !no_matter(x)).cloned().collect()
+        let (done, went) = (self.settled(), self.manifest.steps);
+        let no_matter = |x: &StopCriterion, its_own: bool| match x.kind {
+            StopKind::Steps { steps } => steps as u64 > went || done && (its_own || steps as u64 == went),
+            StopKind::PhysicalTime { seconds } => seconds > self.manifest.time,
+            _ => false,
         };
-        of(&self.case) == of(case)
+        let (then, now) = (&self.case.stopping, &case.stopping);
+        then.iter().filter(|x| !now.iter().any(|y| y == *x)).all(|x| no_matter(x, true)) && now.iter().filter(|x| !then.iter().any(|y| y == *x)).all(|x| no_matter(x, false))
     }
 
     /// Whether what the checks found of it holds for the session's case: nothing but when it stops was
@@ -951,6 +1012,9 @@ mod tests {
         assert!(!had(&ended(300, 300, drifts), 600));
         assert!(!had(&ended(20, 20, steady), 600));
         assert!(!had(&ended(300, 300, steady), 200));
+        // more iterations were asked of one that its limit had ended: it has settled, or is still on its way
+        let (settled, moves) = (ended(200, 300, steady), ended(200, 300, drifts));
+        assert!(had(&settled, 200) && had(&settled, 600) && had(&moves, 200) && !had(&moves, 600));
         // another criterion is another run
         let mut other = with_limit(&r.case, 1000);
         other.stopping.0.push(StopCriterion::new(StopKind::Residual { equations: vec![], below: 1e-9 }));

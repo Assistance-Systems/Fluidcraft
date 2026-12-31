@@ -135,6 +135,11 @@ pub struct RestartDir {
 const PREFIX: &str = "restart-";
 const EXT: &str = ".fcck";
 
+/// The folder of the run that saved the restart file `file`, `<run>/restart/<file>`; none for one that is kept elsewhere.
+pub fn run_of(file: &Path) -> Option<&Path> {
+    file.parent().filter(|d| d.file_name().is_some_and(|n| n == "restart"))?.parent()
+}
+
 /// Start a checkpoint with the restart header: the step and time it continues from.
 pub fn writer(step: u64, time: f64) -> Writer {
     let mut w = Writer::new();
