@@ -445,34 +445,35 @@ pub fn refresh_collision(case: &mut Case, size: Option<[f64; 3]>) {
 /// Keep the physics' turbulence model in step with its choice for a finite-volume run. A
 /// model you picked stays; an automatic one follows the flow regime (laminar, transition model
 /// or fully turbulent, [`fluidcraft_case::regime`]) from the Reynolds number on the part's
-/// length along the flow (the tunnel's x; `size` in metres, `None` while no part is loaded) and
-/// the inlet's turbulence intensity. Physics with a free surface keeps its model: transition
-/// with a free surface is not validated. Does nothing for the lattice Boltzmann solver.
+/// length along the flow (the tunnel's x; `size` in metres, `None` while no part is loaded), the
+/// inlet's turbulence intensity and whether a wall is rough. Physics with a free surface keeps its
+/// model: transition with a free surface is not validated. Does nothing for the lattice Boltzmann
+/// solver.
 pub fn refresh_turbulence(case: &mut Case, size: Option<[f64; 3]>) {
     let nu = case.tunnel.nu;
     let re = size.map(|s| s[0]).filter(|l| *l > 0.0 && nu > 0.0).map(|l| case.tunnel.speed.abs() * l / nu);
-    follow_turbulence(case, |c, tu| c.refresh_turbulence(re, tu));
+    follow_turbulence(case, |c, tu, rough| c.refresh_turbulence(re, tu, rough));
 }
 
 /// [`refresh_turbulence`] for the fluid inside the parts, whose regime follows from `passage`, where
 /// it flows fastest (`None`: nothing says how much of it comes in).
 pub fn refresh_passage_turbulence(case: &mut Case, passage: Option<Passage>) {
-    follow_turbulence(case, |c, _| c.follow_turbulence(Some(regime::passage_turbulence(passage))));
+    follow_turbulence(case, |c, _, _| c.follow_turbulence(Some(regime::passage_turbulence(passage))));
 }
 
 /// Let `refresh` pick the model of each physics it may be picked for, by the turbulence intensity of
-/// its inflow, and the solver follow when one changed.
-fn follow_turbulence(case: &mut Case, refresh: impl Fn(&mut Continuum, f64) -> bool) {
+/// its inflow and whether a wall is rough, and the solver follow when one changed.
+fn follow_turbulence(case: &mut Case, refresh: impl Fn(&mut Continuum, f64, bool) -> bool) {
     if !matches!(case.solver.method, SolverMethod::FvRans { .. }) {
         return;
     }
     let mut changed = false;
     for i in 0..case.setup.physics.0.len() {
         let name = case.setup.physics.0[i].name.clone();
-        let tu = case.setup.inflow_intensity(&name);
+        let (tu, rough) = (case.setup.inflow_intensity(&name), case.setup.rough_walls(&name));
         let c = &mut case.setup.physics.0[i];
         if !c.free_surface() {
-            changed |= refresh(c, tu);
+            changed |= refresh(c, tu, rough);
         }
     }
     if changed {

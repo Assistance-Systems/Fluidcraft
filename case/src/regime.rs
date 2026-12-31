@@ -23,9 +23,12 @@
 //! * Otherwise transition comes within the first 5 % of the body and a fully turbulent model
 //!   (k-ω SST) is enough, as for ships, cars and lifeboats at full scale.
 //!
+//! Where a wall is rough, as the ground under a wind is, a fully turbulent model takes the place of
+//! the transition model, which knows nothing of what roughness does to a boundary layer.
+//!
 //! The estimate ignores pressure gradients (a favourable one delays transition, an adverse one
-//! brings it forward) and roughness, and takes the turbulence of the inlet for that at the
-//! body; a run with the transition model finds the real transition lines.
+//! brings it forward), and takes the turbulence of the inlet for that at the body; a run with the
+//! transition model finds the real transition lines.
 //!
 //! The flow inside the parts (a pipe, a duct, a valve) goes by the Reynolds number of its mean
 //! speed and the hydraulic diameter where it is fastest ([`Passage`], [`passage_turbulence`]):
@@ -89,7 +92,8 @@ impl Regime {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct Recommendation {
     pub regime: Regime,
-    /// The model for the regime: laminar, k-ω SST with the γ transition model, or k-ω SST.
+    /// The model for the regime: laminar, k-ω SST with the γ transition model (without rough walls),
+    /// or k-ω SST.
     pub model: Turbulence,
     /// Estimated share of the body's length with laminar boundary layers, 0 to 1.
     pub laminar_share: f64,
@@ -110,7 +114,8 @@ pub fn transition_re_x(intensity: f64) -> f64 {
 
 /// The turbulence treatment for an external flow with Reynolds number `re` = U L / ν (L the
 /// body's length along the flow) and free-stream turbulence intensity `intensity` (0.01 = 1 %).
-pub fn recommend_turbulence(re: f64, intensity: f64) -> Recommendation {
+/// `rough`: the body or another wall in the flow is rough.
+pub fn recommend_turbulence(re: f64, intensity: f64, rough: bool) -> Recommendation {
     let re_xs = transition_re_x(intensity);
     let share = if re > 0.0 { (re_xs / re).min(1.0) } else { 1.0 };
     let tu = format!("{} %", round_sig(100.0 * intensity.max(0.0), 2));
@@ -126,14 +131,19 @@ pub fn recommend_turbulence(re: f64, intensity: f64) -> Recommendation {
         } else {
             format!("over about {} % of the body", percent(share))
         };
-        (
-            Regime::Transitional,
-            Turbulence::KOmegaSstGamma,
-            format!(
-                "the boundary layers stay laminar {part} (transition starts near Re_x {} at {tu} free-stream turbulence): a transition model predicts where they turn turbulent, while a fully turbulent model overstates the friction there and, on blunt bodies, moves separation",
-                sci(re_xs)
-            ),
-        )
+        let on = format!("{part} (transition starts near Re_x {} at {tu} free-stream turbulence)", sci(re_xs));
+        let (model, reason) = if rough {
+            (
+                Turbulence::KOmegaSst,
+                format!("on smooth walls the boundary layers would stay laminar {on}, but a wall is rough here, and the transition model knows nothing of what roughness does to them: a fully turbulent model"),
+            )
+        } else {
+            (
+                Turbulence::KOmegaSstGamma,
+                format!("the boundary layers stay laminar {on}: a transition model predicts where they turn turbulent, while a fully turbulent model overstates the friction there and, on blunt bodies, moves separation"),
+            )
+        };
+        (Regime::Transitional, model, reason)
     } else {
         (
             Regime::Turbulent,
@@ -155,8 +165,8 @@ pub fn recommend_turbulence(re: f64, intensity: f64) -> Recommendation {
 }
 
 /// The automatic turbulence model for a flow, as an explainable value (rule [`RULE`]).
-pub fn auto_turbulence(re: f64, intensity: f64) -> Resolved<Turbulence> {
-    let r = recommend_turbulence(re, intensity);
+pub fn auto_turbulence(re: f64, intensity: f64, rough: bool) -> Resolved<Turbulence> {
+    let r = recommend_turbulence(re, intensity, rough);
     Resolved::auto(
         r.model,
         RULE,
@@ -366,40 +376,47 @@ mod tests {
     #[test]
     fn the_regime_follows_reynolds_number_and_turbulence() {
         // a sphere at Re 100: laminar
-        let r = recommend_turbulence(100.0, 0.01);
+        let r = recommend_turbulence(100.0, 0.01, false);
         assert_eq!((r.regime, r.model), (Regime::Laminar, Turbulence::Laminar));
         // the Studio's default sphere (1 m at 10 m/s in air, Re 6.7e5, 1 % turbulence): the
         // boundary layer is laminar to about the equator, the drag crisis
-        let r = recommend_turbulence(6.7e5, 0.01);
+        let r = recommend_turbulence(6.7e5, 0.01, false);
         assert_eq!((r.regime, r.model), (Regime::Transitional, Turbulence::KOmegaSstGamma));
         assert!(r.laminar_share > 0.9, "{r:?}");
         // a model-scale hull (KCS, Re 1.4e7 on the length, 1 %): laminar over under 5 %
-        let r = recommend_turbulence(1.4e7, 0.01);
+        let r = recommend_turbulence(1.4e7, 0.01, false);
         assert_eq!(r.regime, Regime::Turbulent, "{r:?}");
         // a lifeboat at full scale (10 m at 10 m/s in water, Re 1e8)
-        let r = recommend_turbulence(1e8, 0.01);
+        let r = recommend_turbulence(1e8, 0.01, false);
         assert_eq!((r.regime, r.model), (Regime::Turbulent, Turbulence::KOmegaSst));
         assert!(r.laminar_share < 0.01);
         // the same hull in a quiet flow (0.1 %) has a long laminar run: transitional
-        assert_eq!(recommend_turbulence(1.4e7, 0.001).regime, Regime::Transitional);
+        assert_eq!(recommend_turbulence(1.4e7, 0.001, false).regime, Regime::Transitional);
         // the boundary: laminar share exactly 5 %
         let re = transition_re_x(0.01) / TURBULENT_BELOW_SHARE;
-        assert_eq!(recommend_turbulence(re * 0.999, 0.01).regime, Regime::Transitional);
-        assert_eq!(recommend_turbulence(re * 1.001, 0.01).regime, Regime::Turbulent);
+        assert_eq!(recommend_turbulence(re * 0.999, 0.01, false).regime, Regime::Transitional);
+        assert_eq!(recommend_turbulence(re * 1.001, 0.01, false).regime, Regime::Turbulent);
+        // a sign 0.14 m along a wind of 10 m/s: a transition model, but for the rough ground it stands on
+        let sign = |rough| recommend_turbulence(9.4e4, 0.13, rough);
+        assert_eq!((sign(false).model, sign(true).model), (Turbulence::KOmegaSstGamma, Turbulence::KOmegaSst));
+        assert_eq!((sign(true).regime, sign(true).laminar_share), (Regime::Transitional, sign(false).laminar_share));
+        for (re, model) in [(100.0, Turbulence::Laminar), (1e8, Turbulence::KOmegaSst)] {
+            assert_eq!(recommend_turbulence(re, 0.01, true).model, model);
+        }
     }
 
     #[test]
     fn the_automatic_model_explains_itself() {
-        let r = auto_turbulence(6.7e5, 0.01);
+        let r = auto_turbulence(6.7e5, 0.01, false);
         assert!(r.is_auto() && !r.locked);
         let why = r.explain("turbulence");
         assert!(why.contains("transitional flow"), "{why}");
         assert!(why.contains("Reynolds number (body length) = 6.7e5"), "{why}");
         assert!(why.contains("free-stream turbulence intensity = 1 %"), "{why}");
         assert!(why.contains("laminar share of the body (estimate) = 96 %"), "{why}");
-        let why = auto_turbulence(1e8, 0.01).explain("turbulence");
+        let why = auto_turbulence(1e8, 0.01, false).explain("turbulence");
         assert!(why.contains("within the first 1 % of the body"), "{why}");
-        let why = auto_turbulence(150.0, 0.008).explain("turbulence");
+        let why = auto_turbulence(150.0, 0.008, false).explain("turbulence");
         assert!(why.contains("below 1000"), "{why}");
         assert!(why.contains("0.8 %"), "{why}");
     }

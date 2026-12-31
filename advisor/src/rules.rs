@@ -2366,7 +2366,8 @@ fn physics(f: &Facts, v: &mut Vec<Issue>) {
     let node = physics_node(&p.name);
     let re = flow.re();
     let tu = f.inlet.as_ref().map_or(0.01, |i| i.intensity);
-    let rec = recommend_turbulence(re, tu);
+    let rough = f.roughness.as_ref().is_some_and(|r| r.walls.iter().any(|w| w.physics == p.name));
+    let rec = recommend_turbulence(re, tu, rough);
     let to = |t: Turbulence| set_turbulence(&p.name, t);
     match rec.regime {
         Regime::Laminar if p.turbulence.is_rans() => v.push(
@@ -2393,8 +2394,8 @@ fn physics(f: &Facts, v: &mut Vec<Issue>) {
                 i.fix(format!("Use {}", rec.model.label()), "physics.set", to(rec.model))
             });
         }
-        // (the density-based solver has no transition model to offer)
-        Regime::Transitional if !density_based(f) && p.turbulence != rec.model && p.turbulence.is_rans() && !p.turbulence.resolves_transition() => {
+        // (the density-based solver has no transition model to offer, and on rough walls none is recommended)
+        Regime::Transitional if !density_based(f) && rec.model.resolves_transition() && p.turbulence.is_rans() && !p.turbulence.resolves_transition() => {
             // fully turbulent where a fifth or more of the boundary layer is laminar: a warning
             let text = format!("the flow is transitional and {} is fully turbulent: {}", p.turbulence.label(), rec.reason);
             let i = if rec.laminar_share > 0.2 { Issue::warning(node.clone(), text) } else { Issue::info(node.clone(), text) };

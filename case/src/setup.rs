@@ -1220,10 +1220,11 @@ impl Continuum {
     /// Bring the turbulence model in step with its choice. A locked choice (yours) is the model;
     /// an automatic one follows the flow regime for the Reynolds number `re` (U L / ν on the
     /// body's length along the flow; `None` while it is not known) and the inflow's turbulence
-    /// `intensity`. A file from before the automatic choice keeps a model you picked, and lets
-    /// FluidCraft choose when it has the default (k-ω SST). Returns true when the model changed.
-    pub fn refresh_turbulence(&mut self, re: Option<f64>, intensity: f64) -> bool {
-        self.follow_turbulence(re.filter(|r| r.is_finite() && *r > 0.0).map(|re| crate::regime::auto_turbulence(re, intensity)))
+    /// `intensity`, and whether a wall in it is `rough`. A file from before the automatic choice keeps
+    /// a model you picked, and lets FluidCraft choose when it has the default (k-ω SST). Returns true
+    /// when the model changed.
+    pub fn refresh_turbulence(&mut self, re: Option<f64>, intensity: f64, rough: bool) -> bool {
+        self.follow_turbulence(re.filter(|r| r.is_finite() && *r > 0.0).map(|re| crate::regime::auto_turbulence(re, intensity, rough)))
     }
 
     /// [`Continuum::refresh_turbulence`] with the automatic choice made (`None`: it cannot be made
@@ -4585,6 +4586,12 @@ impl Setup {
             .filter(|b| matches!(b.kind, BoundaryKind::Inlet { .. }))
             .find_map(|b| b.inflow_intensity())
             .unwrap_or(InletTurbulence::INTENSITY)
+    }
+
+    /// Whether a wall of the regions with the physics `name` is rough: the ground under a wind, a hull.
+    pub fn rough_walls(&self, physics: &str) -> bool {
+        let rough = |b: &Boundary| b.roughness.is_some() && matches!(b.kind, BoundaryKind::Wall { slip: false });
+        self.regions.iter().filter(|r| r.physics == physics).any(|r| r.boundaries.iter().any(rough))
     }
 
     /// Keep each physics' automatic start (potential flow or uniform) in step with its time.

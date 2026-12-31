@@ -41,8 +41,10 @@ The lattice Boltzmann solver has no RANS models (its Smagorinsky LES switches on
 | moderate Reynolds numbers, transition in shear layers, reference data | **LES** (see [LES and DES](les-des.md)) | resolves the eddies everywhere; costly at walls |
 | rotating machinery, swirl, U-bends with SST or Spalart–Allmaras | add the [curvature correction](curvature-correction.md) | eddy-viscosity models do not feel rotation and curvature otherwise |
 
-The advisor's automatic choice (from the Reynolds number and the inlet turbulence) picks
-between laminar, k-ω SST and SST with transition; the models on this page are yours to choose.
+The advisor's automatic choice (from the Reynolds number, the inlet turbulence and whether a wall
+is rough) picks between laminar, k-ω SST and SST with transition; the models on this page are yours
+to choose. Where a wall is rough, as the ground of a landscape is, it takes k-ω SST for a small part
+too: the transition models know nothing of what roughness does to a boundary layer.
 
 ## Standard k-ε
 
