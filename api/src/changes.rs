@@ -1140,10 +1140,14 @@ mod tests {
         assert_eq!(told_of(&each, &more, Shape::Same), ["Heat source of solid \"Chip\" 8 → 9e6 W/m³"]);
         assert_eq!(told_of(&five, &each, Shape::Same), ["Heat source type of solid \"Chip\" total → per volume", "Heat source of solid \"Chip\" 5 → 8"]);
         // how much the air grows with its temperature is by the kelvin
-        let before = s.case.clone();
-        ok(&mut s, "object.patch", json!({"kind": "material", "name": "Air", "path": "/thermal/expansion", "value": 0.004}));
-        let told = told_of(&before, &s.case, Shape::Same);
-        assert!(matches!(told.as_slice(), [one] if one.contains("xpansion of material \"Air\"") && one.ends_with(" → 0.004 1/K")), "{told:?}");
+        let mut grows = |by: f64| {
+            let mut air = serde_json::to_value(s.case.setup.material("Air").unwrap()).unwrap();
+            air["thermal"]["expansion"] = json!(by);
+            ok(&mut s, "material.set", json!({"material": air}));
+            s.case.clone()
+        };
+        let told = told_of(&grows(0.003), &grows(0.004), Shape::Same);
+        assert!(matches!(told.as_slice(), [one] if one.contains("xpansion of ") && one.ends_with(" 0.003 → 0.004 1/K")), "{told:?}");
     }
 
     /// How the lattice Boltzmann solver starts is told where that solver runs, a share of the wind in per cent.
