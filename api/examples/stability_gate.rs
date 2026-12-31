@@ -278,6 +278,10 @@ fn run_case(c: &Case, out_dir: &Path, steps_override: Option<usize>) -> Result<O
     if check["can_run"] != json!(true) {
         return Err(format!("case.check: {}", check["summary"]));
     }
+    // GATE_THIN=1 switches the thin-layer pressure gradient on (it is off by default)
+    if std::env::var("GATE_THIN").is_ok_and(|v| v == "1") {
+        ok(&mut s, "value.set", json!({"node": "solvers/solver", "field": "thin_layer_gradient", "value": 1}))?;
+    }
     let t = Instant::now();
     ok(&mut s, "run.start", json!({}))?;
     let st = loop {
