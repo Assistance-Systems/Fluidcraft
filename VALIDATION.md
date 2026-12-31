@@ -2377,7 +2377,7 @@ SPHERIC test case). `fv/examples/dambreak_box.rs` runs it on an octree mesh with
 ![Dam break with a box](results/kleefsman-dambreak/kleefsman_dambreak.png)
 
 The release, the front and the reservoir level are right (the reservoir to 0.01 m), and the peak
-on the lowest front sensors converge with the grid (P1 62, 97, 111 % of the measurement on 80, 50, 30 mm; P2 66, 89, 99 %). P3 reaches 67 % and P4 stays at about half its measured peak (49 % at 30 mm); the sensors on the top of the box read 30 to 65 % too high on the finest grid after 1 s. The cause of these two is not found (door opening, air, laminar model are the candidates). The pressure sensors read only faces on their own side of the box. The mean pressure on the front sensors agrees to 0 to 7 % after 1.5 s on the 30 mm grid. Status **partial**; the quick check `vof_kleefsman` (standard tier) holds the 80 mm numbers. The table is from 0.14.0. The correction at walls after it ("Beside walls, and where faces turn", above) moves the check's peaks on the front of the box by 1 to 3 %, and the water passes H2 at 0.400 s there instead of 0.417 (the check's walls have friction, the table's have none). The data file is the SPHERIC one, the numbering of its probes H1 and H3
+on the lowest front sensors converge with the grid (P1 62, 97, 111 % of the measurement on 80, 50, 30 mm; P2 66, 89, 99 %). P3 reaches 67 % and P4 stays at about half its measured peak (49 % at 30 mm); the sensors on the top of the box read 30 to 65 % too high on the finest grid after 1 s. The cause of these two is not found (door opening, air, laminar model are the candidates). The pressure sensors read only faces on their own side of the box. With no-slip tank walls (now the default) the 30 mm run gives P1 to P4 peaks of 119, 105, 72 and 48 % of the measurement, H3 arrives at 0.935 s (measured 0.933), and the mean pressure on the front sensors is 0.80 to 1.04 of the measured over 0.8 to 1.2 s; the peak on P4 stays at about half on every grid and wall setting. The mean pressure on the front sensors agrees to 0 to 7 % after 1.5 s on the 30 mm grid. Status **partial**; the quick check `vof_kleefsman` (standard tier) holds the 80 mm numbers. The table and the 30 mm runs are from the solver of 0.14.0. The correction at walls after it ("Beside walls, and where faces turn", above) moves the check's peaks on the front of the box by 1 to 3 %, and the water passes H2 at 0.400 s there instead of 0.417 (the check's walls have friction, the table's have none). The data file is the SPHERIC one, the numbering of its probes H1 and H3
 is the reverse of the figure's (see the case's README).
 
 ### KCS in regular head waves (Tokyo 2015 Case 2.10)
@@ -3845,8 +3845,10 @@ tank's power rises to 1.03 and the vortex flattens to 61 mm; the means over the 
 13 % over the measured power, and 63 mm, with which it would reach the blades at 566 turns a minute.
 The power rises because the free-surface solver has the half of the turbulent stress that the solver
 for one fluid leaves out: with that half put in, the solver for one fluid goes to 1.02 under the lid in
-the same time, and to 0.97 without it. What flattens the vortex is known only in part: a vortex without
-friction on the same grid, which should stand still, goes from 60.1 to 57.5 mm. The swirl as a whole takes
+the same time, and to 0.97 without it. The vortex flattens for the most part through an error of the free-surface
+solver, which takes all of the way between a full and an empty cell for air: a vortex without
+friction on the same grid, which should stand still, goes from 60.1 to 57.5 mm. In a trial where water and air each count with their share of the way it stands at 59.7 mm,
+and the whole tank's vortex at 66 mm after 0.45 s instead of 61. That rule comes in a change of its own. The swirl as a whole takes
 some fifteen seconds to change, so this run does not show where it ends.
 
 Once the water is at rest in the turbine's frame the two torques are equal, but the turbine gives

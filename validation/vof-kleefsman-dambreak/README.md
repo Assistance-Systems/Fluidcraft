@@ -67,7 +67,18 @@ peaks on the box in the cases run: peaks in kPa, slip to no-slip, measured in br
 (6.9). 50 mm (to 0.73 s): P1 9.6 to **8.1**, P2 6.8 to 7.3, P3 4.3 to 5.2, P4 2.5 to 3.9. So P3 and
 P4 improve (P4 reaches 57 to 65 % of the measured peak) but P1 gets worse on the 50 mm grid
 (97 % to 82 % of the measurement), and the water reaches H2 0.011 s later on 80 mm (0.417 s against
-0.406). The 30 mm run below is with free-slip walls and has not been re-run with no-slip.
+0.406).
+
+30 mm with no-slip walls (974 000 cells, 14 130 steps to 2.5 s, 3 h 26 min on the GPU, 20 ms mean,
+t < 2 s): P1 to P4 peaks 11.76, 8.02, 4.55, 3.30 kPa, that is 119, 105, 72 and 48 % of the measured
+peaks (free-slip: 111, 99, 67, 49 %). The mean pressure over 0.8 to 1.2 s is 1.04, 0.98, 0.80, 0.92 of
+the measured, and 0.92, 0.96, 0.84, 0.82 over 1.5 to 2.5 s. H3 arrives at 0.935 s (measured 0.933;
+free-slip 0.861), H2 at 0.396 s (0.406), the reservoir H4 falls below 0.40 m at 0.607 s (0.585), and
+the H2 peak at 2 s is 0.359 m against 0.333. The top sensors P5 to P8 are 3.1, 3.9, 3.5 and 2.9 kPa
+against 1.9, 1.8, 1.8 and 1.95 measured. So friction brings the wave timing and the mean pressure on
+the box in line with the measurement, but the highest front sensor's peak stays at about half of the
+measured one at every grid (3.3, 2.6 to 3.9, 3.3 kPa), so its remainder is not the walls and not the
+grid; the candidates are the missing door opening, air and the laminar model.
 
 | | measured | h = 80 mm | h = 50 mm | h = 30 mm |
 |---|---|---|---|---|
