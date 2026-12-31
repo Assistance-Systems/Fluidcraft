@@ -564,8 +564,8 @@ pub const CATALOG: &[RuleInfo] = &[
         id: "bp.mesh.thin_part",
         category: Category::Mesh,
         title: "Few cells across a thin part",
-        why: "The automatic cell sizes follow the parts' length. On a part that is thin for it, such as a long wing, few cells then lie across, and the mesh hardly has the nose the flow turns round: the lift comes out too small and the drag too large, however well the run settles. FluidCraft halves the surface cells on such parts until two or three lie across their mean thickness, but not past the number a cube as long as the parts would get, and a size you set stays yours.",
-        source: "FluidCraft: a NACA 0012 wing 6 m long and 1 m wide at 8.2° against NACA Report 460 (Jacobs, Ward & Pinkerton, 1933). With one cell across it had 43 % of the measured lift and six times the drag; with two, and finer ones at its nose, 96 % and 1.7 times",
+        why: "The automatic cell sizes follow the parts' length. On a part that is thin for it, such as a long wing, few cells then lie across, and the mesh hardly has the nose the flow turns round: the lift comes out too small and the drag too large, however well the run settles. FluidCraft halves the surface cells on such parts until two or three lie across their mean thickness, but not past the number a cube as long as the parts would get, and a size you set stays yours. A sign or a tube that stands across the flow is not warned of: its drag comes from the pressure on its front and the wake behind it, and hardly changes with the cells across its thickness.",
+        source: "FluidCraft: a NACA 0012 wing 6 m long and 1 m wide at 8.2° against NACA Report 460 (Jacobs, Ward & Pinkerton, 1933). With one cell across it had 43 % of the measured lift and six times the drag; with two, and finer ones at its nose, 96 % and 1.7 times. A tube 1 m long and 48 mm thick across a wind of 10 m/s: a drag coefficient of 0.86 with one cell across its mean thickness, and 0.82 with two",
     },
     RuleInfo {
         id: "bp.mesh.invalid_geometry",
@@ -3579,7 +3579,7 @@ fn mesh(f: &Facts, v: &mut Vec<Issue>) {
                 None => i.hint("add an automated mesh (Meshes > New > Automated mesh) and let the solver use it"),
             });
         }
-        if let Some(t) = &m.thin {
+        if let Some(t) = m.thin.as_ref().filter(|t| t.along_the_flow()) {
             let node = NodePath::new(&["meshes", &m.mesh]);
             let what = format!("the parts are thin for their length, {} on average, and only {:.1} surface cells lie across", metres(t.thickness), t.across);
             v.push(

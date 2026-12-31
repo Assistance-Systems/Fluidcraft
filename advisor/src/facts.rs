@@ -770,6 +770,18 @@ pub struct ThinParts {
     pub needs: f64,
     /// The mesh is a Draft's, whose next step has cells half as large.
     pub draft: bool,
+    /// How far their surfaces face the flow, on average: 1 for a plate across it, 0.64 for a tube across it, next to
+    /// nothing for a plate or a wing along it. None where that is not known, or where the parts turn or move in it.
+    #[serde(default)]
+    pub facing: Option<f64>,
+}
+
+impl ThinParts {
+    /// The flow goes along them, as along a wing: it turns round their thin edges and then follows their sides. What faces
+    /// it, as a sign or a tube across the wind, has its drag from the pressure on that side and the wake behind it.
+    pub fn along_the_flow(&self) -> bool {
+        self.facing.is_none_or(|f| f < 1.0 / 3.0)
+    }
 }
 
 /// The prism layers an automated mesh plans at the walls, as its controls ask.

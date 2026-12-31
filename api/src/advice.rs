@@ -1703,6 +1703,11 @@ fn planned_layers(c: &fluidcraft_case::setup::AutoMeshControls, flow: Option<&Fl
     PlannedLayers { none: c.no_prism_layers, y_plus, set_by: y_plus.and(set_by).map(str::to_string) }
 }
 
+/// Is the case made for how hot a part gets? Nobody asks for the lift of a heat sink, or for the load on each of its fins.
+fn for_its_temperature(c: &Case) -> bool {
+    c.headline_report().is_some_and(|r| fluidcraft::reports::gives_temperatures(&c.reports.0, r))
+}
+
 /// The parts' surfaces and the force and moment reports on them, for `bp.reports.*`.
 fn load_part_facts(c: &Case) -> Option<fluidcraft_advisor::LoadPartFacts> {
     use fluidcraft::case::ReportKind as K;

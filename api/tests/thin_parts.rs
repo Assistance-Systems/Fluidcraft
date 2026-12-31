@@ -35,10 +35,15 @@ fn value(s: &mut Session, field: &str) -> Value {
     ok(s, "value.explain", json!({"node": NODE, "field": field}))
 }
 
+/// What `rule` says of the case, if anything.
+fn advice(s: &mut Session, rule: &str) -> Option<Value> {
+    let all = ok(s, "advice.list", json!({}));
+    ["issues", "advice"].iter().filter_map(|k| all[*k].as_array()).flatten().find(|i| i["rule"] == rule).cloned()
+}
+
 /// What the advice says of the thin part, if anything.
 fn told(s: &mut Session) -> Option<Value> {
-    let all = ok(s, "advice.list", json!({}));
-    ["issues", "advice"].iter().filter_map(|k| all[*k].as_array()).flatten().find(|i| i["rule"] == RULE).cloned()
+    advice(s, RULE)
 }
 
 /// A plate 6 m long and 80 mm thick has one of the usual cells through it. The automatic ones are half as large, and where
@@ -81,6 +86,40 @@ fn a_long_plate_gets_cells_that_go_by_its_thickness() {
     assert_eq!((&off["auto"], off["value"].as_f64()), (&json!(false), Some(0.0)), "{off}");
     ok(&mut s, "value.reset", json!({"node": NODE, "field": "curvature"}));
     assert_eq!(value(&mut s, "curvature")["value"].as_f64(), Some(12.0));
+}
+
+/// The lift and the drag of a thin part hang on the cells across it where the flow turns round its edge and follows its sides, as
+/// at a wing. A sign across the wind has its drag from the pressure on its front, and is not said to have it "far too large". The
+/// blades of a propeller face its axis, and still cut the air with their edges.
+#[test]
+fn a_sign_across_the_wind_is_not_taken_for_a_wing() {
+    let mut s = plate("thin-sign", [0.004, 2.4, 1.2]);
+    ok(&mut s, "case.level", json!({"level": "draft"}));
+    let thin = ok(&mut s, "mesh.plan", json!({}))["thin_for_its_length"]["surface_cells_across"].as_f64().unwrap();
+    assert!(thin < 0.5 && told(&mut s).is_none(), "{thin} cells across, and told: {:?}", told(&mut s));
+    let facing = s.advice_facts().fv_mesh.unwrap().thin.unwrap().facing.unwrap();
+    assert!((facing - 2.4 * 1.2 / (2.4 * 1.2 + 0.004 * 3.6)).abs() < 1e-6, "{facing}");
+    // turning about the wind's axis
+    let zone = json!({"name": "Rotor", "shape": {"type": "cylinder", "centre": [0.002, 1.2, 0.6], "axis": [1.0, 0.0, 0.0], "radius": 2.0, "length": 1.0},
+        "model": {"type": "rotating", "rpm": 60.0}});
+    ok(&mut s, "zone.add", json!({"region": "Tunnel", "zone": zone}));
+    assert!(told(&mut s).is_some(), "{:?}", s.advice_facts().fv_mesh.unwrap().thin);
+}
+
+/// The fins of a heat sink are thin too, and nobody asks for their lift: in a case made for how hot the part gets nothing is
+/// said of it.
+#[test]
+fn a_part_that_is_there_for_its_temperature_is_not_told_of_its_lift() {
+    let mut s = plate("thin-hot", [1.0, 6.0, 0.08]);
+    ok(&mut s, "case.level", json!({"level": "draft"}));
+    ok(&mut s, "energy.set", json!({"physics": "Fluid", "energy": {"initial_temperature": 293.15}}));
+    let part = s.case.setup.parts.get(0).unwrap().name.clone();
+    ok(&mut s, "solid.add", json!({"solid": {"name": "Plate", "shape": {"type": "part", "part": part}, "material": "Copper"}}));
+    ok(&mut s, "solid.heat_source", json!({"name": "Plate", "heat_source": {"type": "total", "value": 50.0}}));
+    assert!(told(&mut s).is_some());
+    let report = advice(&mut s, "bp.cht.temperature_report").expect("how hot it gets")["fix"].clone();
+    ok(&mut s, report["command"].as_str().unwrap(), report["params"].clone());
+    assert_eq!(told(&mut s), None);
 }
 
 /// Finer cells all over a square plate would be more than a cube of its size has: it keeps the usual ones, and the

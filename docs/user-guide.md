@@ -2064,7 +2064,9 @@ of a wing asks for more cells still: run it at Final too, and the numbers under 
 [how far the mesh decides it](#a-run-from-start-to-answer).
 
 Where too few cells lie across all the same, at Draft, with a size of your own or on a large thin plate, the advice says
-so before you run and offers the size it needs.
+so before you run and offers the size it needs. It says nothing of a sign, a tube or another part that stands across the
+flow. Its drag comes from the pressure on its front and the wake behind it, and hardly changes with the cells across its
+thickness: a tube 48 mm thick and 1 m long has a drag coefficient of 0.86 at Draft and 0.82 at Standard.
 
 A plate or a blade that is thinner than a cell is still whole in the mesh. A layer of cells goes out for it, and the walls
 on either side of that layer are drawn onto its two sides. What is thin both ways, as a mast or a wire is, is left out

@@ -992,7 +992,7 @@ impl MeshPlan {
         }
         if let Some((t, across)) = self.thin.map(|t| (t, t.thickness / self.size_on_the_parts())).filter(|(_, n)| *n < thin::TOO_FEW) {
             w.push(format!(
-                "the parts are thin for their length: {} on average, with {across:.1} surface cells across, which are too few for the lift and the drag. Cells of {} give two or three",
+                "the parts are thin for their length: {} on average, with {across:.1} surface cells across. Where the flow goes along them, as along a wing, that is too few for the lift and the drag. Cells of {} give two or three",
                 m(t.thickness),
                 m(t.needs)
             ));
