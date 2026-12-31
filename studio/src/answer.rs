@@ -163,11 +163,11 @@ pub enum Stand {
 }
 
 /// Why a run failed, in short: the first thing its error says, without the place in brackets
-/// ("the flow diverged", of "the flow diverged (at solvers/solver). lower Momentum …"). The
-/// Output window has all of it.
+/// ("the flow diverged", of "the flow diverged at (0, 1, 2) m (at solvers/solver). lower Momentum …").
+/// The Output window has all of it.
 pub fn cause(error: &str) -> String {
     const LONG: usize = 90;
-    let end = [" (", ". ", ": ", "; ", "\n"].iter().filter_map(|p| error.find(p)).min().unwrap_or(error.len());
+    let end = [" at (", " (", ". ", ": ", "; ", "\n"].iter().filter_map(|p| error.find(p)).min().unwrap_or(error.len());
     let first = error[..end].trim().trim_end_matches('.');
     if first.chars().count() <= LONG {
         return first.to_string();
@@ -422,6 +422,8 @@ mod tests {
             failed("the flow diverged (at solvers/solver). lower Momentum under-relaxation (now 0.6)"),
             [(Tone::Bad, "The run failed: the flow diverged. The Output window says more.".into())]
         );
+        assert_eq!(cause("the temperature diverged at (0.060, -1.200, 2.600) m (at solvers/solver). lower Energy under-relaxation"), "the temperature diverged");
+        assert_eq!(cause("the flow diverged: its speed reached 1.2e6 m/s at (0.060, -1.200, 2.600) m (at solvers/solver)"), "the flow diverged");
         assert_eq!(failed(fluidcraft::tunnel::DIVERGED)[0].1, "The run failed: the flow diverged. The Output window says more.");
         assert_eq!(failed("")[0].1, "The run failed: the Output window says why.");
         assert!(cause(&"a long word ".repeat(20)).chars().count() <= 92);

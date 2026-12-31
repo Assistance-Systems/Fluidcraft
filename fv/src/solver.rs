@@ -2004,11 +2004,17 @@ impl FvSolver {
     fn check_diverged(&self) -> Result<(), SolverError> {
         let flow = &self.flow;
         let velocity = |c: usize| [0, 1, 2].map(|i| flow.u[i].cells[c]);
+        let speed = |c: usize| fluidcraft_mesh::geom::norm(velocity(c));
+        let lost = |c: &usize| !(flow.p.cells[*c].is_finite() && crate::sane(velocity(*c)));
+        let cells = 0..flow.m.n_cells();
         // what diverged, the cell if one is known, and the under-relaxation that steadies it
-        let (what, c, (label, field, now)) = if let Some(c) = (0..flow.m.n_cells()).find(|&c| !(flow.p.cells[c].is_finite() && crate::sane(velocity(c)))) {
-            let speed = fluidcraft_mesh::geom::norm(velocity(c));
-            let reached = if speed.is_finite() && !crate::sane(velocity(c)) { format!(": its speed reached {speed:.1e} m/s") } else { String::new() };
-            (format!("the flow diverged{reached}"), Some(c), ("Momentum", "momentum_relaxation", Some(flow.settings.alpha_u)))
+        let (what, c, (label, field, now)) = if cells.clone().any(|c| lost(&c)) {
+            // where the flow goes fastest is where to look. What is no number goes round the whole mesh in one linear solve, and
+            // then the first such cell says nothing
+            let fastest = cells.clone().filter(|&c| speed(c).is_finite()).max_by(|&a, &b| speed(a).total_cmp(&speed(b))).filter(|&c| !crate::sane(velocity(c)));
+            let first = || cells.clone().find(lost).filter(|_| 2 * cells.clone().filter(lost).count() < cells.len());
+            let reached = fastest.map_or(String::new(), |c| format!(": its speed reached {:.1e} m/s", speed(c)));
+            (format!("the flow diverged{reached}"), fastest.or_else(first), ("Momentum", "momentum_relaxation", Some(flow.settings.alpha_u)))
         } else if let Some((s, c)) = flow.scalars.iter().find_map(|s| s.field.cells.iter().position(|v| !v.is_finite()).map(|c| (s, c))) {
             let name = if s.spec.name == "T" { "temperature" } else { &s.spec.name };
             (format!("the {name} diverged"), Some(c), ("Energy", "energy_relaxation", Some(flow.scalar_relax)))

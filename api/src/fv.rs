@@ -46,8 +46,12 @@ pub struct FvJob {
     pub part_box: Option<([f64; 3], [f64; 3])>,
 }
 
+/// What went wrong in a solver, the place in space and in the case, and what helps.
 fn explain(e: SolverError) -> String {
     let mut m = e.message;
+    if let Some(p) = e.position {
+        m.push_str(&format!(" at {}", point(p, "m", |v| format!("{v:.3}"))));
+    }
     if let Some(n) = e.node {
         m.push_str(&format!(" (at {})", n.0));
     }
@@ -2079,6 +2083,19 @@ mod tests {
         let refused = memory_note(7_000_000, pressure, left).unwrap_err();
         assert!(refused.contains("at least 21.0 GB") && refused.contains("20.0 GB is left") && refused.contains("about 3.27 M cells fit"), "{refused}");
         assert_eq!(memory_note(usize::MAX / 100_000, pressure, None), Ok(None), "a system that does not tell what is left");
+    }
+
+    /// "Check the mesh quality near this point" is no help without the point.
+    #[test]
+    fn an_error_says_where_it_went_wrong() {
+        let e = SolverError {
+            node: Some("solvers/solver".into()),
+            position: Some([0.06, -1.2, 2.6]),
+            hint: Some("check the mesh quality near this point".into()),
+            ..SolverError::new("the flow diverged")
+        };
+        assert_eq!(explain(e.clone()), "the flow diverged at (0.060, -1.200, 2.600) m (at solvers/solver). check the mesh quality near this point");
+        assert_eq!(explain(SolverError { position: None, hint: None, ..e }), "the flow diverged (at solvers/solver)");
     }
 
     #[test]

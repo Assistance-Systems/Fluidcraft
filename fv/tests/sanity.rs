@@ -42,10 +42,25 @@ fn a_speed_no_flow_can_have_stops_the_run() {
     step_coupled(&mut s, &mut [], 1.0, 1, 0.0).unwrap();
     // finite, and far from where the numbers end: a run used to go on like this for tens of iterations
     s.flow.u[0].cells[1000] = 1e12;
+    let at = s.flow.m.mesh.cell_centres()[1000];
     let e = step_coupled(&mut s, &mut [], 1.0, 1, 0.0).unwrap_err();
     assert!(e.message.starts_with("the flow diverged: its speed reached "), "{e}");
-    assert!(e.position.is_some() && e.hint.as_ref().unwrap().contains("Momentum under-relaxation (now 0.6)"), "{e}");
+    assert!(e.hint.as_ref().unwrap().contains("Momentum under-relaxation (now 0.6)"), "{e}");
+    // the place is where it goes fastest, beside the cell it began in: not the first of those it has got to
+    let off = fluidcraft_mesh::geom::norm(fluidcraft_mesh::geom::sub(e.position.unwrap(), at));
+    assert!(off < 0.02, "{off} m from it: {e}");
     assert_eq!(e.fix.unwrap().params["field"], "momentum_relaxation");
+}
+
+/// What is no number is in the whole mesh after one solve of the pressure. The error then names no place.
+#[test]
+fn a_flow_without_numbers_names_no_place() {
+    let mut s = cylinder("laminar");
+    step_coupled(&mut s, &mut [], 1.0, 1, 0.0).unwrap();
+    s.flow.p.cells[1000] = f64::NAN;
+    let e = step_coupled(&mut s, &mut [], 1.0, 1, 0.0).unwrap_err();
+    assert_eq!((e.message.as_str(), e.position), ("the flow diverged", None), "{e}");
+    assert!(!e.hint.as_ref().unwrap().contains("near this point"), "{e}");
 }
 
 #[test]
