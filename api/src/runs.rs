@@ -194,6 +194,8 @@ pub(crate) struct Read {
     shape: Option<(Weak<PartGeometry>, String)>,
     /// What the runs say of the mesh of the one shown ([`Session::own_mesh_study`]).
     pub(crate) study: Option<(ShownKey, Option<Arc<crate::meshstudy::MeshStudy>>)>,
+    /// How the runs that a criterion ended did ([`Session::settled_like`]).
+    ends: Option<(ShownKey, Arc<Vec<ItsEnd>>)>,
     /// The case's reports, by the case and its revision.
     reports: Option<((u64, u64), Arc<ReadWith>)>,
     /// What the flow that a run saved gives for the reports that came after it, where it was read for them ([`Reading`]), now or
@@ -201,6 +203,15 @@ pub(crate) struct Read {
     from_flow: HashMap<ItsFlow, FromFlow>,
     /// Each run with those.
     later: HashMap<PathBuf, KeptLater>,
+}
+
+/// What the file of a run tells of its end: the iterations it took on that many cells, and why it stopped then.
+struct ItsEnd {
+    run: u32,
+    folder: PathBuf,
+    steps: usize,
+    cells: f64,
+    reason: String,
 }
 
 /// What the flow that a run saved is known by: the run's folder, when it was started and how far it had come. (Another run can have
@@ -303,6 +314,46 @@ impl Session {
         runs.reverse();
         runs.sort_by_cached_key(|r| self.is_variant(&r.1));
         runs
+    }
+
+    /// The newest steady run of the case that ended once its answer had settled, on about `cells` cells and solved as `case` is:
+    /// this one, or this one at another fidelity. Its number, and the iterations it took: a run of `case` likely takes about as
+    /// many, whatever else was changed.
+    pub(crate) fn settled_like(&self, case: &Case, cells: usize) -> Option<(u32, usize)> {
+        let settling = |reason: &str| {
+            let it = |c: &StopCriterion| c.enabled && matches!(c.kind, StopKind::Asymptotic { .. }) && reason.split(" and ").any(|r| r == c.name);
+            case.stopping.iter().any(it)
+        };
+        // (where a run goes and on how many threads makes it faster, not shorter)
+        let numerics = |c: &Case| {
+            let mut n = c.solver.numerics.clone();
+            (n.device, n.threads) = (None, None);
+            n
+        };
+        let alike = |c: &Case| c.solver.method == case.solver.method && c.stopping == case.stopping && numerics(c) == numerics(case);
+        let near = |n: f64| (1.0 / 1.5..1.5).contains(&(n / cells.max(1) as f64));
+        let ends = self.ends();
+        let mut of = ends.iter().filter(|e| near(e.cells) && settling(&e.reason));
+        of.find(|e| stored(self, e.run, &e.folder).is_ok_and(|r| alike(&r.case))).map(|e| (e.run, e.steps))
+    }
+
+    /// The case's runs that a criterion ended, as their files tell, in the order of [`Session::runs_newest_first`]: kept until
+    /// something changes, and while a run goes, since Studio asks in every frame.
+    fn ends(&self) -> Arc<Vec<ItsEnd>> {
+        let key = self.shown_key();
+        if let Some((_, ends)) = self.runs_read.lock().ok().and_then(|r| r.ends.clone()).filter(|(k, _)| key.map_or(k.2 == self.case_no, |key| *k == key)) {
+            return ends;
+        }
+        let Some(key) = key else { return Arc::default() };
+        let of = |(run, folder): (u32, PathBuf)| {
+            let m = results::read_manifest(&folder).ok().filter(|m| m.state == "finished" && (m.resumed_from.is_none() || m.whole))?;
+            Some(ItsEnd { run, steps: m.steps as usize, cells: cells_said(&m.summary)?, reason: m.reason?, folder })
+        };
+        let ends: Arc<Vec<ItsEnd>> = Arc::new(self.runs_newest_first().into_iter().filter_map(of).collect());
+        if let Ok(mut read) = self.runs_read.lock() {
+            read.ends = Some((key, ends.clone()));
+        }
+        ends
     }
 
     /// The [`ShownKey`] of the case; none while its run goes.

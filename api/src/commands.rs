@@ -917,7 +917,7 @@ pub fn registry() -> &'static [CommandSpec] {
             cmd(
                 "run.preflight",
                 true,
-                "What a run will cost before you start it: fidelity level, grid size, memory, the device it will really use (and why not the GPU, with the largest lattice that fits it), the time it will take, what each other level costs, and the problems case.check finds. A steady finite-volume run gives the longest it can take, and what stops it sooner. Call it before run.start.",
+                "What a run will cost before you start it: fidelity level, grid size, memory, the device it will really use (and why not the GPU, with the largest lattice that fits it), the time it will take, what each other level costs, and the problems case.check finds. A steady finite-volume run gives the longest it can take, and what stops it sooner; once the case has a run that settled on such a mesh, `like` tells its iterations and how long as many take now. Call it before run.start.",
                 run_preflight,
             ),
             cmd(

@@ -448,12 +448,25 @@ impl Session {
     /// without one it is worked out here. `None` for the lattice solver, and while the cells of
     /// the mesh are not known.
     pub fn fv_estimate(&self, status: Option<&crate::mesh::MeshStatus>) -> Option<crate::cost::FvEstimate> {
+        let e = self.fv_estimate_alone(status)?;
+        let like = self.settled_like(&self.case, e.cells);
+        Some(e.with_like(like))
+    }
+
+    /// [`Session::fv_estimate`] without what the case's runs tell of the time.
+    pub(crate) fn fv_estimate_alone(&self, status: Option<&crate::mesh::MeshStatus>) -> Option<crate::cost::FvEstimate> {
         self.with_solver_mesh(status, |st| crate::cost::estimate(&self.case, st, self.part_size()))
     }
 
     /// [`Session::fv_estimate`] at each fidelity; empty for a case that has none to pick.
     pub fn fv_levels(&self, status: Option<&crate::mesh::MeshStatus>) -> Vec<(fluidcraft::preflight::Level, crate::cost::FvEstimate)> {
-        self.with_solver_mesh(status, |st| Some(crate::cost::levels(&self.case, st, self.part_size()))).unwrap_or_default()
+        let all = self.with_solver_mesh(status, |st| Some(crate::cost::levels(&self.case, st, self.part_size()))).unwrap_or_default();
+        let like = |l, cells| {
+            let mut case = self.case.clone();
+            fluidcraft::preflight::set_level(&mut case, l).ok()?;
+            self.settled_like(&case, cells)
+        };
+        all.into_iter().map(|(l, e)| (l, like(l, e.cells), e)).map(|(l, like, e)| (l, e.with_like(like))).collect()
     }
 
     /// The part's size as the case scales it, m.

@@ -307,7 +307,8 @@ pub fn summary(ctx: &egui::Context, open: &mut bool, s: &Session, mesh: Option<&
         if let Some(Cost::Fv(e)) = &cost {
             // what else decides how long it takes, and why not on the graphics card
             if !e.sooner.is_empty() {
-                ui.weak(format!("It stops sooner when {}.", e.sooner.join(", or when ")));
+                let most = e.like.as_ref().and(e.seconds).map_or(String::new(), |t| format!("takes at most {}, and ", duration(t)));
+                ui.weak(format!("It {most}stops sooner when {}.", e.sooner.join(", or when ")));
             }
             match (e.problem(), &e.not_on_gpu) {
                 (Some(p), _) => {

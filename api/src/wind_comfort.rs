@@ -835,7 +835,7 @@ pub fn outlook(k: &Known) -> Vec<Outlook> {
         one.part = Some(Part { path: PathBuf::new(), triangles, size: [0, 1, 2].map(|a| hi[a] - lo[a]) });
         let e = one.estimate().map(|e| (e.cells, e.memory, e.seconds)).or_else(|| {
             let mesh = crate::mesh::status(&one.case, None, Some((lo, hi)), &one.case.solver.mesh).ok();
-            one.fv_estimate(mesh.as_ref()).map(|e| (e.cells, e.memory, with_the_mean(&e)))
+            one.fv_estimate_alone(mesh.as_ref()).map(|e| (e.cells, e.memory, with_the_mean(&e)))
         });
         Outlook {
             from: *from,

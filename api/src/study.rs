@@ -801,7 +801,7 @@ pub fn look_at(s: &Session, params: &[Parameter], v: &Variant, before: &[Arc<Cas
         i => i.map(|i| i.message),
     };
     // (the time of one step tells how much of it has been done)
-    let (cells, time, step) = match (vs.estimate(), vs.fv_estimate(mesh.as_ref())) {
+    let (cells, time, step) = match (vs.estimate(), vs.fv_estimate_alone(mesh.as_ref())) {
         (Some(e), _) => (Some(e.cells), e.seconds.map(|s| (s, s)), e.seconds.zip(e.steps).map(|(t, n)| t / n.max(1) as f64)),
         (_, Some(e)) => (Some(e.cells), e.seconds.map(|most| (e.seconds_at_least.unwrap_or(most), most)), e.seconds_per_step),
         _ => (None, None, None),

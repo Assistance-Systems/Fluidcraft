@@ -3,8 +3,10 @@
 //! starts: the cells of its mesh at each fidelity, the longest it can take, and whether it goes to
 //! the graphics card, which has to be what the solver itself decides when the run starts.
 
-use fluidcraft::case::MeshKind;
+use fluidcraft::case::{MeshKind, StopKind};
+use fluidcraft::preflight::duration;
 use fluidcraft_api::{execute, Session};
+use fluidcraft_case::results::{RunManifest, RunWriter};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 
@@ -64,6 +66,57 @@ fn a_finite_volume_run_has_an_estimate_at_every_fidelity() {
     execute(&mut s, "value.set", json!({"node": format!("meshes/{mesh}"), "field": "base_size", "value": 0.4})).unwrap();
     let p = preflight(&mut s);
     assert!(p["estimate"]["level"].is_null() && p["levels"].as_array().unwrap().len() == 3, "{p}");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// Keep a run of the case as it is now with it, on `cells` cells and ended after `steps` iterations by the criterion `by`, and
+/// change the speed for the next one.
+fn has_run(s: &mut Session, cells: u64, steps: u64, by: &str) {
+    let mut m = RunManifest::new(0, "fv_rans");
+    (m.summary, m.steps) = (format!("Finite volume, steady (SIMPLEC); {cells} cells; steady"), steps);
+    let mut w = RunWriter::create(&s.output_dir(), m, &s.case.to_toml().unwrap()).unwrap();
+    w.sample(steps, steps as f64, &[]).unwrap();
+    w.finish("finished", Some(by.into())).unwrap();
+    let speed = s.case.tunnel.speed + 1.0;
+    execute(s, "case.set", json!({"speed": speed})).unwrap();
+}
+
+#[test]
+fn a_run_likely_takes_as_long_as_the_one_before_it() {
+    let dir = temp("cost-like");
+    let mut s = ball(&dir);
+    execute(&mut s, "case.level", json!({"level": "standard"})).unwrap();
+    let first = preflight(&mut s);
+    let time = |p: &Value| p["time"].as_str().unwrap().to_string();
+    assert!(time(&first).contains(" to ") && first["estimate"]["like"].is_null(), "{first}");
+    let cells = first["estimate"]["cells"].as_u64().unwrap();
+    let drag = s.case.stopping.iter().find(|c| matches!(c.kind, StopKind::Asymptotic { .. })).unwrap().name.clone();
+
+    // one that had settled tells how many iterations it takes, also with something else in the set-up
+    has_run(&mut s, cells + cells / 10, 321, &drag);
+    let p = preflight(&mut s);
+    let e = &p["estimate"];
+    assert_eq!((&e["like"]["run"], &e["like"]["steps"]), (&json!(1), &json!(321)), "{p}");
+    let seconds = e["like"]["seconds"].as_f64().unwrap();
+    assert!((seconds - 321.0 * e["seconds_per_step"].as_f64().unwrap()).abs() < 1e-9 * seconds, "{p}");
+    assert_eq!(time(&p), format!("about {} on the CPU, like run 1", duration(seconds)));
+    assert_eq!(e["steps"], first["estimate"]["steps"], "the most it can take is the same");
+    // of the fidelities the one it had
+    let levels: Vec<bool> = p["levels"].as_array().unwrap().iter().map(|l| time(l).ends_with(", like run 1")).collect();
+    assert_eq!(levels, [false, true, false], "{p}");
+
+    // the newest one that had: not one that went on to its limit, nor one on other cells
+    has_run(&mut s, cells, 2000, "Maximum steps");
+    has_run(&mut s, 3 * cells, 700, &drag);
+    assert_eq!(preflight(&mut s)["estimate"]["like"]["run"], json!(1));
+    has_run(&mut s, cells, 290, &drag);
+    let p = preflight(&mut s);
+    assert_eq!((&p["estimate"]["like"]["run"], &p["estimate"]["like"]["steps"]), (&json!(4), &json!(290)), "{p}");
+
+    // and one that was solved in another way tells nothing
+    s.case.solver.numerics.momentum_relaxation = Some(0.3);
+    let p = preflight(&mut s);
+    assert!(p["estimate"]["like"].is_null() && time(&p).contains(" to "), "{p}");
     std::fs::remove_dir_all(&dir).ok();
 }
 

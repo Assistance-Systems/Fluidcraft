@@ -113,13 +113,15 @@ base size and stopping criteria; Fluent: mesh sizing and number of iterations.)
 
 **What it costs** stands beside the fidelity: the cells, the time and the device, such as "about
 221 k cells, 2 to 23 min on the CPU". The span is for a steady run that stops when its answer has
-settled: from the first iteration at which that can be told to the most it may take. The mouse on
-it shows the memory, the time of an iteration and what ends the run. The speed is a rough figure
-until a run on this computer has measured it, and Studio remembers what the runs measured. When a
-run could use the graphics card but stays on the CPU, it says why: some models, such as the γ
-transition model, do not run there yet. On an imported mesh, which has no fidelity, the cost stands
-there alone. When a run takes more memory than the computer has left, it says so before it starts,
-with a button for a fidelity that fits; one that takes far more than there is does not start.
+settled: from the first iteration at which that can be told to the most it may take. Once a run of
+the case has settled on about as many cells, it is that run's iterations that count: "about 6 min
+on the CPU, like run 2". The mouse on it shows the memory, the time of an iteration and what ends
+the run. The speed is a rough figure until a run on this computer has measured it, and Studio
+remembers what the runs measured. When a run could use the graphics card but stays on the CPU, it
+says why: some models, such as the γ transition model, do not run there yet. On an imported mesh,
+which has no fidelity, the cost stands there alone. When a run takes more memory than the computer
+has left, it says so before it starts, with a button for a fidelity that fits; one that takes far
+more than there is does not start.
 
 **While it runs** the box shows the drag so far. A finite-volume run without an up-to-date mesh
 makes one first, and the box says how far that has come. **Stop** works then too. The mesh stays in

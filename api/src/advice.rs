@@ -1517,7 +1517,7 @@ impl Session {
 
     /// What keeps a finite-volume run out of this computer's memory, with the cells that the state `st` of its mesh tells of.
     pub fn mesh_memory_issue(&self, st: &crate::mesh::MeshStatus) -> Option<CaseIssue> {
-        let e = self.fv_estimate(Some(st))?;
+        let e = self.fv_estimate_alone(Some(st))?;
         crate::cost::memory_issue(&st.mesh, &e, || self.fv_levels(Some(st)), fluidcraft_mesh::memory::Left::now()?)
     }
 
