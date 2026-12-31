@@ -358,6 +358,19 @@ fn the_solver_is_built_from_a_case_setup() {
     setup.physics.0[0].time = Time::Transient;
     let t = GasSolver::from_setup(&setup, "Tunnel", mesh(), FluxScheme::Hlle).unwrap();
     assert!(t.transient && t.first_order == fluidcraft_fv::compressible::solver::FIRST_ORDER_START_TRANSIENT);
+    // a Mach 2 stream needs no longer first-order start; a Mach 10 one gets half a flow-through of the domain by itself
+    assert_eq!(t.first_order_time, 0.0);
+    setup.regions.0[0].boundaries.0[0].kind = BoundaryKind::FreeStream {
+        mach: 10.0,
+        direction: [1.0, 0.0, 0.0],
+        pressure: 0.0,
+        temperature: 300.0,
+    };
+    let fast = GasSolver::from_setup(&setup, "Tunnel", mesh(), FluxScheme::Hlle).unwrap();
+    let (lo, hi) = mesh().bounds();
+    let length = (0..3).map(|k| hi[k] - lo[k]).fold(0.0f64, f64::max);
+    let speed = 10.0 * free.gas.sound_speed(300.0);
+    assert!((fast.first_order_time * speed / length - 0.5).abs() < 1e-3, "{} s", fast.first_order_time);
     // the flow is inviscid, laminar or k-ω SST: the other turbulence models are refused, in words
     setup.physics.0[0].turbulence = Turbulence::SpalartAllmaras;
     let e = GasSolver::from_setup(&setup, "Tunnel", mesh(), FluxScheme::Hlle)
@@ -628,4 +641,47 @@ fn bow_shock_in_front_of_a_cylinder_at_mach_3() {
             b.t_stag
         );
     }
+}
+
+/// A transient start from a uniform stream at Mach 10 around a cylinder with the automatic first-order start of a transient run
+/// stays physical for a flow-through. (A cylinder alone starts well after the ten first-order steps; the harder field of twelve
+/// random shapes in a channel, 138k cells, went negative after 91 Runge-Kutta steps with the ten and runs with this start.)
+#[test]
+fn a_mach_10_transient_start_is_stable_by_itself() {
+    use fluidcraft_case::solver::Solver;
+    use fluidcraft_fv::compressible::solver::{first_order_start_time, GasSolver};
+    let mut mesh = BlockMesh::new_2d(96, 64, [0.0, 0.0], [1.0, 1.0], 0.05)
+        .side(0, "exit", PatchKind::Patch)
+        .side(1, "exit", PatchKind::Patch)
+        .side(2, "cylinder", PatchKind::Wall)
+        .side(3, "far", PatchKind::Patch)
+        .grading([1.0, 3.0, 1.0])
+        .build()
+        .unwrap();
+    let pts: Vec<_> = mesh
+        .points()
+        .iter()
+        .map(|p| {
+            let th = 1.5 * std::f64::consts::PI - std::f64::consts::PI * p[0];
+            let r = 1.0 + p[1] * (3.0 + 3.5 * (1.0 - (th - std::f64::consts::PI).cos()) - 1.0);
+            [r * th.cos(), r * th.sin(), p[2]]
+        })
+        .collect();
+    mesh.set_points(pts);
+    let (lo, hi) = mesh.bounds();
+    let length = (0..3).map(|k| hi[k] - lo[k]).fold(0.0f64, f64::max);
+    let air = IdealGas::AIR;
+    let inf = Prim::free_stream(&air, 10.0, [1.0, 0.0, 0.0], 1e5, 250.0);
+    let mut e = Euler::new(FvMesh::new(mesh), air, &[("far", GasBc::FreeStream(inf)), ("exit", GasBc::Outflow)], inf).unwrap();
+    e.settings.flux = FluxScheme::Hllc;
+    let speed = 10.0 * air.sound_speed(250.0);
+    let mut s = GasSolver::new(e, "Tunnel", vec!["cylinder".into()], vec![]);
+    s.transient = true;
+    s.first_order = 10;
+    s.first_order_time = first_order_start_time(10.0, length, speed);
+    let dt = length / speed / 200.0;
+    for k in 0..200 {
+        s.begin_step(dt).and_then(|_| s.outer_iter(&[]).map(|_| ())).and_then(|_| s.end_step()).unwrap_or_else(|e| panic!("step {k}: {}", e.message));
+    }
+    assert!(s.euler.time >= 0.99 * length / speed);
 }

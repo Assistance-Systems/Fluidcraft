@@ -9,8 +9,15 @@ format or the command layer. The Windows package carries the newest version's no
 
 ## [Unreleased]
 
+### Fixed
+
+- **An LES counts the thin cells at walls for its Courant number.** The largest Courant number a run in time shows, its advice afterwards and adaptive time steps left out the cells at walls (those closer than their own longest edge). That is right for RANS, where the flow goes along thin wall cells, but a wall-resolved LES has its eddies there, and a mesh with finer streamwise cells at the wall than away from it could run above Courant 1 there unnoticed. The automatic LES time step already used every cell; now the reported and adaptive Courant number does too. DES keeps the rule (its attached layers are RANS).
+
 ### Added
 
+- **Stop a run, change the turbulence model and continue (as in STAR-CCM+).** `run.resume` (Continue in Studio, `--resume`) with a different turbulence model than the restart file's no longer refuses: velocity and pressure carry over, and the new model's fields are estimated from the old model's: k, ω, ε and ν̃ are taken over or converted (ω = ε/(β* k), ε = β* k ω, ν̃ from ν_t through f_v1), with a wall-distance estimate where the old model only had an eddy viscosity (laminar, LES); the intermittency and the stresses of a Reynolds stress model start from their start values. The run says what it estimated. It also takes a steady RANS run to a transient DES or LES one, the usual way of initialising a scale-resolving run. A switch can still diverge (it often does not): continue from the restart file before it again with the other model. Single-phase finite-volume runs; free-surface runs take the fields of the same names and start the rest. Tests in `api/tests/restart.rs`.
+
+- **A transient compressible run starts gently by itself at high Mach.** A uniform start at Mach 10 diverged after about a hundred second-order steps, at any CFL, as soon as the shapes were more than a cylinder. A transient run on the density-based solver now stays at first order for half a flow-through of the domain (its largest extent over the free-stream speed) at Mach 5 and above, shorter from Mach 2 to 5, none below: nothing to set. On a Mach 10 channel of twelve random shapes (138 000 cells) the run went negative after 91 steps before, and now goes through. Test `a_mach_10_transient_start_is_stable_by_itself`.
 - **3D dam break against a box (MARIN, Kleefsman et al. 2005; SPHERIC test 2) as a validation case, `vof-kleefsman-dambreak` (partial).** `fv/examples/dambreak_box.rs` builds the tank, the released water column and the box on an octree mesh and writes the water heights at four probes and the pressure at the eight sensors on the box; the measurements (MARIN's, from the SPHERIC test case) are in the case's `reference.csv`. On 80, 50 and 30 mm cells (the 30 mm run, 974 000 cells, on the GPU with the new `--gpu` option) the water reaches the probes within 0.01 s of the measurement, the reservoir level is right to 0.01 m and the lowest front sensor reaches 62 % (80 mm) and 97 % (50 mm) of the measured 9.9 kPa, the higher front sensors 40 to 65 % and the top sensors the measured 0.8 to 0.9 kPa (sensors read only from faces on their own side of the box; the 30 mm numbers in the case README predate that fix). Why the highest front sensor stays at about 40 % is not found. Test `vof_kleefsman` (standard tier), plot script `scripts/plot_kleefsman_dambreak.py`.
 
 ## [0.14.0] – 2026-12-29
@@ -195,6 +202,7 @@ From a part to an answer in fewer steps, on the finite-volume solver that Studio
   A wind that is sheared all the way up drew them out over the whole ground.
 
 ### Fixed
+- **Runs on a car with a prism stack pinched shut no longer diverge in 0.14.0 (DrivAer, simplified, 293 k cells: it 42; 0.13.x ran 150).** The rule for the centres of thin cells (0.14.0) moved the centre of a cell with only three faces a sixth of its size, and that one cell sent the run to 1e6 m/s. Cells with fewer than four faces keep the pyramids' centroid again.
 - **A box keeps its edges in the finite-volume mesh, and each of its sides its own faces.** So does every part whose
   sides have names of their own: a box or a cylinder made in FluidCraft, a STEP or 3MF part with named faces, buildings
   from a map. The mesh followed the sharp edges inside one surface only and cut off those between two, by up to a cell,

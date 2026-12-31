@@ -76,8 +76,14 @@ fn read(folder: &Path) -> Option<Example> {
 /// Where the user's copy of an example lives: `Documents\FluidCraft examples\<folder name>`.
 pub fn copy_dir(e: &Example) -> PathBuf {
     let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")).map(PathBuf::from);
-    let base = home.map(|h| h.join("Documents")).filter(|d| d.is_dir()).unwrap_or_else(std::env::temp_dir);
-    base.join("FluidCraft examples").join(e.folder.file_name().unwrap_or_default())
+    copy_base(home).join("FluidCraft examples").join(e.folder.file_name().unwrap_or_default())
+}
+
+/// The folder that holds "FluidCraft examples": Documents when there is one; else, on a minimal Linux
+/// install, the home folder itself, so the copy survives a reboot; the temporary folder only when
+/// there is no home at all.
+fn copy_base(home: Option<PathBuf>) -> PathBuf {
+    home.map(|h| if h.join("Documents").is_dir() { h.join("Documents") } else { h }).filter(|d| d.is_dir()).unwrap_or_else(std::env::temp_dir)
 }
 
 /// Copy the example to the user's folder, unless a copy is there, and give the case file to open.
@@ -153,6 +159,17 @@ mod tests {
         assert!(has(&mac, "/p/FluidCraft Studio.app/Contents/MacOS/../Resources/examples"));
         // an environment folder comes first
         assert_eq!(search_roots(None, Some("/x".into())), vec![PathBuf::from("/x")]);
+    }
+
+    #[test]
+    fn the_copy_goes_to_documents_else_home_never_to_temp_when_there_is_a_home() {
+        let home = std::env::temp_dir().join(format!("fc-home-{}", std::process::id()));
+        std::fs::create_dir_all(&home).unwrap();
+        assert_eq!(copy_base(Some(home.clone())), home);
+        std::fs::create_dir_all(home.join("Documents")).unwrap();
+        assert_eq!(copy_base(Some(home.clone())), home.join("Documents"));
+        assert_eq!(copy_base(None), std::env::temp_dir());
+        std::fs::remove_dir_all(&home).ok();
     }
 
     #[test]

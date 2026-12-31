@@ -77,6 +77,8 @@ fn momentum_convection(turbulent: bool) -> crate::ops::Convection {
 
 pub struct FvSolver {
     pub flow: Simple,
+    /// What the last restart did when the turbulence model had been changed since the file was written (words for the run's notes; empty otherwise).
+    pub handover_notes: Vec<String>,
     region: String,
     /// The tree node of the region's physics ("physics/Fluid"), for the fixes of errors.
     physics_node: String,
@@ -140,6 +142,8 @@ pub struct FvSolver {
     own_numerics: Option<OwnNumerics>,
     /// The cells that limit a time step ([`crate::scale_resolving::away_from_walls`]), once asked for.
     limiting: std::sync::OnceLock<Vec<bool>>,
+    /// An LES resolves the eddies in the thin cells at walls too: they count for its Courant number.
+    les: bool,
     /// The physics' fires, if it has any ([`crate::fire`]).
     fire: Option<crate::fire::FireRun>,
     /// The reactions of the gas mixture, if it has any ([`crate::combustion`]).
@@ -1524,6 +1528,7 @@ impl FvSolver {
         // the solar load: the sun on the walls, with the shadows of the model's own walls
         let solar = crate::solar::SolarRun::build(&flow, phys, &patch_boundary, heat.rho_cp, &pnode)?;
         let mut s = FvSolver {
+            handover_notes: Vec::new(),
             flow,
             region: region.into(),
             physics_node: pnode.clone(),
@@ -1557,6 +1562,7 @@ impl FvSolver {
             time_scheme: crate::ops::TimeScheme::Bdf2,
             own_numerics: None,
             limiting: Default::default(),
+            les: matches!(model, Some(crate::turbulence::Model::Les(_))),
             fire,
             reactions,
             ventilation,
@@ -2085,6 +2091,7 @@ impl Checkpointable for FvSolver {
                 fields.push((f.name.clone(), f));
             }
             w.f64s("nut", t.nut());
+            w.str("turbulence.layout", &t.layout());
             for (name, v) in t.model.state() {
                 w.f64s(name, v);
             }
@@ -2192,20 +2199,29 @@ impl Checkpointable for FvSolver {
                 f.old_old = opt(r, &format!("{name}.old_old"))?;
             }
         }
+        // the turbulence model of the restart file is the case's, or the case's was changed since
+        // (stop, change the model, continue): then its fields are estimated from the file's
+        let mut switched = false;
+        let nu = self.flow.settings.nu;
         if let Some(t) = self.flow.turbulence.as_mut() {
-            for f in t.model.fields_mut() {
-                let name = f.name.clone();
-                r.f64s_into(&name, &mut f.cells)?;
-                r.f64s_into(&format!("{name}.boundary"), &mut f.boundary)?;
-                f.old = opt(r, &format!("{name}.old"))?;
-                f.old_old = opt(r, &format!("{name}.old_old"))?;
-            }
-            r.f64s_into("nut", t.model.nut_mut())?;
-            // (checkpoints written before a model had this state start it afresh)
-            for (name, v) in t.model.state_mut() {
-                if r.has(name) {
-                    r.f64s_into(name, v)?;
+            if t.same_layout(r) {
+                for f in t.model.fields_mut() {
+                    let name = f.name.clone();
+                    r.f64s_into(&name, &mut f.cells)?;
+                    r.f64s_into(&format!("{name}.boundary"), &mut f.boundary)?;
+                    f.old = opt(r, &format!("{name}.old"))?;
+                    f.old_old = opt(r, &format!("{name}.old_old"))?;
                 }
+                r.f64s_into("nut", t.model.nut_mut())?;
+                // (checkpoints written before a model had this state start it afresh)
+                for (name, v) in t.model.state_mut() {
+                    if r.has(name) {
+                        r.f64s_into(name, v)?;
+                    }
+                }
+            } else {
+                switched = true;
+                self.handover_notes = t.hand_over(r, nu)?;
             }
         }
         if let Some(c) = self.cht.as_mut() {
@@ -2266,7 +2282,9 @@ impl Checkpointable for FvSolver {
         self.flow.sync_turbulence_viscosity();
         if let Some(t) = self.flow.turbulence.as_mut() {
             t.refresh_wall(&self.flow.m, &self.flow.u, nu);
-            t.load(r)?;
+            if !switched {
+                t.load(r)?;
+            }
         }
         self.sync_fields();
         Ok(())
@@ -2411,6 +2429,9 @@ impl Solver for FvSolver {
             Some(t) => t.time,
             None => self.steps as f64,
         }
+    }
+    fn take_load_notes(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.handover_notes)
     }
     fn max_dt(&self) -> Option<f64> {
         self.sliding.as_ref().map_or(self.auto_dt, |s| s.max_dt(self.auto_dt))
@@ -2623,7 +2644,7 @@ impl Solver for FvSolver {
         self.transient.then(|| self.flow.courant_stats(dt))
     }
     fn limiting_courant(&self, dt: f64) -> Option<fluidcraft_case::solver::LimitingCourant> {
-        let away = || self.limiting.get_or_init(|| crate::scale_resolving::away_from_walls(&self.flow.m.mesh, &self.flow.wall_faces()));
+        let away = || self.limiting.get_or_init(|| crate::scale_resolving::limiting_cells(&self.flow.m.mesh, &self.flow.wall_faces(), self.les));
         self.transient.then(|| crate::scale_resolving::limiting_courant(&self.flow.m, &self.flow.flux, dt, away())).flatten()
     }
     fn courant_spot(&self, dt: f64) -> Option<fluidcraft_case::solver::CourantSpot> {
