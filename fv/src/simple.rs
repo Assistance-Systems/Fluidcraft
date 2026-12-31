@@ -91,6 +91,10 @@ const SURPLUS_LIFE: f64 = 0.05;
 /// that time.
 const MISMATCHED: f64 = 0.3;
 
+/// A face where one cell takes less than this share of the way between the two centres gives both its
+/// cells a Green-Gauss pressure gradient ([`Simple::pressure_gradient`]).
+const GREEN_GAUSS_BELOW: f64 = 0.1;
+
 /// The life of the surplus in every cell (see [`Simple::old_share`]).
 pub(crate) fn surplus_life(m: &FvMesh) -> Vec<f64> {
     m.mismatch().iter().map(|x| (x / MISMATCHED).clamp(SURPLUS_LIFE, 1.0)).collect()
@@ -946,7 +950,27 @@ impl Simple {
     /// Pressure gradient for the momentum equation: least squares. (The conservative
     /// skew-corrected Green–Gauss gradient diverged on triangles; see the notes in VALIDATION.md.)
     fn pressure_gradient(&self) -> Vec<V3> {
-        grad::least_squares(&self.m, &self.p)
+        let mut g = grad::least_squares(&self.m, &self.p);
+        // At a face where one cell takes under a tenth of the way between the centres (the top of a crushed
+        // stack under a core cell, [`ops::LOPSIDED`] and a little beyond) the least-squares gradient of the
+        // pressure takes the thin cell's value as one of the core cell's neighbours, a hundred times
+        // nearer than the rest and weighted so. A flux through the face moves the pressure of the stack,
+        // the pressure moves the core cell's velocity through that gradient, and the velocity moves the
+        // flux: the loop doubled the flux through the face at every outer iteration (a wing's trailing
+        // edge from the third iteration, a car's roof edges; steady runs broke down at step 30 to 60,
+        // 2026-12-31). The two cells' gradients come from the sum of the pressure on their faces instead.
+        if self.m.weight.iter().take(self.m.n_internal()).any(|&w| w < GREEN_GAUSS_BELOW || w > 1.0 - GREEN_GAUSS_BELOW) {
+            let gg = grad::green_gauss(&self.m, &self.p);
+            let (own, nb) = (self.m.mesh.owner(), self.m.mesh.neighbour());
+            for f in 0..self.m.n_internal() {
+                let w = self.m.weight[f];
+                if w < GREEN_GAUSS_BELOW || w > 1.0 - GREEN_GAUSS_BELOW {
+                    g[own[f]] = gg[own[f]];
+                    g[nb[f]] = gg[nb[f]];
+                }
+            }
+        }
+        g
     }
 
     /// The sources' forces that act through the faces
