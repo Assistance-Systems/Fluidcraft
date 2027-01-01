@@ -9,8 +9,15 @@ format or the command layer. The Windows package carries the newest version's no
 
 ## [Unreleased]
 
+## [0.14.1] – 2027-01-02
+
+A correction release for 0.14.0 and a gate that every release must pass. **Known limits:** steady runs with prism layers at sharp edges (a wing's trailing edge, the roof edge of a car) can still make the solver unstable: a run that breaks down in the first hundred iterations is this. *Thin-layer pressure gradient* (`thin_layer_gradient`, see below) stops the break-down in the cases we know, but it is **off by default** because it can give a wrong drag on smooth bodies; switch it on for a run that fails this way and compare the drag with a run without layers. The new K-cycle for the pressure solver is off by default too, and not validated.
+
 ### Fixed
 
+- **Cells with fewer than four faces keep the centroid of their pyramids** (`mesh/src/geom.rs`): a DrivAer mesh that ran on 0.13.x failed in 0.14.0 on such cells. (#115)
+- **Examples are copied to the home folder when there is no Documents folder.** (#117)
+- **Tutorial 1: the automatic mesh makes a thin first cell for the transition model**, as the text says. (#118)
 - **An LES counts the thin cells at walls for its Courant number.** The largest Courant number a run in time shows, its advice afterwards and adaptive time steps left out the cells at walls (those closer than their own longest edge). That is right for RANS, where the flow goes along thin wall cells, but a wall-resolved LES has its eddies there, and a mesh with finer streamwise cells at the wall than away from it could run above Courant 1 there unnoticed. The automatic LES time step already used every cell; now the reported and adaptive Courant number does too. DES keeps the rule (its attached layers are RANS).
 
 ### Added

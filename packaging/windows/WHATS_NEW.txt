@@ -1,66 +1,43 @@
-FluidCraft 0.14.0  (29 December 2026)
+FluidCraft 0.14.1  (2 January 2027)
 ====================================
 
-Available in this alpha
------------------------
-- Fidelity sizes finite-volume runs. Draft, Standard and Final set the cell sizes of
-  an automated mesh and when a steady run stops. A new wind tunnel starts at Draft.
-- Before you press Run, Studio shows what the run costs: cells, memory, time and
-  device. After it, the answer stands above the simulation tree: the drag, the force
-  and whether they have settled, with a button to run again at the next fidelity.
-- Advancing layers, a mesher for parts with sharp edges, as a fourth choice in the
-  automated mesh's "Mesher" row. Prism layers fan round every edge and cap every corner.
-- The flow inside your parts: pipes, ducts, valves, manifolds and tanks. Set a region's
-  "Where the fluid is" to "Inside the parts"; the new "Flow inside a part" card makes
-  a case that is ready to run, with the pressure drop as its answer.
-- Boundary values as functions of position and time, and conditions in expressions.
-- Heat between solids that touch, with the resistance of the joint.
-- Trees, hedges and forests, wind comfort round buildings, and gusts in the wind of the
-  lattice Boltzmann solver. Walls in that solver take the friction of the law of the wall
-  and can be rough or move (the road under a car, its wheels, a belt).
-- New cases take 3MF and STEP files as well as STL. A report added after a run has its
-  value at once. Three more examples on the start page.
-- Validation against measurements: a car, simple shapes, a building and a wing section,
-  and parts that turn (a disk, a stirred tank, a propeller, a fan and a turbine).
-  The validation ledger tells which cases are verified and which still need a run.
-
-Changed
--------
-- Forces from a lattice run at a Reynolds number of 500 000 or more change, most of all
-  the drag of rough bodies, because the walls now take the friction of the law of the
-  wall. Rerun such cases from 0.13.0 or earlier.
-- The sides of a lattice tunnel lie where the domain has them, whatever the cells.
-- "Import STL..." is now called "Import part...".
-
-Corrected in this version
--------------------------
-Runs that were lost, or gave wrong answers without a word, in cases that ordinary use
-meets. Rerun finite-volume cases from 0.13.0 or earlier if they match one of these:
-- Laminar runs in time on the default mesh of a car, a wing, a cube or a slanted plate
-  no longer blow up in the first steps, and take the time step the flow asks for.
-- About 50 settings that a solver does not use are named before the run, with a change
-  that puts it right, instead of doing nothing or stopping after "ready to run".
-- Dust, sand and bubbles in a mixture, and thick liquids with a free surface, move at
-  the right speed. A closed outlet is a wall, and what comes in is as warm as its
-  inlet says. Heat and friction at very hot or cold walls are right.
-- Free-surface runs reckon with cells that slant. A body that gains or loses speed in
-  water feels the right force on overset meshes. A launched boat starts where the
-  launch leaves it.
-- A run that is stopped and resumed gives what it would have given without the stop.
-- Small eddies keep more of their energy in large eddy simulation.
-- A slice of a fan or a stirrer between rotational periodic sides gives what the whole
-  machine gives.
-- Two runs at once share the computer, and two programs that save the same file at the
-  same moment no longer get in each other's way.
-- On Linux, Studio names a missing keyboard library (libxkbcommon-x11) and the command
-  that installs it, instead of crashing at start.
+A correction release for 0.14.0. Read "Known limits" before you run a car or a wing
+with prism layers.
 
 Known limits
 ------------
-- The Windows package is tested on a real PC. The Linux and macOS packages are built
-  but have not been run on real machines by the author.
-- Advancing layers are new: compare a result such as drag with the standard mesh.
-- Not part of this release: smoke, gas, heat and fires in the lattice solver, and the
-  LES backward-step case.
+- Steady runs with prism layers at sharp edges (a wing's trailing edge, the roof edge
+  of a car) can still make the solver unstable. Such a run breaks down in the first
+  hundred iterations or so. This was so in 0.13.x and 0.14.0 too.
+- A new setting, "Thin-layer pressure gradient", stops the break-down in the cases we
+  know (a wing with a sharp trailing edge, a car with 1.3 million cells). It is OFF by
+  default, because it can give a wrong drag on smooth bodies. Switch it on for a run
+  that fails this way, and compare the drag with a run without prism layers.
+- Linux and macOS packages are built but have not been run on real machines by the
+  author. The Windows package has had the most testing.
 
-The full list is in CHANGELOG.md.
+New in this version
+-------------------
+- Stop a run, change the turbulence model and continue: velocity and pressure carry
+  over, and the new model's fields are estimated from the old ones. The run says what
+  it estimated. A switch can still diverge; continue from the earlier restart file.
+- A transient run on the density-based solver starts gently by itself at Mach 5 and
+  above, where a uniform start at Mach 10 used to diverge.
+- A stability gate runs typical shapes on automated meshes for at least 150 steps
+  before every release (docs/stability-gate.md).
+- The finite-volume solver on the graphics card handles larger meshes (face vectors are
+  bound plane by plane). An example of the LES of the backward-facing step on the graphics card is added; its
+  results are not validated yet.
+- A K-cycle for the CPU pressure solver exists as an option. It is off by default.
+- The 3D dam break against a box (MARIN, Kleefsman) is a validation case, partial:
+  the water reaches the probes on time, and the pressures on the box are below the
+  measured ones on the coarser meshes. The case is marked partial in VALIDATION.md.
+
+Corrected in this version
+-------------------------
+- A DrivAer mesh that ran in 0.13.x failed in 0.14.0 on cells with fewer than four
+  faces. It runs again.
+- A large eddy simulation counts the thin cells at walls in its Courant number and in
+  adaptive time steps.
+- Examples are copied to the home folder when there is no Documents folder.
+
