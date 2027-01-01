@@ -349,7 +349,6 @@ impl Panel<'_> {
                     if let Some(v) = self.num_box(ui, &k("shape.flame_height"), label, *flame_height, "m", Dim::LENGTH, 90.0, "Heskestad's") {
                         self.change(&k("shape.flame_height"), json!(v));
                     }
-                    ui.weak("m");
                     if flame_height.is_some() && ui.small_button("Heskestad's").on_hover_text("The mean flame height at the peak, L = 0.235 Q^(2/5) − 1.02 D").clicked() {
                         self.change(&k("shape.flame_height"), Value::Null);
                     }
@@ -369,7 +368,6 @@ impl Panel<'_> {
             if let Some(v) = self.num_box(ui, key, label, Some(r.value), unit, dim, 90.0, "") {
                 self.change(key, json!(v));
             }
-            crate::app::unit_after(ui, unit);
             let explain = r.explain(label.trim());
             if r.is_auto() && !r.locked {
                 ui.weak("Auto").on_hover_text(explain);

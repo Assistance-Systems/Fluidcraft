@@ -50,7 +50,6 @@ impl Panel<'_> {
             if let Some(v) = self.num_box(ui, "target_mass_flow", "Target mass flow", b.target_mass_flow, "kg/s", Dim::MASS_FLOW, 90.0, "the pressure decides") {
                 self.change("target_mass_flow", json!(v));
             }
-            ui.weak("kg/s");
             if b.target_mass_flow.is_some() && ui.small_button("No target").on_hover_text("The pressure above decides the flow again").clicked() {
                 self.change("target_mass_flow", Value::Null);
             }

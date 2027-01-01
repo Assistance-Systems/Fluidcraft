@@ -49,7 +49,8 @@ wall to close it. *Around the parts* takes you back; the lids stay until you tak
 {"command": "part.surface.close_openings", "part": "Pipe", "remove": true}
 ```
 
-`template.apply` starts a new case, `region.set` moves the fluid of the case you have. `region.inside`
+`template.apply` starts a new case, whose run ends when the pressure drop stands still. `region.set`
+moves the fluid of the case you have. `region.inside`
 lists the openings (surface, boundary, middle, normal, area, hydraulic diameter) and the size of the
 fluid. **In the case file** the region has `domain = { fluid = "inside" }`, and the
 part's lids are one of its `surface_ops`: `{ op = "close_openings", name = "Opening" }`.

@@ -85,7 +85,13 @@ impl LengthUnit {
     /// exports are usually in millimetres, so a part larger than 20 units is taken to be in
     /// mm, else in m.
     pub fn guess(largest: f64) -> LengthUnit {
-        if largest > 20.0 {
+        LengthUnit::guess_beyond(largest, 20.0)
+    }
+
+    /// [`LengthUnit::guess`] for a part that may be `metres` large: mm for one larger than as many of
+    /// its units, else m.
+    pub fn guess_beyond(largest: f64, metres: f64) -> LengthUnit {
+        if largest > metres {
             LengthUnit::Mm
         } else {
             LengthUnit::M
@@ -600,7 +606,7 @@ pub fn planning<T>(f: impl FnOnce() -> T) -> T {
 }
 
 /// Whether this thread plans a study ([`planning`]).
-pub(crate) fn is_planning() -> bool {
+pub fn is_planning() -> bool {
     PLANNING.with(Cell::get)
 }
 
@@ -1042,7 +1048,8 @@ fn discrete(part: &str, file: &Path, unit: LengthUnit, solid: Option<&str>) -> R
         }
         "step" | "stp" => {
             // a CAD file: SolidCraft reads it and exports its bodies with their faces' names
-            solidcraft::cli().map_err(|e| format!("{}: a STEP file is read through SolidCraft, and {e}", file.display()))?;
+            let without = "FluidCraft reads STEP files through SolidCraft. Without it, save the part as STL or 3MF in your CAD program and import that file";
+            solidcraft::cli().map_err(|e| format!("{}: {without}. {e}", file.display()))?;
             for b in solidcraft::rebuild(file, &BTreeMap::new())? {
                 s.append(body_surface(part, &b.body, &b.face_names));
             }
@@ -1117,9 +1124,7 @@ pub fn resolve_paths(parts: &mut [Part], base: &Path) {
             PartSource::Discrete { file, .. } | PartSource::Buildings { file, .. } => file,
             _ => continue,
         };
-        if path.is_relative() && !path.as_os_str().is_empty() {
-            *path = base.join(&*path);
-        }
+        crate::case::from_folder(base, path);
     }
 }
 
@@ -1498,8 +1503,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Without SolidCraft a STEP part says that SolidCraft reads it, and why SolidCraft was not
-    /// found; a file of another kind says what FluidCraft reads. Needs no SolidCraft.
+    /// Without SolidCraft a STEP part says that SolidCraft reads it, what works without, and why SolidCraft
+    /// was not found; a file of another kind says what FluidCraft reads. Needs no SolidCraft.
     #[test]
     fn a_part_file_says_what_reads_it() {
         let _env = solidcraft::lock_cli_env();
@@ -1509,7 +1514,8 @@ mod tests {
         let part = |file: &str| Part { name: "P".into(), source: PartSource::Discrete { file: file.into(), unit: LengthUnit::M, solid: None }, placement: Placement::default(), surface_ops: vec![], feature_angle: auto_feature_angle() };
         for file in ["bracket.step", "BRACKET.STP"] {
             let e = part(file).surface(&base).unwrap_err();
-            assert!(e.contains("a STEP file is read through SolidCraft") && e.contains(solidcraft::CLI_ENV), "{e}");
+            assert!(e.contains("reads STEP files through SolidCraft") && e.contains(solidcraft::CLI_ENV), "{e}");
+            assert!(e.contains("save the part as STL or 3MF"), "what works without it: {e}");
         }
         let e = part("x.iges").surface(&base).unwrap_err();
         assert!(e.contains("FluidCraft reads STL, 3MF and STEP files, not .iges"), "{e}");

@@ -1,0 +1,50 @@
+# Validation case definition. Read by `cargo xtask validate` and `cargo xtask catalog`.
+id = "fv-rectangular-wing"
+title = "Lift and drag of a rectangular wing with a span of 6 chords (Jacobs 1931)"
+
+[harness]
+solver = "fv"
+status = "partial"
+work_package = "VAL-04"
+tests = "A long wing in the wind tunnel template as a user gets it: the automated mesh, whose cells go by the wing's thickness, with its wall layers, k-omega SST, steady; the lift and the drag of the whole wing, tips included, at 4, 8 and 12 degrees"
+doc = ""
+runner = "cargo-test"
+
+[[harness.run]]
+grid = "geometry"
+tier = "quick"
+package = "fluidcraft-api"
+test = "bodies_in_the_wind"
+filter = "the_bodies_are_those_that_were_measured"
+
+[[harness.run]]
+grid = "8-degrees"
+tier = "standard"
+package = "fluidcraft-api"
+test = "bodies_in_the_wind"
+filter = "a_wing_of_six_chords_at_eight_degrees"
+ignored = true
+
+[[harness.run]]
+grid = "4-degrees"
+tier = "full"
+package = "fluidcraft-api"
+test = "bodies_in_the_wind"
+filter = "a_wing_of_six_chords_at_four_degrees"
+ignored = true
+
+[[harness.run]]
+grid = "12-degrees"
+tier = "full"
+package = "fluidcraft-api"
+test = "bodies_in_the_wind"
+filter = "a_wing_of_six_chords_at_twelve_degrees"
+ignored = true
+
+[setup]
+geometry = "a rectangular wing with a chord of 1 m, a span of 6 m, the section NACA 0012 and square tips, its nose turned up by the angle"
+wind = "47.2 m/s, Reynolds number 3.23 million on the chord, 1 % turbulence"
+domain = "as the wind tunnel template makes it: 2 spans before, beside, over and under the wing, 6 behind"
+models = "k-omega SST, steady (SIMPLEC, second order)"
+mesh = "the automated mesh at its own sizes: base 1.2 m, 37.5 mm on the wing and down to 9.4 mm where it curves, 0.3 m in the wake, 12 wall layers"
+measured = "lift and drag coefficients on the wing's area, 6 m2"

@@ -796,6 +796,9 @@ impl FieldSource for TwoPhase {
             if !t.wall.faces.is_empty() {
                 v.push(f("Wall y+", "", 1));
             }
+            if t.curvature.is_some() {
+                v.push(f("Curvature correction factor", "", 1));
+            }
             v
         }))
         .chain(self.zone_field_names().into_iter().map(|(n, u, k)| f(n, u, k)))
@@ -850,6 +853,7 @@ impl FieldSource for TwoPhase {
             "Turbulent viscosity" => self.turbulence.as_ref().map(|t| Cow::Borrowed(t.nut())),
             "Turbulent kinetic energy" => self.turbulence.as_ref().and_then(|t| t.k()).map(Cow::Borrowed),
             "Wall y+" => self.wetted_wall_y_plus_cells().map(Cow::Owned),
+            "Curvature correction factor" => self.turbulence.as_ref().and_then(|t| t.curvature.as_ref()).map(|c| Cow::Borrowed(&c.factor[..])),
             _ if name.starts_with("Volume fraction of ") => {
                 let mp = self.multiphase.as_ref()?;
                 let k = mp.index(name.strip_prefix("Volume fraction of ")?)?;
@@ -1367,7 +1371,7 @@ impl Solver for FreeSurfaceRun {
     /// The physics zones' figures (pressure drops, drag and lift of nets, thrust and torque of
     /// disks), the surface tension's and the rotating zones' (each zone's treatment and liquid
     /// share, each rotor's torque and power in each fluid, a sliding zone's turn and interfaces),
-    /// for the output window.
+    /// and where the curvature correction damps or raises the turbulence, for the output window.
     fn report_lines(&self) -> Vec<String> {
         let mut v = self.solver.zone_report_lines();
         v.extend(self.solver.surface_tension_report());
@@ -1380,6 +1384,7 @@ impl Solver for FreeSurfaceRun {
         if let Some(sl) = &self.sliding {
             v.extend(sl.report_lines(&self.solver, self.last.dt));
         }
+        v.extend(self.solver.turbulence.as_ref().and_then(|t| t.curvature.as_ref()).map(|c| c.summary()));
         v
     }
 }

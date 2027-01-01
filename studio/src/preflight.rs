@@ -196,11 +196,11 @@ fn level_tip(l: Level, fv: bool) -> String {
     let sets = if fv {
         let cells = match l {
             Level::Draft => "Cells twice the Standard size",
-            Level::Standard => "A base size of a quarter of the part's length",
+            Level::Standard => "A base size of a fifth of the part's length",
             Level::Final => "Cells half the Standard size",
         };
         format!(
-            "{cells}. A steady run stops when the drag stays within {} % over 100 iterations, after {} at most; one in time after {} flow-throughs.",
+            "{cells}. A steady run stops when the drag stays within {} % over 100 iterations and the rest of the force stands still too, after {} at most; one in time after {} flow-throughs.",
             l.settles_within() * 100.0,
             l.iterations(),
             l.flow_throughs()
@@ -260,10 +260,10 @@ pub const OUT_OF_DATE: &str = "mesh.out_of_date";
 /// Draft level, shown here in plain text, a warning above it.
 const LATTICE_UNDER_RESOLVED: &str = "bp.mesh.lattice_under_resolved";
 
-/// True when the summary should be shown before the run: something is yellow, or the run is
+/// True when the summary should be shown before the run: something is yellow or red, or the run is
 /// long.
 pub fn needs_summary(issues: &[CaseIssue], cost: Option<&Cost>) -> bool {
-    issues.iter().any(|i| i.severity == fluidcraft::case::Severity::Warning || i.rule == OUT_OF_DATE) || cost.is_some_and(Cost::wants_a_look)
+    issues.iter().any(|i| i.severity != fluidcraft::case::Severity::Info || i.rule == OUT_OF_DATE) || cost.is_some_and(Cost::wants_a_look)
 }
 
 /// The summary window. Returns what the user picked.
@@ -465,6 +465,15 @@ mod tests {
             })
             .drop_without_applying_deltas();
         }
+    }
+
+    /// An error that only the check before a run finds, such as a mesh too large for the memory, is not passed by.
+    #[test]
+    fn what_keeps_a_run_from_starting_is_shown_before_it() {
+        let shown = |i: CaseIssue| needs_summary(&[i], None);
+        let node = "meshes/Automated";
+        assert!(shown(CaseIssue::error(node, "too large")) && shown(CaseIssue::warning(node, "large")));
+        assert!(!shown(CaseIssue::info(node, "a tip")) && shown(CaseIssue::info(node, "an old mesh").rule(OUT_OF_DATE)));
     }
 
     #[test]

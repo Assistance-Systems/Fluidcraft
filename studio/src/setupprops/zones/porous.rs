@@ -77,11 +77,9 @@ impl Panel<'_> {
                                 if let Some(v) = self.num_box(ui, &format!("model.fit.points.{i}.0"), "velocity", Some(pt[0]), "m/s", Dim::NONE, 60.0, "") {
                                     self.change(&format!("model.fit.points.{i}.0"), json!(v));
                                 }
-                                ui.weak("m/s");
                                 if let Some(v) = self.num_box(ui, &format!("model.fit.points.{i}.1"), "pressure drop", Some(pt[1]), "Pa", Dim::NONE, 60.0, "") {
                                     self.change(&format!("model.fit.points.{i}.1"), json!(v));
                                 }
-                                ui.weak("Pa");
                                 if points.len() > 1 && ui.small_button("✕").on_hover_text("Remove this point").clicked() {
                                     self.change(&format!("model.fit.points.remove.{i}"), Value::Null);
                                 }
@@ -129,11 +127,11 @@ impl Panel<'_> {
                 if matches!(z.shape, ZoneShape::Cylinder { .. }) {
                     crate::app::field(ui, "Net layer thickness");
                     crate::app::in_row(ui, |ui| {
-                        if let Some(v) = self.num_box(ui, "model.thickness", "net layer thickness", n.thickness, "m", Dim::LENGTH, 70.0, "3 cells") {
+                        if let Some(v) = self.num_box(ui, "model.thickness", "net layer thickness", n.thickness, "m", Dim::LENGTH, 70.0, "automatic") {
                             self.change("model.thickness", json!(v));
                         }
                         if n.thickness.is_none() {
-                            ui.weak("automatic: three cells of the mesh at the net");
+                            ui.weak("three cells of the mesh at the net");
                         } else if ui.small_button("Automatic").clicked() {
                             self.change("model.thickness", Value::Null);
                         }

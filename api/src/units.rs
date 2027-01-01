@@ -62,7 +62,7 @@ fn describe(s: &Session) -> Value {
         "case": case.as_ref().map(|c| json!({ "preset": c.preset_name(), "by_quantity": c.by_quantity })),
         "quantities": rows,
         "presets": PRESETS,
-        "note": "Values are stored, journaled and returned in SI; the units here only change what Studio, report values, plots and the HTML report show, and what a bare number typed in a field means.",
+        "note": "Values are stored, journaled and returned in SI; the units here only change what Studio, report values, the words on what was changed between runs, a study's values and results, plots, pictures and the HTML report show, and what a bare number typed in a field means.",
     })
 }
 

@@ -1106,6 +1106,27 @@ impl Solver {
         self.dst.assign(&self.src);
     }
 
+    /// Add the velocity that `f` gives at each cell centre (lattice units) to a flow in equilibrium, which every run starts
+    /// with. Solid cells are left alone.
+    pub fn stir(&mut self, f: impl Fn(V3) -> [f64; 3] + Sync) {
+        let (g, lat, flags, inc) = (self.grid, self.lat, &self.flags, self.relax.inc);
+        self.src.fill_cells(lat.q, |idx, cell| {
+            if is_solid(flags[idx]) {
+                return;
+            }
+            let c = g.coords3(idx);
+            let more = f(g.center(c[0], c[1], c[2]));
+            let (rho, was) = k64::moments(lat.c, cell, inc);
+            let is: [f64; 3] = std::array::from_fn(|a| was[a] + more[a]);
+            let rho = if inc { 1.0 } else { rho };
+            let at = |i: usize, u: [f64; 3]| lat.geq64(i, 0.0, rho, u, u[0] * u[0] + u[1] * u[1] + u[2] * u[2]);
+            for (i, x) in cell.iter_mut().enumerate() {
+                *x += at(i, is) - at(i, was);
+            }
+        });
+        self.dst.assign(&self.src);
+    }
+
     /// Density and velocity at a physical point by trilinear interpolation (lattice units).
     /// Points outside the grid take the nearest boundary value. Solid cells count as fluid at
     /// rest for the velocity (no slip) and are left out of the density.

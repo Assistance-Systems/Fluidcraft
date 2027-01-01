@@ -518,6 +518,7 @@ impl MeshScene {
     fn colour_bar(&self, ui: &egui::Ui, rect: Rect, painter: &egui::Painter, scale: &Scale) {
         let (w, h) = (180.0f32, 10.0f32);
         let bar = Rect::from_min_size(rect.right_bottom() + Vec2::new(-w - 16.0, -h - 30.0), Vec2::new(w, h));
+        plate(ui, painter, Rect::from_min_max(bar.min - Vec2::new(8.0, 20.0), bar.max + Vec2::new(8.0, 20.0)));
         let mut mesh = egui::Mesh::default();
         let n = 32;
         for i in 0..n {
@@ -951,21 +952,16 @@ impl MeshScene {
         // axis labels
         let col = ui.visuals().text_color();
         let o = rect.left_bottom() + Vec2::new(24.0, -24.0);
+        plate(ui, painter, Rect::from_min_max(o + Vec2::new(-12.0, -52.0), o + Vec2::new(46.0, 10.0)));
         painter.arrow(o, Vec2::new(28.0, 0.0), Stroke::new(1.5, col));
         painter.arrow(o, Vec2::new(0.0, -28.0), Stroke::new(1.5, col));
         painter.text(o + Vec2::new(34.0, 0.0), egui::Align2::LEFT_CENTER, AXIS[h], egui::FontId::proportional(12.0), col);
         painter.text(o + Vec2::new(0.0, -34.0), egui::Align2::CENTER_BOTTOM, AXIS[v], egui::FontId::proportional(12.0), col);
         let weak = ui.visuals().weak_text_color();
-        let font = egui::FontId::proportional(12.0);
-        painter.text(rect.right_top() + Vec2::new(-8.0, 8.0), egui::Align2::RIGHT_TOP, format!("{} cells in view", fmt_count(in_view)), font.clone(), weak);
-        let mut y = 24.0;
-        if let Some(note) = edge_note(self.edges || self.layers.iter().any(|l| l.shown && l.style == Style::Edges), small, over) {
-            painter.text(rect.right_top() + Vec2::new(-8.0, y), egui::Align2::RIGHT_TOP, note, font.clone(), weak);
-            y += 16.0;
-        }
-        if let Some(note) = self.bad_note(&paints) {
-            painter.text(rect.right_top() + Vec2::new(-8.0, y), egui::Align2::RIGHT_TOP, note, font, ui.visuals().text_color());
-        }
+        let mut notes = vec![(format!("{} cells in view", fmt_count(in_view)), weak)];
+        notes.extend(edge_note(self.edges || self.layers.iter().any(|l| l.shown && l.style == Style::Edges), small, over).map(|n| (n, weak)));
+        notes.extend(self.bad_note(&paints).map(|n| (n, col)));
+        write_notes(ui, painter, rect, notes);
         if let Some(sc) = &scale {
             self.colour_bar(ui, rect, painter, sc);
         }
@@ -1110,33 +1106,26 @@ impl MeshScene {
             }
         }
 
-        let font = egui::FontId::proportional(12.0);
         let weak = ui.visuals().weak_text_color();
         let faces = order.iter().filter(|o| !o.2).count();
-        painter.text(rect.right_top() + Vec2::new(-8.0, 8.0), egui::Align2::RIGHT_TOP, format!("{} boundary faces", fmt_count(faces)), font.clone(), weak);
-        let mut y = 24.0;
+        let mut notes = vec![(format!("{} boundary faces", fmt_count(faces)), weak)];
         if self.edges && !edges {
-            painter.text(
-                rect.right_top() + Vec2::new(-8.0, y),
-                egui::Align2::RIGHT_TOP,
-                format!("edges left out above {} faces: hide some kinds in the legend", fmt_count(MAX_3D_EDGES)),
-                font.clone(),
-                weak,
-            );
-            y += 16.0;
+            notes.push((format!("edges left out above {} faces: hide some kinds in the legend", fmt_count(MAX_3D_EDGES)), weak));
         }
         if let Some(mut note) = self.bad_note(&paints) {
             let (n, drawn): (usize, usize) = paints.iter().filter_map(|p| p.bad.as_deref()).fold((0, 0), |(n, d), b| (n + b.count, d + b.drawn));
             if drawn < n {
                 note += &format!(": the worst {} drawn whole", fmt_count(drawn));
             }
-            painter.text(rect.right_top() + Vec2::new(-8.0, y), egui::Align2::RIGHT_TOP, note, font, ui.visuals().text_color());
+            notes.push((note, ui.visuals().text_color()));
         }
+        write_notes(ui, painter, rect, notes);
         if let Some(sc) = &colours {
             self.colour_bar(ui, rect, painter, sc);
         }
         // axis triad
         let o = rect.left_bottom() + Vec2::new(36.0, -36.0);
+        plate(ui, painter, Rect::from_center_size(o, Vec2::splat(70.0)));
         for (a, col) in [(0, Color32::from_rgb(230, 80, 80)), (1, Color32::from_rgb(80, 200, 100)), (2, Color32::from_rgb(90, 140, 255))] {
             let mut e = [0.0f32; 3];
             e[a] = 1.0;
@@ -1181,6 +1170,24 @@ fn fan(mesh: &mut egui::Mesh, scr: &[Pos2], col: Color32) {
     }
     for k in 1..scr.len().saturating_sub(1) as u32 {
         mesh.add_triangle(base, base + k, base + k + 1);
+    }
+}
+
+/// A plate for words over the mesh, whose cells can be as light as they are.
+fn plate(ui: &egui::Ui, painter: &egui::Painter, place: Rect) {
+    painter.rect_filled(place, 4.0, ui.visuals().window_fill.gamma_multiply(0.85));
+}
+
+/// What the view says of itself, line by line in its top right corner.
+fn write_notes(ui: &egui::Ui, painter: &egui::Painter, rect: Rect, notes: Vec<(String, Color32)>) {
+    let lines: Vec<_> = notes.into_iter().map(|(t, c)| (painter.layout_no_wrap(t, egui::FontId::proportional(12.0), c), c)).collect();
+    let size = lines.iter().fold(Vec2::ZERO, |s, (g, _)| Vec2::new(s.x.max(g.size().x), s.y + g.size().y));
+    let mut at = rect.right_top() + Vec2::new(-10.0, 10.0);
+    plate(ui, painter, Rect::from_min_size(at - Vec2::new(size.x, 0.0), size).expand(5.0));
+    for (g, c) in lines {
+        let line = g.size();
+        painter.galley(at - Vec2::new(line.x, 0.0), g, c);
+        at.y += line.y;
     }
 }
 

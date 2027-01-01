@@ -144,6 +144,11 @@ fn the_device_told_before_the_run_is_the_one_the_solver_takes() {
     for t in ["laminar", "k_omega_sst", "realizable_k_epsilon"] {
         set(&format!("a free surface, {t}"), &[("physics.set", sea(t))]);
     }
+    for corrected in ["k_omega_sst", "realizable_k_epsilon"] {
+        let correction = ("curvature_correction.set", json!({"physics": "Fluid", "on": true}));
+        set(&format!("curved streamlines, {corrected}"), &[("physics.set", json!({"name": "Fluid", "time": "steady", "turbulence": corrected})), correction.clone()]);
+        set(&format!("curved streamlines under a free surface, {corrected}"), &[("physics.set", sea(corrected)), correction]);
+    }
     set(
         "a free surface that damps the turbulence",
         &[("physics.set", sea("k_omega_sst")), ("free_surface_turbulence.set", json!({"physics": "Fluid", "interface_damping": true}))],
@@ -208,11 +213,22 @@ fn the_cells_planned_are_about_the_cells_made_also_round_a_slender_part() {
     execute(&mut s, "geometry.import", json!({"path": stl, "unit": "m"})).unwrap();
     execute(&mut s, "case.set", json!({"speed": 5.0, "out": dir.join("out")})).unwrap();
     let mesh = format!("meshes/{}", s.case.solver.mesh);
+    // (left to itself a part this thin has them)
+    execute(&mut s, "value.set", json!({"node": mesh, "field": "curvature", "value": "off"})).unwrap();
+    let mut without = 0.0;
     for base in [1.4, 1.6] {
         execute(&mut s, "value.set", json!({"node": mesh, "field": "base_size", "value": base})).unwrap();
         let planned = execute(&mut s, "mesh.status", json!({})).unwrap().json["planned_cells"].as_f64().unwrap();
         let made = execute(&mut s, "mesh.make", json!({})).unwrap().json["cells"].as_f64().unwrap();
-        assert!((0.6..1.6).contains(&(planned / made)), "base size {base}: planned {planned}, made {made}");
+        assert!((0.75..1.35).contains(&(planned / made)), "base size {base}: planned {planned}, made {made}");
+        without = made;
     }
+    // finer cells where the rod curves are most of a mesh that has them, and count too
+    execute(&mut s, "value.set", json!({"node": mesh, "field": "curvature", "value": 12})).unwrap();
+    execute(&mut s, "value.set", json!({"node": mesh, "field": "min_surface_size", "value": "5 cm"})).unwrap();
+    let planned = execute(&mut s, "mesh.status", json!({})).unwrap().json["planned_cells"].as_f64().unwrap();
+    let made = execute(&mut s, "mesh.make", json!({})).unwrap().json["cells"].as_f64().unwrap();
+    assert!((0.75..1.35).contains(&(planned / made)), "12 points per circle: planned {planned}, made {made}");
+    assert!(made > 1.5 * without, "12 points per circle: {made} cells, {without} without");
     std::fs::remove_dir_all(&dir).ok();
 }

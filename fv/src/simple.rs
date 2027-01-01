@@ -127,9 +127,10 @@ pub struct Settings {
     /// On by default since 2026-12-25; off, the solver takes the steps it took before.
     pub fresh_boundary: bool,
     /// Green-Gauss pressure gradient in the cells on either side of a face where one of them takes under a tenth of the
-    /// way between the centres (a crushed prism stack under a core cell: [`Simple::pressure_gradient`]). Off by default: it
-    /// keeps a run with prism layers of a hundredth of a millimetre at sharp edges from breaking down, but it makes the
-    /// force on smooth bodies with layers clearly wrong (a sphere's drag half of the right one).
+    /// way between the centres (a crushed prism stack under a core cell: [`Simple::pressure_gradient`]). Off by default:
+    /// runs with prism layers of a hundredth of a millimetre at sharp edges hold without it, as the cells of such a stack
+    /// take their gradients from what stands on their faces ([`grad::least_squares`]), and it makes the force on smooth
+    /// bodies with layers clearly wrong (a sphere's drag coefficient 0.055 against 0.126, on finer cells 0.033 against 0.259).
     pub thin_layer_gradient: bool,
 }
 
@@ -836,7 +837,8 @@ impl Simple {
     /// velocity, as the bottom of the boundary layer they are in, and recompute the fluxes; the cells,
     /// each with the wall's boundary face. They are so thin that the part of the starting flow that
     /// points through a curved wall there, a hundredth of its speed, took 1000 m²/s² of pressure to stop
-    /// in the first iteration, and that threw the cells above to hundreds of m/s.
+    /// in the first iteration, and that threw the cells above to hundreds of m/s. The turbulence near the
+    /// walls starts as in a boundary layer then too ([`Turbulence::start_near_walls`]).
     pub fn rest_crushed_cells(&mut self) -> Vec<(usize, usize)> {
         let crushed = self.crushed_cells();
         if !crushed.is_empty() {
@@ -844,43 +846,18 @@ impl Simple {
                 self.u.iter_mut().for_each(|u| u.cells[c] = u.boundary[b]);
             }
             self.update_flux_from_u();
+            if let Some(t) = self.turbulence.as_mut() {
+                t.start_near_walls();
+            }
         }
         crushed
     }
 
-    /// The cells between a no-slip wall and a lopsided face, each with the boundary face (index face −
-    /// internal faces) of the wall under it. From the face the way goes through the thin cell to the
-    /// face opposite and on until the wall; one that turns, or comes out in a thicker cell, was not in
-    /// a stack.
+    /// The cells between a no-slip wall and a lopsided face ([`FvMesh::crushed`]), each with the boundary
+    /// face (index face − internal faces) of the wall under it.
     fn crushed_cells(&self) -> Vec<(usize, usize)> {
-        let m = &self.m;
-        let (own, nb, sf, ni) = (m.mesh.owner(), m.mesh.neighbour(), m.mesh.face_areas(), m.n_internal());
-        let mut found = std::collections::BTreeMap::new();
-        for &top in &m.lopsided {
-            let mut cell = if m.weight[top] > 0.5 { own[top] } else { nb[top] };
-            let (mut above, mut stack) = (top, vec![]);
-            loop {
-                stack.push(cell);
-                // the cosine between the ways out of the cell through a face and through the one above
-                let out = |f: usize| if own[f] == cell { sf[f] } else { sf[f].map(|s| -s) };
-                let along = |f: usize| dot(out(f), out(above)) / (dot(sf[f], sf[f]) * dot(sf[above], sf[above])).sqrt();
-                let others = m.mesh.cell_faces(cell).iter().copied().filter(|&f| f != above);
-                let Some(below) = others.min_by(|&a, &b| along(a).total_cmp(&along(b))).filter(|&f| along(f) < -0.5) else { break };
-                if below >= ni {
-                    if self.kinds[m.face_patch[below - ni]] == TurbBc::Wall {
-                        found.extend(stack.iter().map(|&c| (c, below - ni)));
-                    }
-                    break;
-                }
-                // the next cell, and its share of the way between the two centres
-                let (next, share) = if own[below] == cell { (nb[below], m.weight[below]) } else { (own[below], 1.0 - m.weight[below]) };
-                if share > 2.0 / 3.0 || stack.contains(&next) {
-                    break;
-                }
-                (cell, above) = (next, below);
-            }
-        }
-        found.into_iter().collect()
+        let on_wall = |c: &&crate::CrushedCell| self.kinds[self.m.face_patch[c.under]] == TurbBc::Wall;
+        self.m.crushed().cells.iter().filter(on_wall).map(|c| (c.cell, c.under)).collect()
     }
 
     fn update_flux_from_u(&mut self) {
@@ -966,19 +943,21 @@ impl Simple {
         cells
     }
 
-    /// Pressure gradient for the momentum equation: least squares. (The conservative
-    /// skew-corrected Green–Gauss gradient diverged on triangles; see the notes in VALIDATION.md.)
+    /// Pressure gradient for the momentum equation: least squares, and in the cells of a crushed stack from what stands on
+    /// their faces ([`grad::least_squares`]). (The conservative skew-corrected Green–Gauss gradient diverged on triangles; see
+    /// the notes in VALIDATION.md.)
     fn pressure_gradient(&self) -> Vec<V3> {
         let mut g = grad::least_squares(&self.m, &self.p);
         // At a face where one cell takes under a tenth of the way between the centres (the top of a crushed
-        // stack under a core cell, [`ops::LOPSIDED`] and a little beyond) the least-squares gradient of the
+        // stack under a core cell, [`ops::LOPSIDED`] and a little beyond) a least-squares gradient of the
         // pressure weights the thin cell by its distance, as any neighbour, though the face it shares with
         // the core cell is a hundredth of the core cell's section. A flux through the face moves the pressure
         // of the stack, the pressure moves the core cell's velocity through that gradient, and the velocity
         // moves the flux: the loop doubled the flux through the face at every outer iteration (a wing's
         // trailing edge from the third iteration, a car's roof edges; steady runs broke down at step 30 to
-        // 60, 2026-12-31). The two cells' gradients come from the sum of the pressure on their faces instead,
-        // where the thin cell counts by its face.
+        // 60, 2026-12-31). With the cells of the stack taking what stands on their faces those runs hold. With
+        // the setting on, both cells of such a face take the sum of the pressure on their faces instead, where
+        // the thin cell counts by its face.
         let cells = if self.settings.thin_layer_gradient { self.green_gauss_cells() } else { Vec::new() };
         if !cells.is_empty() {
             let gg = grad::green_gauss(&self.m, &self.p);

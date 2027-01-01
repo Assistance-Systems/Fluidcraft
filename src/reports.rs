@@ -742,6 +742,36 @@ pub fn known_unit(field: &str) -> Option<&'static str> {
     })
 }
 
+/// Whether the values of `r`, one of `reports`, are temperatures ([`FieldRef::is_temperature`]): the average,
+/// lowest or highest of one in a place, or the mean, lowest or highest of such a report over a
+/// stretch of the run. An expression in kelvin may give a difference, and a standard deviation is
+/// one.
+pub fn gives_temperatures(reports: &[Report], r: &Report) -> bool {
+    use {SampleStat as Of, SurfaceStat as On, VolumeStat as In};
+    let mut r = r;
+    // (a loop of statistics has no value; no more steps than there are reports)
+    for _ in 0..=reports.len() {
+        if r.unit() != "K" {
+            return false;
+        }
+        let field = match &r.kind {
+            ReportKind::Volume { statistic: In::VolumeAverage | In::MassAverage | In::Minimum | In::Maximum, field, .. } => field,
+            ReportKind::Surface { statistic: On::AreaAverage | On::MassFlowAverage | On::Minimum | On::Maximum, field, .. } => field,
+            ReportKind::Probe { field: Some(field), .. } => field,
+            ReportKind::Statistic { of, statistic: Of::Mean | Of::Minimum | Of::Maximum, .. } => match reports.iter().find(|x| x.name == *of) {
+                Some(x) => {
+                    r = x;
+                    continue;
+                }
+                None => return false,
+            },
+            _ => return false,
+        };
+        return field.is_temperature();
+    }
+    false
+}
+
 /// The field a surface statistic reads when it names none.
 pub fn pressure() -> FieldRef {
     FieldRef::new("Pressure")

@@ -188,6 +188,7 @@ mod device {
     use fluidcraft_fv::vof::TwoPhase;
 
     /// No device in this build: there is no value of this type.
+    #[allow(dead_code)]
     pub struct Device(pub String);
 
     impl Device {
@@ -398,7 +399,7 @@ pub fn simulate(a: &Args) {
         if now >= a.t_end {
             break;
         }
-        let cap = (dt * 1.2).min(a.t_end - now).min(5e-3).max(1e-9);
+        let cap = (dt * 1.2).min(a.t_end - now).clamp(1e-9, 5e-3);
         let mut gpu_force = [0.0; 3];
         match dev.as_mut() {
             Some(d) => {

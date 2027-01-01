@@ -15,8 +15,8 @@ pub(super) fn reaction_facts(case: &Case, p: Option<&Continuum>, part: Option<[f
     let largest = part.map(|s| s[0].max(s[1]).max(s[2])).filter(|l| l.is_finite() && *l > 0.0);
     // the finest cells an automated mesh makes: its base size, or its finest refinement zone
     let finest_cell = match case.active_mesh().map(|m| &m.kind) {
-        Some(MeshKind::Polyhedral { source: PolySource::Automated { base_size, zones, .. } }) => {
-            let base = if *base_size > 0.0 { Some(*base_size) } else { largest.map(|l| 0.25 * l) };
+        Some(MeshKind::Polyhedral { source: PolySource::Automated { base_size, zones, controls, .. } }) => {
+            let base = if *base_size > 0.0 { Some(*base_size) } else { largest.map(|l| controls.level.base_size(l)) };
             base.map(|b| zones.iter().map(|z| z.cell_size(b)).fold(b, f64::min))
         }
         _ => None,

@@ -46,8 +46,7 @@
 //! # Tip and hub loss
 //!
 //! A disk of body forces is a rotor with infinitely many blades; a real rotor's load falls off
-//! towards the tip, where the flow passes round it between the blades. The force is multiplied
-//! by
+//! towards the tip, where the flow passes round it between the blades. Two factors say how much:
 //!
 //! * Prandtl's factor (Glauert 1935): F = (2/π) acos(exp(−B (R − r) / (2 r |sin φ|)));
 //! * or the correction of Shen, Mikkelsen, Sørensen & Bak (2005): F₁ = (2/π) acos(exp(−g B
@@ -56,6 +55,32 @@
 //!   disc and line computations as well (Shen, Sørensen & Mikkelsen 2005);
 //! * and, if asked, Prandtl's hub loss in the form of the AeroDyn theory manual (Moriarty &
 //!   Hansen 2005, eq. 13): F_hub = (2/π) acos(exp(−B (r − R_hub) / (2 R_hub |sin φ|))).
+//!
+//! Along an actuator line, which leaves its own vortices in the flow, the force is multiplied by
+//! the factor ([`Blades::load`]).
+//!
+//! A disk's flow is the mean round the turn, and there Prandtl's factor is taken as Glauert meant
+//! it ([`Blades::load_on_a_disk`]): the velocity that a blade's lift induces is, averaged round the
+//! turn, F times the one at the blade itself. The mean one follows from the lift by the momentum of
+//! the annulus, w = B f_L / (4π r ρ |V_x|) (half of what the flow has gained far behind it), so the
+//! blade meets the disk's velocity and (1/F − 1) w more. That is across the blade's relative
+//! velocity, as the lift is, so it takes the angle δ off the angle of attack, and W cos δ is left of
+//! the relative velocity W:
+//!
+//! ```text
+//! sin δ / cos² δ = (1/F − 1) B c C_L(α − δ) / (8π r s),   s = |sin φ|
+//! ```
+//!
+//! In still air, where a propeller starts, V_x is nothing at first and the momentum's w has no
+//! bound. A rotor that hovers in it ends with V_x = w = √(B f_L/(4π r ρ)), so no less than that is
+//! taken for |V_x|: s is at least ½ cos δ √(B c |C_L|/(2π r)). A turbine's blades come there where
+//! they would stop more than half of the stream, which momentum theory does not hold for either.
+//!
+//! The lift goes to zero at the tip and turns with the flow that the blade meets, and the drag
+//! stays. A force multiplied by F keeps the disk's direction and loses the drag, so a turbine takes
+//! too much power (Pirrung & van der Laan 2018). On the wind turbine of `fv-blade-ntnu-bt1` that was
+//! 8 % at its design point, 17 % at a third more speed and 43 % at two thirds more. Shen's factor
+//! was derived for the force, and multiplies it on a disk too.
 //!
 //! # Sections and polars
 //!
@@ -84,6 +109,9 @@
 //!   wind turbine computations, Wind Energy 8(4), 457–475.
 //! * Shen, W. Z., Sørensen, J. N. & Mikkelsen, R. (2005), Tip loss correction for
 //!   actuator/Navier–Stokes computations, Journal of Solar Energy Engineering 127(2), 209–213.
+//! * Pirrung, G. R. & van der Laan, M. P. (2018), A simple improvement of a tip loss model for
+//!   actuator disc and actuator line simulations, Wind Energy Science Discussions,
+//!   doi:10.5194/wes-2018-59 (later in Wind Energy 23(4), 1154–1163, 2020).
 //! * Moriarty, P. J. & Hansen, A. C. (2005), AeroDyn theory manual, NREL/TP-500-36881 (hub
 //!   loss, eq. 13).
 //! * Hansen, M. O. L. (2015), Aerodynamics of Wind Turbines, 3rd ed., Routledge, ch. 6.
@@ -402,6 +430,15 @@ pub struct SectionFlow {
     pub rho: f64,
 }
 
+impl SectionFlow {
+    /// The square of the flow's speed past the section (m²/s²), and its angle φ with the plane of
+    /// rotation (radians).
+    fn relative(&self) -> (f64, f64) {
+        let across = self.omega * self.r - self.tangential;
+        (self.axial * self.axial + across * across, self.axial.atan2(across))
+    }
+}
+
 /// The rotor around a section: its tip and hub radius (m) and tip speed ratio (for Shen's
 /// correction; None when the free-stream speed is not known).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -565,25 +602,73 @@ impl Blades {
         tip * hub
     }
 
-    /// The load of one blade's section at station `st` in the flow `flow`, on a rotor of `size`
-    /// (see the module documentation).
-    pub fn load(&self, st: &Station, flow: &SectionFlow, size: &RotorSize) -> SectionLoad {
-        let vx = flow.axial;
-        let vt = flow.omega * flow.r - flow.tangential;
-        let w2 = vx * vx + vt * vt;
-        let phi = vx.atan2(vt);
-        let sigma = self.kind.sigma();
-        // α in (−180°, 180°]
-        let mut alpha = (sigma * (phi - st.theta)).to_degrees();
+    /// The angle of attack (degrees, in (−180°, 180°]) at the inflow angle `phi` (radians).
+    fn attack(&self, st: &Station, phi: f64) -> f64 {
+        let mut alpha = (self.kind.sigma() * (phi - st.theta)).to_degrees();
         alpha -= 360.0 * ((alpha + 180.0) / 360.0).floor();
         if alpha <= -180.0 {
             alpha += 360.0;
         }
+        alpha
+    }
+
+    /// The load of one blade's section at station `st` in the flow `flow` that the blade itself
+    /// meets, on a rotor of `size`: the sections' force times the loss factor.
+    pub fn load(&self, st: &Station, flow: &SectionFlow, size: &RotorSize) -> SectionLoad {
+        let (w2, phi) = flow.relative();
+        self.force(st, flow.rho, w2, phi, size.tip, self.loss(flow.r, phi, size))
+    }
+
+    /// The load of one blade's section of a disk, where `flow` is the mean round the turn: the flow
+    /// at the blade follows from it by Prandtl's factor (see the module documentation). Shen's
+    /// factor multiplies the force.
+    pub fn load_on_a_disk(&self, st: &Station, flow: &SectionFlow, size: &RotorSize) -> SectionLoad {
+        if self.tip_loss == TipLoss::Shen && size.tsr.is_some() {
+            return self.load(st, flow, size);
+        }
+        let (w2, phi) = flow.relative();
+        let sigma = self.kind.sigma();
+        let solidity = self.count as f64 * st.chord * size.tip / (2.0 * PI * flow.r);
+        // the relation for δ times 4 F s, and F
+        let lack = |delta: f64| {
+            let own = phi - sigma * delta;
+            let loss = self.loss(flow.r, own, size);
+            let lift = self.coefficients(st, self.attack(st, own)).0;
+            let s = phi.sin().abs().max(0.5 * delta.cos() * (solidity * lift.abs()).sqrt());
+            (4.0 * s * loss * delta.sin() / delta.cos().powi(2) - (1.0 - loss) * solidity * lift, loss)
+        };
+        // δ has the lift's sign: what the relation lacks at 0 it has too much of towards 90°. Between the two the straight line and the middle
+        // take turns, so it comes nearer every time and fast at the end.
+        let (mut near, mut delta) = ((0.0, lack(0.0).0), 0.0);
+        if near.1 != 0.0 && near.1.is_finite() {
+            delta = -1.5 * near.1.signum();
+            let (mut far, mut turn) = ((delta, lack(delta).0), 0);
+            while (far.1 < 0.0) != (near.1 < 0.0) && f64::abs(far.0 - near.0) > 1e-10 {
+                delta = if turn % 2 == 0 { near.0 - near.1 * (far.0 - near.0) / (far.1 - near.1) } else { 0.5 * (near.0 + far.0) };
+                turn += 1;
+                let left = lack(delta).0;
+                if left.abs() < 1e-11 {
+                    break;
+                }
+                if (left < 0.0) == (near.1 < 0.0) {
+                    near = (delta, left);
+                } else {
+                    far = (delta, left);
+                }
+            }
+        }
+        SectionLoad { loss: lack(delta).1, ..self.force(st, flow.rho, w2 * delta.cos().powi(2), phi - sigma * delta, size.tip, 1.0) }
+    }
+
+    /// `share` of the force of one blade's section in fluid of density `rho`, at the square `w2` of the
+    /// relative speed and the inflow angle `phi`, on a rotor of radius `tip`.
+    fn force(&self, st: &Station, rho: f64, w2: f64, phi: f64, tip: f64, share: f64) -> SectionLoad {
+        let sigma = self.kind.sigma();
+        let alpha = self.attack(st, phi);
         let (cl, cd, beyond) = self.coefficients(st, alpha);
-        let loss = self.loss(flow.r, phi, size);
-        let q = 0.5 * flow.rho * w2 * st.chord * size.tip * loss;
+        let q = 0.5 * rho * w2 * st.chord * tip * share;
         let (s, c) = phi.sin_cos();
-        SectionLoad { phi, alpha, cl, cd, loss, speed: w2.sqrt(), axial: -q * (sigma * cl * c + cd * s), tangential: -q * (sigma * cl * s - cd * c), beyond }
+        SectionLoad { phi, alpha, cl, cd, loss: share, speed: w2.sqrt(), axial: -q * (sigma * cl * c + cd * s), tangential: -q * (sigma * cl * s - cd * c), beyond }
     }
 
     /// The blades' solidity B ∫ c dr / (π R²) from `hub` (r/R) to the tip.
@@ -944,6 +1029,57 @@ mod tests {
         assert_eq!(b.loss(0.9, 10f64.to_radians(), &size), f);
         b.hub_loss = true;
         assert!((b.loss(0.15, 10f64.to_radians(), &RotorSize { tsr: Some(7.0), ..size }) - shen_tip(3.0, 0.15, 1.0, 10f64.to_radians(), 7.0) * h).abs() < 1e-15);
+    }
+
+    #[test]
+    fn a_disks_blades_meet_the_mean_flow_and_what_their_own_lift_adds() {
+        for kind in RotorKind::ALL {
+            let b = Blades { tip_loss: TipLoss::Prandtl, pitch: if kind == RotorKind::Turbine { -5.0 } else { 10.0 }, ..blade(kind) };
+            let size = RotorSize { tip: 10.0, hub: 1.0, tsr: None };
+            let st = b.station(0.9);
+            let mean = SectionFlow { r: 9.0, omega: 4.0, axial: 8.0, tangential: 0.4, rho: 1.225 };
+            let l = b.load_on_a_disk(&st, &mean, &size);
+            let q = 0.5 * 1.225 * l.speed * l.speed * 1.0;
+            let (s, c) = l.phi.sin_cos();
+            // the force is the lift and the drag of the section at the flow the blade meets, whole
+            let lift = [l.axial + q * l.cd * s, l.tangential - q * l.cd * c];
+            assert!((l.alpha - kind.sigma() * (l.phi.to_degrees() - 10.0 - b.pitch)).abs() < 1e-9 && (l.cl - 0.1 * l.alpha).abs() < 1e-12, "{l:?}");
+            assert!((lift[0] + q * l.cl * kind.sigma() * c).abs() < 1e-9 * q && (lift[1] + q * l.cl * kind.sigma() * s).abs() < 1e-9 * q, "{l:?}");
+            // round the turn the lift induces w = B f / (4π r ρ V_x), and 1/F times as much at the blade
+            let f = prandtl_tip(3.0, 9.0, 10.0, l.phi);
+            assert!((l.loss - f).abs() < 1e-9 && f < 0.9, "{l:?}");
+            let own = [l.speed * s, 36.0 - l.speed * c];
+            for (i, mean) in [8.0, 0.4].into_iter().enumerate() {
+                let w = 3.0 * lift[i] / (4.0 * PI * 9.0 * 1.225 * 8.0);
+                assert!((own[i] - mean - (1.0 / f - 1.0) * w).abs() < 1e-6 && w.abs() > 0.01, "{kind:?} {i}: {} and {w}", own[i] - mean);
+            }
+            // a turbine's blade meets slower air than the disk, a propeller's faster
+            assert!((own[0] - 8.0) * kind.sigma() < -0.1, "{own:?}");
+            // at the very tip nothing is left of the lift, and all of the drag
+            let l = b.load_on_a_disk(&b.station(1.0), &SectionFlow { r: 10.0, ..mean }, &size);
+            assert!(l.cl.abs() < 1e-6 && l.tangential > 0.0 && (l.axial.hypot(l.tangential) - 0.5 * 1.225 * l.speed * l.speed * 0.01).abs() < 1e-3, "{l:?}");
+            // in still air a propeller's lift is there from the start, and where the air goes through as fast as a hovering rotor pushes it the
+            // relation is the momentum's again
+            if kind == RotorKind::Propeller {
+                let (st, plain) = (b.station(0.8), Blades { tip_loss: TipLoss::None, ..b.clone() });
+                let still = |axial: f64| SectionFlow { r: 8.0, omega: 4.0, axial, tangential: 0.0, rho: 1.225 };
+                let share = |axial: f64| b.load_on_a_disk(&st, &still(axial), &size).axial / plain.load(&st, &still(axial), &size).axial;
+                assert!([0.0, 1e-9, 1e-3, 0.1, 1.0].into_iter().all(|axial| share(axial) > 0.95), "{:?}", [0.0, 1e-9, 1e-3, 0.1, 1.0].map(share));
+            }
+            // a polar without a zero of the lift: next to the tip the blade's flow turns until hardly anything is left of the force
+            let lifting = Polar { name: "Flat".into(), rows: [0.0, 20.0].map(|alpha| PolarPoint { alpha, cl: 1.0, cd: 0.01 }).into(), source: String::new() };
+            let (end, tip) = (Blades { polars: vec![lifting], ..b.clone() }, SectionFlow { r: 10.0 - 1e-9, ..mean });
+            let l = end.load_on_a_disk(&end.station(1.0), &tip, &size);
+            assert!(l.axial.abs() < 0.02 * end.load(&end.station(0.9), &mean, &size).axial.abs(), "{l:?}");
+            // where the factor takes nothing, and without one, a disk's blade meets the disk's flow; Shen's factor multiplies the force
+            let inboard = SectionFlow { r: 2.0, ..mean };
+            let (on_a_disk, on_a_line) = (b.load_on_a_disk(&b.station(0.2), &inboard, &size), b.load(&b.station(0.2), &inboard, &size));
+            assert!((on_a_disk.axial / on_a_line.axial - 1.0).abs() < 1e-3 && (on_a_disk.alpha - on_a_line.alpha).abs() < 0.01, "{on_a_disk:?} {on_a_line:?}");
+            for tip_loss in [TipLoss::None, TipLoss::Shen] {
+                let (b, size) = (Blades { tip_loss, ..b.clone() }, RotorSize { tsr: Some(5.0), ..size });
+                assert_eq!(b.load_on_a_disk(&st, &mean, &size), b.load(&st, &mean, &size));
+            }
+        }
     }
 
     #[test]

@@ -117,6 +117,7 @@ impl Friction {
             net.steps(dev, &mut finish, &g.phig, w_f, &psi)?;
         }
         g.in_the_cells.steps(dev, &mut finish, [&g.phig, &g.p_flux, w_f], &g.fc)?;
+        hold_at_walls(dev, &mut finish, [&g.flux.buf, &g.p_rgh.bc_table], [0, 1, 2].map(|i| found.get(i).unwrap_or(&g.hbya[i])), [0, 1, 2].map(|i| &w[i.min(each - 1)]), &g.fc)?;
         for i in 0..dims {
             let w = &w[i.min(each - 1)];
             push(&mut finish, dev.op("k_tp_ucorr", &[], &[(Ia, &found[i].buf), (Ib, &w.buf), (Ic, &g.fc.buf), (Oa, &g.u[i].cells.buf)], &[], &[i as u32], n))?;

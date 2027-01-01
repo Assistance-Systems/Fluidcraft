@@ -105,7 +105,7 @@ pub(crate) fn rules(f: &Facts, v: &mut Vec<Issue>) {
             v.push(
                 Issue::warning(node, format!("the lattice Boltzmann solver does not move bodies: the mooring lines of \"{}\" are left out of its run; a free-surface run on the finite-volume solver moves the body on its lines", m.body))
                     .rule("bp.mooring.solver")
-                    .fix("Use the finite-volume method, transient", "solver.set", json!({"method": {"method": "fv_rans", "time": "transient", "turbulence": "k_omega_sst"}})),
+                    .fix("Use the finite-volume method, transient", "solver.set", json!({"method": {"method": "fv_rans", "time": "transient"}})),
             );
             continue;
         }

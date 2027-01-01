@@ -53,15 +53,6 @@ fn line_height(k: u32) -> i32 {
     (font::LINE * k) as i32
 }
 
-/// "Velocity: x (m/s)".
-fn bar_title(s: &Scale) -> String {
-    if s.unit.trim().is_empty() {
-        s.title.clone()
-    } else {
-        format!("{} ({})", s.title, s.unit)
-    }
-}
-
 /// Where along the bar `v` sits, 0 at the bottom (min) and 1 at the top (max).
 fn fraction(s: &Scale, v: f64) -> f64 {
     if s.log && s.min > 0.0 && s.max > s.min && v > 0.0 {
@@ -77,7 +68,7 @@ fn fraction(s: &Scale, v: f64) -> f64 {
 fn tick_labels(s: &Scale, bar_h: i32, k: u32) -> Vec<(f64, String)> {
     let fit = ((bar_h as f32 / (2.2 * line_height(k) as f32)) as usize).clamp(2, 10);
     let target = if s.labels > 0 { (s.labels as usize).clamp(2, 30) } else { fit };
-    colormap::ticks(s.min, s.max, target, s.log).into_iter().map(|v| (v, colormap::label_in(&s.format, v))).collect()
+    s.numbers(target)
 }
 
 /// A bar with a place of its own (an anchor, or a horizontal bar, which the column at the end of
@@ -109,11 +100,11 @@ pub(super) fn placed(s: &Scale, lay: &Layout) -> Placed {
     let (cx, cy) = ((fx.clamp(0.0, 1.0) * pw as f32).round() as i32, (fy.clamp(0.0, 1.0) * ph as f32).round() as i32);
     let (thick, tick, gap) = (px(16.0, ui), px(5.0, ui), px(4.0, ui));
     let log = s.log && s.min > 0.0 && s.max > 0.0;
-    let title = bar_title(s);
+    let title = s.heading();
     if vertical {
         let bar_h = ((0.5 * ph as f32) as i32).clamp(4, (ph - 2 * m).max(4));
         let target = if s.labels > 0 { (s.labels as usize).clamp(2, 30) } else { ((bar_h as f32 / (2.2 * line as f32)) as usize).clamp(2, 10) };
-        let labels: Vec<(f64, String)> = colormap::ticks(s.min, s.max, target, s.log).into_iter().map(|v| (v, colormap::label_in(&s.format, v))).collect();
+        let labels = s.numbers(target);
         let label_w = labels.iter().map(|l| font::width(&l.1, k) as i32).max().unwrap_or(0);
         let total_w = thick + tick + gap + label_w;
         let lines = wrap(&title, (pw / 3).max(total_w), k);
@@ -129,7 +120,7 @@ pub(super) fn placed(s: &Scale, lay: &Layout) -> Placed {
     } else {
         let bar_w = ((0.5 * pw as f32) as i32).clamp(4, (pw - 2 * m).max(4));
         let target = if s.labels > 0 { (s.labels as usize).clamp(2, 30) } else { ((bar_w as f32 / (9.0 * (font::ADVANCE * k) as f32)) as usize).clamp(2, 8) };
-        let labels: Vec<(f64, String)> = colormap::ticks(s.min, s.max, target, s.log).into_iter().map(|v| (v, colormap::label_in(&s.format, v))).collect();
+        let labels = s.numbers(target);
         let lines = wrap(&title, (pw - 2 * m).max(1), k);
         let title_w = widest(&lines, k);
         let head = lines.len() as i32 * line + gap;
@@ -253,7 +244,7 @@ pub(super) fn layout(d: &Drawing, opts: &RenderOptions) -> Layout {
         let cap = wi / 4;
         let mut sized = Vec::new();
         for s in shown.iter().map(|i| &d.scales[*i]) {
-            let title = bar_title(s);
+            let title = s.heading();
             // size the bar as if the title took one line, to find how wide the labels are; then
             // wrap the title to that width and size again
             let first = (slot - 3 * line).min(max_bar).max(4);
@@ -408,7 +399,8 @@ pub(super) fn draw(img: &mut Image, d: &Drawing, cam: &Camera, opts: &RenderOpti
     }
 
     // the scene's own text, placed by fractions of the picture from its first pixel, centred on
-    // its point; smaller when it would not fit across the picture, on a soft panel of the
+    // its point; smaller when it would not fit across the picture, or beside the colour bars at its
+    // end (which only a line that is placed there lies over), on a soft panel of the
     // background's colour so it reads over any field. A line that would lie over the title goes
     // below its strip, and the next one below that when it is in its way. Placeholders are filled
     // in from the drawing's live values.
@@ -426,14 +418,15 @@ pub(super) fn draw(img: &mut Image, d: &Drawing, cam: &Camera, opts: &RenderOpti
     texts.sort_by(|a, b| a.y.total_cmp(&b.y));
     for a in texts {
         let words = crate::live::expand(&a.text, d.live.as_ref());
+        let at = (a.x.clamp(0.0, 1.0) * pw as f32).round() as i32;
+        let end = if at < sx1 { sx1 } else { pw };
         let mut ka = ((a.size / 6.0 * ui).round() as u32).clamp(1, 12);
-        while ka > 1 && font::width(&words, ka) as i32 > pw - 2 * m {
+        while ka > 1 && font::width(&words, ka) as i32 > end - 2 * m {
             ka -= 1;
         }
         let (w, h, pad) = (font::width(&words, ka) as i32, line_height(ka), 2 * ka as i32);
-        let x = (a.x.clamp(0.0, 1.0) * pw as f32).round() as i32 - w / 2;
         let y = (a.y.clamp(0.0, 1.0) * ph as f32).round() as i32 - h / 2;
-        let (x, said) = (x.clamp(0, (pw - w).max(0)), y.clamp(0, (ph - h).max(0)));
+        let (x, said) = ((at - w / 2).clamp(0, (end - w).max(0)), y.clamp(0, (ph - h).max(0)));
         let mut y = said;
         while let Some(t) = taken.iter().find(|t| x - pad < t[2] && x + w + pad > t[0] && y - pad < t[3] && y + h > t[1]) {
             y = t[3] + pad;

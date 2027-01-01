@@ -121,9 +121,9 @@ The [changelog](CHANGELOG.md) has the rest.
 **Alpha.** FluidCraft works end to end, but it is young: expect rough edges, missing features
 and changes to the case file format. Bug reports are very welcome.
 
-**What has been checked.** The [catalogue](validation/README.md) lists 250 cases. Of these, 78 are
+**What has been checked.** The [catalogue](validation/README.md) lists 251 cases. Of these, 78 are
 verified against exact or manufactured solutions, 23 are validated against published data,
-41 are partial matches and 108 await validation or miss their targets.
+46 are partial matches and 104 await validation or miss their targets.
 [VALIDATION.md](VALIDATION.md) reports the results and the misses.
 
 **Written by AI: do not trust it, test it.** The code was written by AI agents directed by one
@@ -186,20 +186,23 @@ checked in an example, not yet a case that `cargo xtask validate` reruns.
 | Turbulent flat plate (NASA TMR), four turbulence models | FV RANS | C_f within 3.4 % of NASA's codes with the first cell at y⁺ ≈ 1 or in the log layer (k-ω SST within 1.5 %); up to 8 % off in the buffer layer (y⁺ 3–10) | k-ω SST validated, three models partial |
 | Backward-facing step, Re_H = 36 000 (NASA TMR) | FV RANS, SST | Reattachment 1.6–2.2 % past the experiment (NASA's CFL3D with the same model: 4.5 %), 0.15–0.18 H short of CFL3D's; C_f within 4 % of CFL3D | Partial |
 | Transition, ERCOFTAC T3A | FV RANS, γ model | Transition ends at Re_x 2.6e5 (measured 2.7e5) but starts 13 % late; the low-turbulence T3A− misses | Partial |
-| Ahmed body (a simple car), slants of 25° and 35° | FV RANS, SST, automated mesh | In 0.13.0: drag −1.4 % and +1.9 % on the mesh the program picks by itself. Lift 15 % low at 25°, 3 % with half the base size, and right at 35°; on the finest mesh the flow stays on the 35° slant, which it should not | Partial |
-| Simple shapes in the wind (Hoerner): disc, half balls, cubes | FV RANS, SST, automated mesh | Drag +2 to +7 % with 5 lengths of room; −23 % for a half ball with its round side first | Partial |
-| Wind on the 6 m cube at Silsoe | FV RANS, SST, automated mesh | Front +7 %; the suction on the roof 42 % too weak and on the back 34 % | Partial |
-| Wing section NACA 0012, Re = 6 million (Ladson) | FV RANS, SST | Lift within 4.3 % up to 10°, drag −9 to +25 %; the section stalls at 12°, five degrees too early | Partial |
+| Ahmed body (a simple car), slants of 25° and 35° | FV RANS, SST, automated mesh | Drag −11 % and +2.5 % on the mesh the program picks by itself. Lift at 25° −30 %. With half the base size and the wind tunnel's still ground −2.8 % and −5.9 % there. Hardly any lift at 35°, as measured | Partial |
+| Simple shapes in the wind (Hoerner): disc, half balls, cone, cubes | FV RANS, SST, automated mesh | Drag 1 to 6 % too high for the disc, the cubes and the half ball with its flat side first, +19 % for the cone and −27 % for the half ball with its round side first | Partial |
+| Wind on the 6 m cube at Silsoe | FV RANS, SST, automated mesh | Front +8.0 %; the suction on the roof 41 % too weak and on the back 34 % | Partial |
+| Rectangular wing, span 6 chords, NACA 0012, Re = 3.2 million (NACA, 1931) | FV RANS, SST, automated mesh | Lift +8.4 % and drag +13 % at 8°, +10 % and +31 % at 4°. With half the base size +3.9 % and +5.3 %, +0.7 % and −0.5 % | Partial |
+| Wing section NACA 0012, Re = 6 million (Ladson) | FV RANS, SST | Lift within 3 % up to 15°. Drag +5.1 % at 0°, +17 % at 10° and +40 % at 15° | Partial |
 | Natural convection, Ra 10³–10⁶ (de Vahl Davis) | FV, energy | Mean Nusselt number within 0.4 % on the finest grids (the suite reruns Ra 10³–10⁵) | Validated |
 | Turbulent heat transfer: heated plate (Kays & Crawford), heated channel (Gnielinski, Dean) | FV RANS, energy | Stanton number +3 to +7 % (resolved) and +1 to +3 % (wall function) up to the correlation's range, Nusselt number within 6 % of Gnielinski, friction factor −1 to +8.5 % of Dean; the references are textbook correlations, good to about 5–10 % | Validated |
 | Turbulent buoyant plume (Shabbir & George) | FV RANS, buoyancy | Self-similar, but 14–22 % too narrow | Partial |
-| Ship propeller P4119; model wind turbine NTNU T1 (blades in the grid) | FV RANS, SST, rotating zone, a grid of its own | At the design points: propeller thrust −3 %, torque +0.4 %; turbine power 0 %, thrust −3 %. Weaker away from them: the propeller's thrust −10 % at J = 0.89, the turbine's power −5 % on both sides and −26 % at its fast end | Partial |
-| Axial fan FAN-01; stirred tank with a Rushton turbine | FV RANS, SST, rotating zone, a grid of its own | Fan: shaft power +1 to +8 %, pressure rise 7 % too high at the design flow and up to 23 % off away from it. Tank: power number +3, −5 and −15 % for thick, middle and thin blades, and +3, −5 and −7 % on a finer grid | Partial |
+| Ship propeller P4119; model wind turbine NTNU T1 (blades in the grid) | FV RANS, SST, rotating zone, a grid of its own | At the design points: propeller thrust −2 %, torque +1 %; turbine power 0 %, thrust −3 %. Weaker away from them: the propeller's thrust −10 % at J = 0.89, the turbine's power −5 % at its slow end and −21 % at its fast one | Partial |
+| Axial fan FAN-01; stirred tank with a Rushton turbine | FV RANS, SST, rotating zone (the tank also with a sliding mesh), a grid of its own | Fan: shaft power +1 to +8 %, pressure rise 8 % too high at the design flow and up to 21 % off away from it. Tank: power number +3, −4 and −15 % for thick, middle and thin blades, and +2, −6 and −7 % on a finer grid; −2 % for the middle ones turning past the baffles (sliding mesh) | Partial |
+| The same wind turbine without its blades in the grid: a disk on its blade elements, three turning lines of force | FV RANS, SST | Disk: power +5 % and thrust +1 % at the design point, +3 and −4 % at its slow end, +27 and +13 % at its fast one, on 181 000 cells. Lines: power +18 % on 68 000 cells and +10 % on 346 000 at the design point | Partial |
+| Turbine of three blade rows (UTRC, measured for NASA) | FV RANS, SST, rotating zone and two mixing planes, a grid of its own | Force round the axis on the three rows −4, +4 and +2 % at the design flow; the pressures round their airfoils 0.25 or less off on average, of a range of 5 to 7 | Partial |
 | Disk turning in a closed casing (Daily & Nece) | FV RANS, SST | Torque −1 to +7 % at Re 10⁶–10⁷, four gaps | Validated |
 | Supersonic flow: shock tube (Sod), oblique shock at Mach 2, bow shock on a cylinder at Mach 3 (Billig) | FV, density-based | Exact shock relations within 0.02 %; stagnation pressure within 0.6 % and temperature within 0.2 %; stand-off of the bow shock 7.5 % beyond Billig's correlation | Partial |
 | Dam break (Martin & Moyce) | FV, VOF | Water front within 4–5 % (time origin fitted, as in the paper) | Validated |
-| Wedge water entry, 30° (Zhao & Faltinsen) | FV, VOF | Peak pressure within 10 % on three grids | Validated |
-| Wedge drop tests (Zhao, Faltinsen & Aarsnes; TalTech 3D wedge) | FV, VOF, motion | Force and keel pressure rise with the measured shape and timing, but peaks are too high (about twice the measured force in the 2D drop) | Partial |
+| Wedge water entry, 30° (Zhao & Faltinsen) | FV, VOF | Peak pressure and force within 10 % on three grids | Validated |
+| Wedge drop tests (Zhao, Faltinsen & Aarsnes; TalTech 3D wedge) | FV, VOF, motion | Force and keel pressure rise with the measured shape and timing, but peaks are too high (1.7 to 1.8 times the measured force in the 2D drop) | Partial |
 | Single impacts (Chung & Ooi, Tests 1–2) | DEM | Contact time, largest overlap and force within 0.01 % of Hertz for four materials; the paper's Tests 3–8 not run as it sets them | Partial |
 | Silo discharge (Beverloo) | DEM | 55 125 spheres: fitted C = 0.591 and k = 1.83, inside the literature's range; flow rates 7–19 % below the central curve | Partial |
 | Fluidised bed (Ergun; Wen & Yu) | FV with DEM | Fluidises at 3.0 times Ergun's velocity, because the flow equations carry no volume fraction yet; momentum conserved to 0.2 % | Not yet |
@@ -235,7 +238,7 @@ or the macOS build for Apple silicon or Intel (untested). No compilation is need
 | macOS | Apple silicon or Intel (Metal); untested |
 | No GPU | It runs on the CPU, more slowly |
 | Memory, lattice Boltzmann | Studio's estimate is 160 bytes per cell (TRT, single precision; 224 with cumulant collision). By that estimate alone about 50 million cells fit in 8 GB of graphics memory and about 100 million in 16 GB (about 35 and 70 million with cumulant collision). Approximate: the system and display need memory too, and the driver limits one buffer, which typically caps a grid at a few tens of millions of cells. *Before you run* says whether a grid fits |
-| Memory, finite volume | Studio's estimate is 5 kB per cell: about 1.5 million cells in 8 GB. Measured on the CPU only, on meshes of 42 000 to 73 000 cells; large meshes and graphics cards are not measured systematically yet. *Before you run* says what a case needs |
+| Memory, finite volume | Studio's estimate is 5 kB per cell: about 1.5 million cells in 8 GB. Measured on the CPU only, on meshes of 42 000 to 1 million cells; graphics cards are not measured systematically yet. *Before you run* says what a case needs |
 
 **Windows**
 
@@ -248,7 +251,8 @@ or the macOS build for Apple silicon or Intel (untested). No compilation is need
    the velocity field and the drag update live. The [first-run tutorial](docs/tutorials/00-first-run.md)
    walks through it in ten minutes. For your own part, choose **New case** and give it an STL, 3MF or
    STEP file: **Wind tunnel** for the flow around it, **Flow inside a part** for a pipe, a duct, a
-   valve or a tank, **Wind comfort round buildings** for the wind in the streets of a map or a model.
+   valve or a tank, **Wind on a building**, **Wind comfort round buildings** for the wind in the streets of
+   a map or a model, or **Cooling a hot part**.
 4. To check the installation, run one of the `Quick test` files in the `tests\` folder. The
    `validation\` folder reruns published benchmarks, and `documentation\` holds the user guide.
 
@@ -278,7 +282,7 @@ The start page has ready-to-run examples (supersonic flow around Santa and Rudol
 ball, the tip vortices of a wing, water through a pipe bend, a house behind trees, a chip with a heat
 sink), each with its pictures already set up, and a new case starts from a template:
 
-![Studio's start page](docs/images/studio-start-page-dark.png)
+![Studio's start page: six examples with a picture each, the tutorials, and a card for each kind of new case](docs/images/studio-start-page-dark.png)
 
 Before a run, Studio says what it will do and how long it should take, and checks the setup:
 

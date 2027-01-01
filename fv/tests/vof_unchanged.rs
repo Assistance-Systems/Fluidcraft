@@ -32,8 +32,11 @@ fn hash(values: &[&[f64]]) -> u64 {
 /// reference machine's floating point (see `golden/mod.rs`).
 /// Taken again on 2026-12-25 (it was 0xf4554c5fe509cd21), when the free-surface solver learnt to
 /// handle slanted cells and thick liquids: this run has neither, and every field is the same within
-/// 3·10⁻¹⁴ of itself.
-const GOLDEN: u64 = 0xe71c80bb03016fb1;
+/// 3·10⁻¹⁴ of itself. And on 2026-12-30 (it was 0xe71c80bb03016fb1), when a cell beside a wall, a
+/// symmetry plane or an inlet took the part of its velocity that goes across them from the fluxes
+/// (`vof_walls.rs`): the velocities moved by 0.035 m/s of 0.40 (root mean squares), 88 % of the square
+/// of that in the cells along the channel's sides.
+const GOLDEN: u64 = 0xba46272ee03a35df;
 
 /// The hash of the plain free-surface run's fields after 30 steps.
 fn plain_run() -> u64 {

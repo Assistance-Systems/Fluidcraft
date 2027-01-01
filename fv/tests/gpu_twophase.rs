@@ -548,19 +548,17 @@ fn water_over_a_steep_ridge_steps_like_the_cpu() {
     let Some(ctx) = device() else { return };
     for p in precisions(&ctx) {
         // (32-bit numbers hold the pressure under 0.7 m of water too coarsely for the thinner layers)
-        let shapes = [(0.5, 5e-3, 0.0), (0.5, 1e-3, -0.5), (0.4, 1e-4, 0.5)];
+        let shapes: [(f64, f64, f64); 3] = [(0.5, 5e-3, 0.0), (0.5, 1e-3, -0.5), (0.4, 1e-4, 0.5)];
         for &(height, layer, lean) in if p == Precision::F64 { &shapes[..] } else { &shapes[..1] } {
             for (what, st) in [
                 ("3 correctors", Settings::default()),
                 ("predictor, 2 correctors with a second solve", Settings { momentum_predictor: true, correctors: 2, non_orth_correctors: 1, ..Settings::default() }),
             ] {
+                // the predictor's solves stop at 1e-10, which layers of a millimetre make 1e-8 of and thinner ones 3e-8
+                let layer = if st.momentum_predictor { layer.max(2e-3) } else { layer };
                 let make = |p: Precision| slanted::ridge(height, layer, lean, tight(st, p));
                 let s = make(p);
                 assert!(s.m.poor == (lean != 0.0) && !s.m.lopsided.is_empty());
-                // the predictor's solves stop at 1e-10, which the thinnest layers make 3e-8 of
-                if st.momentum_predictor && layer < 1e-3 {
-                    continue;
-                }
                 compare_scaled(
                     &format!("ridge {height} m high, layers {layer} m, lean {lean}, {what}"),
                     &ctx,

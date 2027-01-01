@@ -285,13 +285,14 @@ part again (SolidCraft takes a few seconds to rebuild a design) and can be undon
 duplicate and delete (Del) are on the part's menu, and reports on a renamed part's surfaces
 follow it.
 
-**Vary in a parameter study…**, on the part's menu and panel, opens Tools > Parameter study with
-that value as an input. The study window varies part values together with the speed, the fluid,
-the grid and the run length (every combination, or one input at a time), and each variant makes
-its parts again when its turn comes. The plan the window shows while you edit the table makes
-none, so a SolidCraft design is not rebuilt at every edit. There a part value is a number: metres for lengths, degrees for rotations, and
-SolidCraft's own units (millimetres and degrees) for a design parameter. The window keeps its
-table to itself; the case file's `[study]` is what `fluidcraft study` runs.
+**Vary in a parameter study…**, on the part's menu and panel, opens the **Study** tab with that
+value as an input. The tab varies part values together with the speed, the fluid, the cells, the
+fidelity and any other number of the case (every combination, or one input at a time), and each run
+makes its parts again when its turn comes. The plan the tab shows while you type makes none, so a
+SolidCraft design is not rebuilt at every edit. Each input has its unit beside it: the one you
+[prefer](user-guide.md#preferred-units) for a length and degrees for a rotation, or another one when
+you write it (`40, 60 mm`); a design's own parameters take their unit with the number. The tab keeps
+its table to itself; the case file's `[study]` is what `fluidcraft study` runs.
 
 Agents do the same through the commands `parts.list`, `parts.add`, `parts.set`, `parts.rename`
 and `parts.delete`, and vary part values with `study.plan` and `study.start`

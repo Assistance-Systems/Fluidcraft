@@ -140,10 +140,11 @@ pub fn generated_rows(ui: &mut egui::Ui, g: Option<&MeshState>, s: Option<&MeshS
 }
 
 /// The quality checks of a generated mesh, each with its verdict, the limit it is judged by and
-/// what it means, and what the mesher warned about.
-pub fn quality(ui: &mut egui::Ui, g: &MeshState) {
+/// what it means, and what the mesher warned about. `fit`: nothing that fails hinders a run.
+pub fn quality(ui: &mut egui::Ui, g: &MeshState, fit: bool) {
     ui.add_space(6.0);
     ui.label(egui::RichText::new("Mesh quality").strong());
+    crate::meshcheck::fit_line(ui, &g.quality, fit);
     crate::meshcheck::grid(ui, "mesh_quality", &g.quality);
     for w in &g.warnings {
         ui.colored_label(WARN, w.replace('⁺', "+"));
@@ -235,7 +236,10 @@ impl MeshStatuses {
             self.job.is_none() && st.up_to_date
                 && self.sig == Some(signature(&s.case, s.case_path.as_deref()))
         });
-        s.advice_with_status(status)
+        let (mut issues, facts) = s.advice_with_status(status);
+        // (known by the cells, also of a mesh that is not made yet)
+        issues.extend(self.get(&s.case.solver.mesh).and_then(|st| s.mesh_memory_issue(st)));
+        (issues, facts)
     }
 
     pub fn get(&self, mesh: &str) -> Option<&MeshStatus> {

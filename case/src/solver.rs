@@ -76,6 +76,25 @@ pub struct LimitingCourant {
     pub above_one: f64,
 }
 
+/// Where a steady flow holds the most energy, when that is more than it can hold, or when the flow as a
+/// whole leaves with more than it came in with: its solution is wrong, whatever its residuals and its
+/// reports say ([`Solver::energy_spot`]).
+#[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct EnergySpot {
+    /// The cell centre where it holds the most, m, and its speed there, m/s.
+    pub at: [f64; 3],
+    pub speed: f64,
+    /// How far that is above all that comes in, over the energy that drives the flow.
+    pub times: f64,
+    /// How many cells hold more than they can: none where it only leaves with too much.
+    pub cells: usize,
+    /// How much more the flow leaves with than it came in with, as a share of the energy that drives
+    /// it, when it does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gained: Option<f64>,
+}
+
 impl CourantSpot {
     /// The spot from each cell's flow Courant number `co`, the cell centres, and (free surface)
     /// which cells are at the interface. None when no cell has a finite number.
@@ -224,6 +243,11 @@ pub trait Solver: Checkpointable {
     /// Where the Courant number of the current flow is largest for a time step of `dt` (runs in
     /// time with a solver that can tell).
     fn courant_spot(&self, _dt: f64) -> Option<CourantSpot> {
+        None
+    }
+    /// Where the current flow holds more energy than it can, when it does (steady runs with a solver
+    /// that can tell): the solution is wrong there.
+    fn energy_spot(&self) -> Option<EnergySpot> {
         None
     }
     /// The residuals below which the outer (inner) iterations of a time step end, for solvers

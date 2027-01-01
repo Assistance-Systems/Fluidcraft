@@ -749,7 +749,7 @@ fn automated<'a>(case: &'a fluidcraft::case::Case, name: &str) -> Result<(f64, u
 
 /// The rows of automated mesh `name`: every size of its plan with why it is what it is. Without
 /// a plan (no part yet) the values you set, and the others as automatic, to be worked out.
-fn mesh_values(case: &fluidcraft::case::Case, name: &str) -> Result<Vec<Value>, String> {
+pub(crate) fn mesh_values(case: &fluidcraft::case::Case, name: &str) -> Result<Vec<Value>, String> {
     let (base_size, prism_layers, c) = automated(case, name)?;
     let node = format!("meshes/{name}");
     match crate::automesh::automated_case(case, Some(name)).and_then(|c| crate::fv::automated_plan(&c)) {
@@ -865,6 +865,15 @@ fn mesh_number(v: &Value) -> Result<f64, String> {
     }
 }
 
+/// A number, or "off" for 0.
+fn number_or_off(v: &Value) -> Result<f64, String> {
+    match v {
+        Value::Bool(false) => Ok(0.0),
+        Value::String(t) if ["off", "no", "false", "none"].contains(&t.trim().to_lowercase().as_str()) => Ok(0.0),
+        v => mesh_number(v),
+    }
+}
+
 /// Set (`Some`) or hand back (`None`) one value of an automated mesh. `None` when `node` is not
 /// a mesh; otherwise what else changed with it, as notes.
 pub fn mesh_change(case: &mut fluidcraft::case::Case, node: &str, field: &str, new: Option<&Value>) -> Option<Result<Vec<String>, String>> {
@@ -925,8 +934,8 @@ pub fn mesh_change(case: &mut fluidcraft::case::Case, node: &str, field: &str, n
             }
             ("surface_size", v) => next.surface_size = v.map(|v| mesh_length(v, true)).transpose()?,
             ("min_surface_size", v) => next.min_surface_size = v.map(|v| mesh_length(v, true)).transpose()?,
-            ("curvature", v) => next.curvature = v.map(mesh_number).transpose()?,
-            ("proximity", v) => next.proximity = v.map(mesh_number).transpose()?,
+            ("curvature", v) => next.curvature = v.map(number_or_off).transpose()?,
+            ("proximity", v) => next.proximity = v.map(number_or_off).transpose()?,
             ("wake_size", v) => next.wake_size = v.map(|v| mesh_length(v, true)).transpose()?,
             ("wake", v) => {
                 next.wake.off = match v.map(|v| v.as_str().map(|t| t.trim().to_lowercase()).or_else(|| v.as_bool().map(|b| if b { "on".into() } else { "off".into() }))) {
@@ -1044,10 +1053,21 @@ fn number_in(v: &Value, dim: Dim) -> Result<f64, String> {
 /// The rule an automatic domain follows, for the solver the case runs.
 fn domain_rule(case: &fluidcraft::case::Case) -> &'static str {
     if case.solver.method.is_fv() {
-        "the finite-volume mesh's own: 2 part lengths towards −X, 6 towards +X, 2 towards ±Y and ±Z"
+        "the finite-volume mesh's own: 6 part lengths towards +X, and 2 to the other sides, or as much more as a blunt part needs for them to raise its drag by at most 6 %"
     } else {
         "the lattice Boltzmann tunnel's own: 2 frontal sizes towards −X, 5 towards +X, 1.5 towards ±Y and ±Z"
     }
+}
+
+/// The domain of region `r` with the lengths the solver takes around the parts, to six digits.
+fn shown_domain(case: &fluidcraft::case::Case, r: &fluidcraft_case::setup::Region) -> fluidcraft_case::setup::Domain {
+    if !r.domain.automatic {
+        return r.domain.clone();
+    }
+    let size = crate::session::case_part_geometry(case).map(|g| [0, 1, 2].map(|k| g.hi[k] - g.lo[k]));
+    let d = case.shown_domain(r, size);
+    let [x_min, x_max, y_min, y_max, z_min, z_max] = d.sides().map(|v| (1e6 * v).round() / 1e6);
+    fluidcraft_case::setup::Domain { x_min, x_max, y_min, y_max, z_min, z_max, ..d }
 }
 
 /// The six sides of each region's domain (not of a region a sea mesh plan sizes, nor of one whose
@@ -1056,7 +1076,7 @@ pub fn domain_rows(case: &fluidcraft::case::Case, changed_only: bool) -> Vec<Val
     use fluidcraft_case::setup::{DomainUnit, AXIS_SIDES};
     let mut out = vec![];
     for r in case.setup.regions.iter().filter(|r| r.sea_mesh.is_none() && !r.domain.is_inside()) {
-        let d = if r.domain.automatic { r.domain.automatic_like() } else { r.domain.clone() };
+        let d = shown_domain(case, r);
         let unit = match d.unit {
             DomainUnit::PartLengths => "part lengths",
             DomainUnit::Metres => "m",
@@ -1085,7 +1105,8 @@ fn domain_change(case: &mut fluidcraft::case::Case, node: &str, field: &str, new
     use fluidcraft_case::setup::{Domain, DomainUnit};
     let i = DOMAIN_FIELDS.iter().position(|f| *f == field)?;
     let name = node.trim_matches('/').strip_prefix("regions/")?.to_string();
-    let Some(r) = case.setup.regions.find(&name).and_then(|i| case.setup.regions.get_mut(i)) else {
+    let shown = case.setup.regions.by_name(&name).map(|r| shown_domain(case, r));
+    let Some((r, shown)) = case.setup.regions.find(&name).and_then(|i| case.setup.regions.get_mut(i)).zip(shown) else {
         return Some(Err(format!("there is no region \"{name}\"")));
     };
     if r.domain.is_inside() {
@@ -1095,7 +1116,8 @@ fn domain_change(case: &mut fluidcraft::case::Case, node: &str, field: &str, new
         r.domain = Domain::automatic();
         return Some(Ok(()));
     };
-    let mut d = if r.domain.automatic { Domain { automatic: false, ..r.domain.automatic_like() } } else { r.domain.clone() };
+    // the others stay as long as they are shown
+    let mut d = Domain { automatic: false, ..shown };
     let dim = if d.unit == DomainUnit::Metres { Dim::LENGTH } else { Dim::NONE };
     let x = match number_in(v, dim) {
         Ok(x) if x >= 0.0 => x,

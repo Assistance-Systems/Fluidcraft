@@ -122,6 +122,22 @@ fn a_new_case_starts_with_the_fluid_inside_its_part() {
     // and it can run as it is
     let ready = run(&mut s, "run.preflight", json!({}));
     assert_eq!(ready["can_run"], true, "{ready}");
+    // until the pressure drop stands still, not for its most iterations
+    assert!(s.case.stopping.iter().any(|c| c.enabled && c.name == "Pressure drop converged"), "{:?}", names(&s.case.stopping));
+    // a study leaves out what changes nothing here: where the pipe is, how it is turned while there is no gravity,
+    // and when the water boils
+    let varied = |s: &mut Session| -> Vec<String> {
+        let v = run(s, "study.inputs", json!({}));
+        v["inputs"].as_array().unwrap().iter().map(|i| i["key"].as_str().unwrap().to_string()).collect()
+    };
+    let has = |keys: &[String], end: &str| keys.iter().any(|k| k.ends_with(end));
+    let keys = varied(&mut s);
+    assert!(has(&keys, "/viscosity") && has(&keys, "Part/scale") && has(&keys, "Part/file"), "{keys:?}");
+    assert!(!["Part/translate.x", "Part/rotate.y", "/vapour_pressure"].iter().any(|k| has(&keys, k)), "{keys:?}");
+    run(&mut s, "physics.set", json!({"name": "Fluid", "gravity": [0.0, 0.0, -9.81]}));
+    let keys = varied(&mut s);
+    assert!(has(&keys, "Part/rotate.y"), "{keys:?}");
+    run(&mut s, "case.undo", json!({}));
     // one step back
     run(&mut s, "case.undo", json!({}));
     assert!(s.case == old);
@@ -219,6 +235,12 @@ fn a_part_that_is_the_fluid_opens_where_a_boundary_says_so() {
     let out = run(&mut s, "region.set", json!({"name": "Tunnel", "domain": {"fluid": "inside"}}));
     // its six sides are walls until you say otherwise
     assert_eq!(out["inside"]["openings"], json!([]));
+    // nothing flows through it so far, so no run is made for its pressure drop: a torque leads once there is one
+    let advice = |s: &mut Session| run(s, "advice.list", json!({}))["advice"].to_string();
+    assert_eq!(s.case.headline_report(), None);
+    assert!(!advice(&mut s).contains("\"report\":\"Pressure drop\""));
+    run(&mut s, "report.add", json!({"report": {"name": "Torque", "type": "moment", "axis": [0, 0, 1], "about": [0, 0, 0]}}));
+    assert_eq!(s.case.headline_report().map(|r| r.name.as_str()), Some("Torque"));
     let sides = s.case.tunnel.parts[0].surface_names(Path::new(".")).unwrap();
     assert_eq!(sides.len(), 6);
     let end = |x: f64| {
@@ -328,6 +350,25 @@ fn a_mesher_that_only_works_around_the_parts_is_told_with_a_fix() {
     let out = run(&mut s, "region.set", json!({"name": "Tunnel", "domain": {"fluid": "inside"}}));
     assert!(out["notes"].to_string().contains("trimmed hexahedra now"), "{out}");
     assert!(told(&s, "mesh.inside_mesher").is_none());
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// A name in OpenFOAM is one word, and FluidCraft calls a part's surfaces "Pipe/Opening 1": a mesh written with
+/// those names could not be read, not even here. Read here again it has them, so each surface goes to its boundary.
+#[test]
+fn a_mesh_written_for_openfoam_can_be_read_back() {
+    let (mut s, d) = water_pipe("foam");
+    let mesh = format!("meshes/{}", s.case.solver.mesh);
+    run(&mut s, "value.set", json!({"node": mesh, "field": "base_size", "value": "5 mm"}));
+    run(&mut s, "value.set", json!({"node": mesh, "field": "prism_layers", "value": 0}));
+    let to = d.join("polyMesh");
+    let wrote = run(&mut s, "mesh.export", json!({"path": to, "format": "openfoam"}));
+    assert_eq!((&wrote["renamed"]["Pipe/Opening 1"], &wrote["renamed"]["Pipe/Opening 2"]), (&json!("Pipe_Opening_1"), &json!("Pipe_Opening_2")), "{wrote}");
+    let read = run(&mut s, "mesh.import", json!({"path": to, "name": "Read back"}));
+    let names: Vec<&str> = read["patches"].as_array().unwrap().iter().filter_map(|x| x["name"].as_str()).collect();
+    assert!(names.contains(&"Pipe/Opening 1") && names.contains(&"Pipe/Opening 2"), "{read}");
+    // ParaView's file keeps the names as they are
+    assert!(run(&mut s, "mesh.export", json!({"path": d.join("pipe.vtu")})).get("renamed").is_none());
     let _ = std::fs::remove_dir_all(&d);
 }
 

@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Check mesh (`mesh.check`): any mesh gives every quality number with its verdict and the limit
 //! it is judged by, its extents and its surfaces, without being kept; a lattice gives its grids,
-//! cell size and memory; a generated mesh that fails a check shows in the run's preflight.
+//! cell size and memory; a generated mesh that fails a check shows in the run's preflight, an automated
+//! one only where the check can stop or spoil a run.
 
 use fluidcraft_api::{execute, Session};
 use serde_json::{json, Value};
@@ -206,6 +207,54 @@ fn a_bad_mesh_says_what_to_look_at_and_shows_in_the_preflight() {
     execute(&mut s, "object.set", json!({"kind": "mesh", "name": "Block", "object": {"name": "Block", "type": "polyhedral", "source": "block", "cells": [8, 4, 4]}})).unwrap();
     execute(&mut s, "mesh.make", json!({})).unwrap();
     assert!(!issues(&mut s).contains("mesh.quality"), "{}", issues(&mut s));
+}
+
+/// The automated mesh of nearly every part is past some limits at edges and in the thin layers at the walls, and the runs come
+/// out well. It is told as fit to run on; only what can stop or spoil a run asks for a look before one.
+#[test]
+fn an_automated_mesh_asks_for_a_look_only_at_what_can_spoil_a_run() {
+    let dir = temp("mesh-check-automated");
+    let stl = dir.join("ball.stl");
+    fluidcraft::stl::write_stl(&stl, &fluidcraft::stl::icosphere([0.0; 3], 0.5, 2)).unwrap();
+    let mut s = Session::default();
+    execute(&mut s, "geometry.import", json!({"path": stl, "unit": "m"})).unwrap();
+    execute(&mut s, "case.set", json!({"speed": 10.0, "out": dir.join("out")})).unwrap();
+    execute(&mut s, "solver.set", json!({"method": {"method": "fv_rans", "time": "steady", "turbulence": "k_omega_sst"}})).unwrap();
+    execute(&mut s, "case.level", json!({"level": "draft"})).unwrap();
+
+    let made = execute(&mut s, "mesh.make", json!({})).unwrap().json;
+    assert_eq!((&made["quality_ok"], &made["fit_to_run"]), (&json!(false), &json!(true)), "{made}");
+    let past: Vec<&str> = made["quality"].as_array().unwrap().iter().filter(|c| c["ok"] == false).map(|c| c["field"].as_str().unwrap()).collect();
+    assert!(past.contains(&"max_skewness") && past.contains(&"last_layer"), "{past:?}");
+    let st = execute(&mut s, "mesh.status", json!({})).unwrap().json;
+    assert_eq!((&st["quality_ok"], &st["fit_to_run"]), (&json!(false), &json!(true)), "{st}");
+    // who asks for the checks gets all of them, with what they mean
+    let r = execute(&mut s, "mesh.check", json!({"worst": 0})).unwrap().json;
+    assert_eq!((&r["ok"], &r["fit_to_run"], r["to_look_at"].as_array().unwrap().len()), (&json!(false), &json!(true), past.len()), "{r}");
+    let words = format!("fit to run on. At edges and in the thin layers at the walls {} checks are past their limits, as on nearly every part: max skewness", past.len());
+    assert!(r["summary"].as_str().unwrap().contains(&words), "{r}");
+
+    // nothing at the mesh to do before a run
+    let at_the_mesh = |s: &mut Session| -> Vec<Value> {
+        let p = execute(s, "run.preflight", json!({})).unwrap().json;
+        p["issues"].as_array().unwrap().iter().filter(|i| i["node"].as_str().unwrap().starts_with("meshes/")).cloned().collect()
+    };
+    let told = at_the_mesh(&mut s);
+    assert!(told.iter().all(|i| i["severity"] == "info"), "{told:?}");
+    let i = told.iter().find(|i| i["rule"] == "mesh.quality").unwrap_or_else(|| panic!("{told:?}"));
+    assert!(i["message"].as_str().unwrap().starts_with(&format!("the generated mesh \"{}\" is {words}", s.case.solver.mesh)), "{i}");
+
+    // faces between cells that lean too far: those alone are asked about
+    let mesh = s.case.solver.mesh.clone();
+    let checks = &mut s.case.meshes.0.iter_mut().find(|m| m.name == mesh).unwrap().generated.as_mut().unwrap().quality;
+    let lean = checks.iter_mut().find(|c| c.field == "max_non_orthogonality").unwrap();
+    (lean.value, lean.text, lean.ok) = (78.1, "78.1°".into(), false);
+    assert_eq!(execute(&mut s, "mesh.status", json!({})).unwrap().json["fit_to_run"], false);
+    let told = at_the_mesh(&mut s);
+    let i = told.iter().find(|i| i["rule"] == "mesh.quality").unwrap_or_else(|| panic!("{told:?}"));
+    assert_eq!(i["severity"], "warning", "{i}");
+    let words = format!("the generated mesh \"{mesh}\" has 1 quality check to look at: max non-orthogonality 78.1° (good: below 70°)");
+    assert_eq!(i["message"], words.as_str(), "{i}");
 }
 
 #[test]

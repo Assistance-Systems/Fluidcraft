@@ -363,8 +363,8 @@ pub struct WindComfort {
     /// Height above the ground the wind is measured at, m. None: the standard's own ([`WindStandard::height`]).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub height: Option<f64>,
-    /// The bearing the model's y axis points to, degrees clockwise from north. None: north, or as imported
-    /// buildings are turned.
+    /// The bearing the case's y axis points to, degrees clockwise from north. None: north for buildings that stand
+    /// as they were drawn, and as far round as they have been turned about the vertical.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub y_axis: Option<f64>,
     /// The ground the map is of, m: `[x_min, y_min, x_max, y_max]`. None: round the buildings, once the height

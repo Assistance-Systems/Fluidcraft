@@ -8,8 +8,9 @@ turning in a baffled cylindrical tank throws a radial jet towards the wall, wher
 turn it into two ring vortices. Users of a stirred vessel want the power draw (the torque on
 the turbine) and the flow pattern. This case checks the rotating zone (frozen rotor) round the
 turbine, walls turning with it, the torque report, and the zone's surface between blade tips
-and baffles in a flow where rotor and stator interact. Its sliding-mesh and mixing-plane
-variants, not run yet, are described under *Set-up*.
+and baffles in a flow where rotor and stator interact. In two longer runs the turbine really turns
+past the baffles (a sliding mesh), and the stream it throws out is held to measured velocities too.
+The mixing-plane variant, not run yet, is described under *Set-up*.
 
 ## Reference
 **Power number.** K. Rutherford and others (1996) measured the torque in a tank of 294 mm with a
@@ -19,10 +20,19 @@ why published power numbers of "the" Rushton turbine lie anywhere from 4.5 to 6.
 in an open paper by Gimbun and others (2012), with 4.99 at Re = 29 000 for t/D = 0.0204,
 interpolated between the measurements, where the fit gives 5.27.
 
-**Velocities** (not compared yet). H. Wu and G. K. Patterson (1989): laser-Doppler measurements of
-mean velocities and turbulence in the impeller stream. The comparison of steady multiple-frame,
-impeller-boundary-condition and sliding-grid models by Brucato and others (1998) shows what a
-frozen rotor can be expected to give.
+**The stream from the blades.** B. Kysela and others (2014) measured the velocities beside such a
+turbine by laser-Doppler anemometry: water in a tank of 300 mm, the turbine a third of it across and a
+quarter of it above the floor, Re = 58 000 and 67 000. They fit the mean radial speed over the height,
+as a share of the speed of the blade tips, with A₁ (1 − tanh²(A₂ (z* − A₃))), where z* is the height over
+the disk in half blade heights. Its largest value A₁ is 0.91 at 1.1 times the radius of the tips and
+falls to 0.45 at 2.2 times, and that is what the test compares with. They note that others measured
+lower speeds: close to the tips the measurements listed in A. Rammohan's thesis have 0.69 to 0.87. The
+same list gives the flow that the turbine pumps between the upper and the lower edges of its blades,
+0.69 to 0.79 N D³ as a mean over the whole turn.
+
+H. Wu and G. K. Patterson (1989) measured the turbulence in the stream as well, but their numbers are
+not in an open source. The comparison of steady multiple-frame, impeller-boundary-condition and
+sliding-grid models by Brucato and others (1998) shows what a frozen rotor can be expected to give.
 
 ## Set-up
 `fv/tests/stirred_tank.rs`: Rutherford's tank, water at Re = N D²/ν = 29 000. Half of it is run,
@@ -32,16 +42,17 @@ is in the grid. A rotating zone (frozen rotor) with its surface halfway between 
 baffles holds the turbine; every baffle stands 15° from the nearest blade. The free surface is a
 symmetry plane. k-ω SST.
 
-**Sliding-mesh variant.** The same tank on an imported mesh with the turbine's surroundings
-meshed apart: the zone's cylinder (between blade tips and baffles, its ends above and below the
-blades) is a seam in the mesh, the rotor's side and the tank's side as separate surfaces joined
-by a mesh interface (`interface.add`). Rotor motion *Sliding mesh*, physics transient, the
-automatic time step (1° of turbine turn per step, 360 steps per revolution; ITTC 2014 asks for
-0.5° to 2°). Start from the converged frozen-rotor run (`run.resume` with that run), run at
-least 5 revolutions until the torque repeats from one revolution to the next within a few per
-cent, then average the velocities, k and the torque over whole revolutions (time statistics on,
-their start after the periodic state is reached) and compare the averages with the measured
-profiles and the power number.
+**Sliding mesh.** The whole tank with the middle blades (t/D 0.0204), on hexahedra of the same kind in
+two parts that meet on a cylinder halfway between blade tips and baffles, from the floor to the
+surface. The inner part is the rotating zone, and a mesh interface joins the two. Rotor motion *Sliding
+mesh*, physics transient, the automatic time step (1° of turn a step, 360 steps a revolution; ITTC 2014
+asks for 0.5° to 2°) with five iterations in each. A frozen rotor on the same mesh comes first: a
+steady run, then a quarter of a turn's time steps with the blades still standing, so that what the
+turning does can be told from what the time steps do. From there the turbine turns five times. The
+powers are means over whole revolutions, and the speed of the stream is the mean over a revolution and
+round the axis. With a mesh of one's own the same is set up with `interface.add` and `run.resume` from
+the frozen rotor's run. FluidCraft 0.14.0 and older refuse the steady run at a seam as coarse as these
+have; the next version takes it.
 
 **Mixing-plane variant (a sensitivity study).** The turbine's surroundings meshed apart as for
 the sliding mesh, and the zone's cylinder between the blade tips and the baffles joined to the
@@ -59,24 +70,57 @@ ways, so bands near the ends may turn back (the run warns; area averaging is ste
 and the trailing vortices are averaged away at the plane.
 
 ## Results
-FluidCraft 0.13.0, k-ω SST:
+With FluidCraft 0.14.0, k-ω SST:
 
 | t/D | N_P, measured (the fit) | 84 000 to 92 000 cells | | 388 000 to 441 000 cells | |
 |---|---|---|---|---|---|
-| 0.0082 | 5.95 | 5.08 | −15 % | 5.55 | −7 % |
-| 0.0204 | 5.27 | 5.00 | −5 % | 5.03 | −5 % |
-| 0.0337 | 4.53 | 4.67 | +3 % | 4.66 | +3 % |
+| 0.0082 | 5.95 | 5.08 | −15 % | 5.51 | −7 % |
+| 0.0204 | 5.27 | 5.07 | −4 % | 4.97 | −6 % |
+| 0.0337 | 4.53 | 4.67 | +3 % | 4.64 | +2 % |
 
 The thinner the blades, the more power the turbine takes in the runs too, but by 9 % and 19 % on the
 two grids from the thickest to the thinnest where the fit has 31 %. The middle blades come out at
-5.00, next to the 4.99 that Gimbun and others interpolate between the measurements themselves. On
+5.07, next to the 4.99 that Gimbun and others interpolate between the measurements themselves. On
 the coarser grid a blade is two cells thick, and four on the finer one. The flow does not come quite
-to rest: tank and baffles take up the turbine's torque within 2 to 6 %, and in runs of 900
-iterations the power number swings by up to 2 % about its mean. The velocities in the turbine's
-stream, the sliding mesh and the mixing plane are not compared yet.
+to rest: tank and baffles take up the turbine's torque within 2 to 7 %, and in long runs the power
+number swings by up to 2 % about its mean. The numbers here are means over 200 iterations in which
+it stood still within half a per cent, after 450 to 2000 of them.
+
+**The turbine turning past the baffles** (sliding mesh, t/D 0.0204). N_P is 5.27 by the fit and 4.99
+between the measurements themselves:
+
+| Cells, the whole tank | Frozen rotor, steady | | Frozen rotor, in time | Turning, the fifth revolution | |
+|---|---|---|---|---|---|
+| 51 128 | 4.38 | −17 % | 4.51 | 4.57 | −13 % |
+| 146 900 | 4.99 | −5 % | 5.09 | 5.14 | −2 % |
+
+The turning itself does little to the power: the turbine takes 1.2 % more on the coarser grid and
+1.1 % more on the finer one than the same rotor standing still, both stepped in time. The steps in
+time do more. A steady run of the frozen rotor takes 3 and 2 % less power than one in time, since it
+smooths the pressure from cell to cell more ([known limits](../../docs/known-limits.md)). With the
+turbine turning, the power is 13 % under the fit on 51 000 cells and 2 % under it on 147 000. From
+the second turn on it stands still within 0.2 %. In the fifth, tank and baffles take up 0.8 % and
+2.8 % more torque than the turbine gives. The turbine pumps 0.66 and 0.73 N D³ out between the edges
+of its blades, where 0.69 to 0.79 have been measured.
+
+The largest mean radial speed of the stream, over the speed of the tips, in the fifth revolution:
+
+| Radius over that of the tips | 51 128 cells | 146 900 cells | | Measured by Kysela and others |
+|---|---|---|---|---|
+| 1.1 | 0.75 | 0.80 | −13 % | 0.91 |
+| 1.2 | 0.74 | 0.81 | −9 % | 0.90 |
+| 1.4 | 0.67 | 0.72 | −2 % | 0.74 |
+| 1.8 | 0.55 | 0.62 | +12 % | 0.56 |
+| 2.0 | 0.52 | 0.57 | +14 % | 0.50 |
+| 2.2 | 0.48 | 0.54 | +19 % | 0.45 |
+
+On the finer grid the stream leaves the blades 13 % slower than Kysela and others measured, but
+within the 0.69 to 0.87 that others did, and it loses less speed on its way out, so that it is 19 %
+too fast at 2.2 times the radius of the tips. That fits with the too weak turbulence that RANS
+models have in this stream (below). The mixing plane is not run yet.
 
 With the curvature correction, which the advisor suggests for all that turns, the thin blades' power
-number is 5.18 (−13 %) for 5.03 without it, both as means from iteration 450 to 900.
+number is 5.17 (−13 %) for 5.08 without it.
 [More on it](../../VALIDATION.md#rotating-parts-with-the-curvature-correction).
 
 ## Tolerances
@@ -84,9 +128,11 @@ See tolerances.toml (the tests assert them).
 
 ## Known limitations
 * A frozen rotor gives the flow for one position of the blades against the baffles; the
-  trailing vortices and the periodic part of the impeller stream need the sliding-mesh variant.
-  That needs a mesh made elsewhere with the turbine's surroundings meshed apart (FluidCraft's
-  automated mesh is made in one piece), and costs at least 5 × 360 time steps.
+  trailing vortices and the periodic part of the impeller stream need the sliding mesh. That
+  needs a mesh with the turbine's surroundings meshed apart (FluidCraft's automated mesh is
+  made in one piece; the tests make their own), and costs at least 5 × 360 time steps.
+* The sliding mesh is run with the middle blades only, and its finer grid has 147 000 cells where
+  half the tank with a frozen rotor has 388 000 to 441 000.
 * The free surface is flat, so the vortex at the shaft is not resolved.
 * The measured power is quoted as a fit; the points it was fitted to are not tabled in an open
   source.
@@ -97,8 +143,10 @@ See tolerances.toml (the tests assert them).
 ## How to run
 `cargo xtask validate fv-stirred-tank-rushton` (the tank on a coarse grid, about 40 seconds of
 processor time, and the checks of the rotating frame and the sliding mesh on circular Couette
-flow), `--tier standard` (three thicknesses on 84 000 to 92 000 cells, about 25 minutes of
-processor time), `--tier full` (the same three on 390 000 cells, hours).
+flow), `--tier standard` (three thicknesses on 84 000 to 92 000 cells, about 12 minutes on four
+processors), `--tier full` (the same three on 390 000 cells, an hour and a half there, and the two
+sliding meshes, half an hour and an hour and 40 minutes; one alone goes with
+`cargo xtask validate fv-stirred-tank-rushton:whole-tank-coarse-sliding`).
 
 ## Sources (clean-room)
 * K. Rutherford, S. M. S. Mahmoudi, K. C. Lee and M. Yianneskis, "The influence of Rushton impeller
@@ -107,6 +155,12 @@ processor time), `--tier full` (the same three on 390 000 cells, hours).
 * J. Gimbun, C. D. Rielly, Z. K. Nagy and J. J. Derksen, "Detached eddy simulation on the turbulent
   flow in a stirred tank", *AIChE Journal* 58, 3224–3241, 2012,
   <https://sites.ualberta.ca/~jos/pbl/jolius_cproof.pdf>.
+* B. Kysela, J. Konfršt, I. Fořt, M. Kotek and Z. Chára, "Study of the turbulent flow structure around a
+  standard Rushton impeller", *Chemical and Process Engineering* 35(1), 137–147, 2014,
+  <https://www.czasopisma.pan.pl//Content/84939/PDF/10-paper-Kysela.pdf> (table 1).
+* A. R. Rammohan, "Characterization of single and multiphase flows in stirred tank reactors",
+  thesis, Washington University in St. Louis, table 2.2
+  (<https://crelonweb.eec.wustl.edu/theses/RAMMOHAN,%20ARAVIND/Characterization%20of%20Single%20and%20Multiphase%20Flows%20in%20Stirred%20Tank%20Reactors%20by%20Aravind%20R.%20Rammohan/table2.2d-j.doc>).
 * H. Wu and G. K. Patterson, "Laser-Doppler measurements of turbulent-flow parameters in a
   stirred mixer", *Chemical Engineering Science* 44(10), 2207–2221, 1989,
   doi:10.1016/0009-2509(89)85155-3.

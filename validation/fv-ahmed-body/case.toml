@@ -52,7 +52,7 @@ ignored = true
 [setup]
 geometry = "the body of Ahmed, Ramm and Faltin: 1.044 m long, 0.389 m wide, 0.288 m high, front edges rounded with 0.1 m, a slant 0.222 m long, on four legs 30 mm thick, 50 mm over the ground"
 wind = "40 m/s, Reynolds number 2.8 million on the length, 1 % turbulence"
-domain = "as the wind tunnel template makes it: 2 lengths before the body, 6 behind, 2 beside and over it; the ground without friction"
+domain = "as the wind tunnel template makes it: 2.5 lengths before the body, 6 behind, 2 beside and over it; the ground without friction"
 models = "k-omega SST, steady (SIMPLEC, second order)"
-mesh = "the automated mesh at its own sizes: base 0.26 m, 16 mm on the body, 65 mm in the wake, 10 wall layers"
+mesh = "the automated mesh at its own sizes: base 0.21 m, 13 mm on the body, 52 mm in the wake, 9 wall layers"
 measured = "the drag without the load of the legs, and the lift, at 40 m/s"

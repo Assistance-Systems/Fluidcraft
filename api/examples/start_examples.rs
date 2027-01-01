@@ -112,15 +112,15 @@ fn set_up(name: &str, s: &mut Session, dir: &Path, cells: Option<u32>) -> Vec<St
 fn card_text(name: &str) -> (&'static str, &'static str) {
     match name {
         "sphere-wake" => {
-            ("Wind past a ball", "The vortices a ball sheds in a 10 m/s wind, with streamlines and the wake on a plane. Draft quality, a few minutes. It is made for the pictures: the advisor will mark the forces as not validated, and that is right.")
+            ("Wind past a ball", "The vortices a ball sheds in a 3 m/s wind, with streamlines and the wake on a plane. Draft quality, a few minutes. It is made for the pictures: the advisor will mark the forces as not validated, and that is right.")
         }
         "wing-vortices" => (
             "Wing tip vortices",
-            "A finite wing at 10 degrees in a 20 m/s wind: the vortices at its tips and the pressure on its skin. Draft quality, a few minutes: raise Fidelity for the picture shown.",
+            "A finite wing at 10 degrees in a 20 m/s wind: the vortices at its tips and the pressure on its skin. Draft quality, a few minutes.",
         ),
-        "pipe-bend" => ("Water through a pipe bend", "The flow inside a part: the swirl after the bend and the pressure lost in it. About 137 000 cells on the CPU, a few minutes."),
-        "house-and-trees" => ("A house behind trees", "Wind over a house in the shelter of three trees. About 169 000 cells on the CPU, a few minutes."),
-        _ => ("Cooling a chip", "A chip on a circuit board with a heat sink on it, in a stream of air: how hot the chip gets. About 195 000 cells on the CPU, a few minutes."),
+        "pipe-bend" => ("Water through a pipe bend", "The flow inside a part: the swirl after the bend and the pressure lost in it. About 97 000 cells on the CPU, a few minutes."),
+        "house-and-trees" => ("A house behind trees", "Wind over a house in the shelter of three trees. About 149 000 cells on the CPU, a few minutes."),
+        _ => ("Cooling a chip", "A chip on a circuit board with a heat sink on it, in a stream of air: how hot the chip gets. About 132 000 cells on the CPU, a few minutes."),
     }
 }
 
@@ -139,18 +139,19 @@ fn sphere_wake(s: &mut Session, dir: &Path, cells: Option<u32>) -> Vec<String> {
     let stl = dir.join("sphere.stl");
     fluidcraft::stl::write_stl(&stl, &fluidcraft::stl::icosphere([0.0; 3], 0.5, 4)).unwrap();
     ok(execute(s, "geometry.import", json!({"path": stl, "unit": "m"})));
-    ok(execute(s, "case.set", json!({"speed": 10.0, "out": dir.join("results")})));
+    // (a ball of 1 m at more than about 7 m/s has a turbulent layer on it and a narrow wake)
+    ok(execute(s, "case.set", json!({"speed": 3.0, "out": dir.join("results")})));
     start_level(s, cells);
     ok(execute(s, "field_function.add", json!({"function": {"name": "Speed", "expression": "mag($Velocity)", "unit": "m/s"}})));
-    let speed = json!({"map": "plasma", "title": "Speed", "range": {"type": "fixed", "min": 0.0, "max": 14.0}});
+    let speed = json!({"map": "plasma", "title": "Speed", "range": {"type": "fixed", "min": 0.0, "max": 4.2}});
     let side = json!({"type": "custom", "eye": [3.0, -7.5, 2.4], "target": [1.6, 0.0, 0.0], "up": [0.0, 0.0, 1.0]});
     let ball = json!({"name": "Ball", "shape": {"type": "surfaces", "names": []}, "color": {"type": "solid", "rgb": [0.92, 0.92, 0.95]}});
     let mut scenes = [
         json!({"name": "Vortices behind the ball", "type": "field", "view": side, "outline": false, "displayers": [
             ball.clone(),
-            {"name": "Vortices", "shape": {"type": "isosurface", "field": {"name": "Q-criterion"}, "value": 25.0},
+            {"name": "Vortices", "shape": {"type": "isosurface", "field": {"name": "Q-criterion"}, "value": 4.5},
              "color": {"type": "field", "field": {"name": "Speed"}, "scale": speed.clone()}}
-        ], "annotations": [{"text": "A ball in a 10 m/s wind: the vortices it sheds (Q-criterion)"}]}),
+        ], "annotations": [{"text": "A ball in a 3 m/s wind: the vortices it sheds (Q-criterion)"}]}),
         json!({"name": "Wake on the mid plane", "type": "field", "view": {"type": "custom", "eye": [1.2, -8.0, 0.4], "target": [1.2, 0.0, 0.0], "up": [0.0, 0.0, 1.0]},
                "outline": false, "displayers": [
             ball.clone(),
@@ -187,7 +188,7 @@ fn wing_vortices(s: &mut Session, dir: &Path, cells: Option<u32>) -> Vec<String>
     let mut scenes = [
         json!({"name": "Tip vortices", "type": "field", "view": eye, "outline": false, "displayers": [
             skin.clone(),
-            {"name": "Vortices", "shape": {"type": "isosurface", "field": {"name": "Q-criterion"}, "value": 150.0},
+            {"name": "Vortices", "shape": {"type": "isosurface", "field": {"name": "Q-criterion"}, "value": 30.0},
              "color": {"type": "field", "field": {"name": "Speed"}, "scale": speed.clone()}}
         ], "annotations": [{"text": "A wing at 10°: the vortices that leave its tips"}]}),
         json!({"name": "Flow around the wing", "type": "field", "view": eye, "outline": false, "displayers": [
@@ -220,11 +221,11 @@ fn mesh_and_steps(s: &mut Session, base: &str, surface: &str, layers: u32, steps
     ok(execute(s, "stopping.add", json!({"criterion": {"name": "Steps", "type": "steps", "steps": steps}})));
 }
 
-/// End the run before its most steps, when `report` moves by no more than `within` over `window`
-/// iterations: a share of its value, or (`relative` off) in its unit.
-fn until_settled(s: &mut Session, report: &str, window: u32, within: f64, relative: bool) {
+/// End the run before its most steps, when `report` moves by no more than `within`, in its unit, over
+/// `window` iterations.
+fn until_settled(s: &mut Session, report: &str, window: u32, within: f64) {
     let settled =
-        json!({"name": "Settled", "type": "asymptotic", "report": report, "window": window, "start": window, "tolerance": within, "relative": relative, "basis": "iterations"});
+        json!({"name": "Settled", "type": "asymptotic", "report": report, "window": window, "start": window, "tolerance": within, "relative": false, "basis": "iterations"});
     ok(execute(s, "stopping.add", json!({"criterion": settled})));
 }
 
@@ -250,12 +251,11 @@ fn add_scenes(s: &mut Session, scenes: &[Value]) -> Vec<String> {
 fn pipe_bend(s: &mut Session, dir: &Path) -> Vec<String> {
     let stl = dir.join("pipe-bend.stl");
     fluidcraft::stl::write_stl(&stl, &bend(0.025, 0.03, 0.075, 0.15)).unwrap();
-    ok(execute(s, "geometry.import", json!({"path": stl, "unit": "m"})));
-    ok(execute(s, "case.set", json!({"speed": 1.0, "fluid": "water", "out": dir.join("results")})));
-    ok(execute(s, "region.set", json!({"name": "Tunnel", "domain": {"fluid": "inside"}})));
-    ok(execute(s, "solver.set", json!({"method": {"method": "fv_rans", "time": "steady", "turbulence": "k_omega_sst"}})));
-    ok(execute(s, "boundary.function", json!({"region": "Tunnel", "name": "Inlet", "field": "speed", "expression": "1.224 * value * (2 * edge / width)^(1 / 7)"})));
-    mesh_and_steps(s, "6 mm", "2.5 mm", 3, 300);
+    // as Studio sets up a flow through a part, with the cells FluidCraft picks. (Cells of 2.5 mm at the wall round cells of
+    // 6 mm in the middle, which this example had until 0.14.0, made the water gain pressure on its way through the pipe.)
+    ok(execute(s, "template.apply", json!({"inputs": {"template": "internal_flow", "part": stl, "scale": 1.0, "speed": 1.0, "fluid": "Water"}})));
+    ok(execute(s, "case.set", json!({"out": dir.join("results")})));
+    ok(execute(s, "boundary.function", json!({"region": "Fluid volume", "name": "Inlet", "field": "speed", "expression": "1.224 * value * (2 * edge / width)^(1 / 7)"})));
     let speed = json!({"map": "plasma", "title": "Speed"});
     let eye = json!({"type": "custom", "eye": [0.02, 0.09, 0.62], "target": [-0.02, 0.09, 0.0], "up": [0.0, 1.0, 0.0]});
     let field = json!({"name": "Velocity", "component": "magnitude"});
@@ -296,8 +296,9 @@ fn house_and_trees(s: &mut Session, dir: &Path) -> Vec<String> {
     for a in advice["advice"].as_array().unwrap().iter().filter(|a| a["rule"].as_str().is_some_and(|r| r.starts_with("bp.vegetation"))) {
         ok(execute(s, a["fix"]["command"].as_str().unwrap(), a["fix"]["params"].clone()));
     }
-    mesh_and_steps(s, "3 m", "0.75 m", 0, 500);
-    until_settled(s, "Drag coefficient", 100, 0.01, true);
+    mesh_and_steps(s, "2 m", "0.5 m", 0, 500);
+    // (the trees' wake is slow to come to rest: closer than the 0.5 % of a Standard run)
+    ok(execute(s, "object.patch", json!({"kind": "stop", "name": "Drag coefficient converged", "path": "/tolerance", "value": 0.002})));
     without_layers(s, "A quick example of the wind around a house. Thin cells along its walls give it about a sixth more drag, and take longer to compute.");
     let speed = json!({"map": "blue_red", "title": "Wind"});
     let field = json!({"name": "Velocity", "component": "magnitude"});
@@ -324,7 +325,8 @@ fn chip_cooling(s: &mut Session, dir: &Path) -> Vec<String> {
         ok(execute(s, "parts.add", json!({"name": name, "source": {"type": "box", "size": mm(size)}, "placement": {"translate": mm(at)}})));
     }
     ok(execute(s, "parts.add", json!({"name": "Heat sink", "source": {"type": "discrete", "file": stl, "unit": "m"}})));
-    ok(execute(s, "solver.set", json!({"method": {"method": "fv_rans", "time": "steady", "turbulence": "k_omega_sst"}})));
+    // (the layers of air stay laminar along the board and the fins, which the model has to know)
+    ok(execute(s, "solver.set", json!({"method": {"method": "fv_rans", "time": "steady", "turbulence": "k_omega_sst_gamma"}})));
     ok(execute(s, "case.set", json!({"speed": 5.0, "out": dir.join("results")})));
     let physics = s.case.setup.physics.get(0).unwrap().name.clone();
     ok(execute(s, "energy.set", json!({"physics": physics, "energy": {"initial_temperature": 293.15}})));
@@ -336,7 +338,7 @@ fn chip_cooling(s: &mut Session, dir: &Path) -> Vec<String> {
     let hottest = "Highest temperature of Chip";
     let report = json!({"name": hottest, "type": "volume", "statistic": "maximum", "field": "Temperature", "parts": ["Chip"]});
     ok(execute(s, "report.add", json!({"report": report})));
-    until_settled(s, hottest, 50, 0.2, false);
+    until_settled(s, hottest, 100, 0.2);
     let warm = json!({"map": "plasma", "title": "Temperature"});
     let eye = json!({"type": "custom", "eye": [-0.0866, -0.0978, 0.0757], "target": [0.002, 0.0, -0.006], "up": [0.0, 0.0, 1.0]});
     let scenes = [

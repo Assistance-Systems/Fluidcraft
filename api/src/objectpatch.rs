@@ -16,7 +16,7 @@ use crate::session::Session;
 use fluidcraft::case::{Case, Kind};
 use fluidcraft_case::units::Quantity;
 use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{json, Value};
 
 /// One setting of an object and its new value.
@@ -25,10 +25,15 @@ use serde_json::{json, Value};
 pub struct Change {
     /// JSON pointer into the object as object.get gives it: "/passes", "/displayers/0/opacity".
     pub path: String,
-    /// The new value: a number in SI units, a text, a list, true or false, null to clear an
-    /// optional setting; or, for a number whose unit is known, a text with a unit ("2 min") or an
-    /// expression of parameters ("${U_inf} * 2").
+    /// The new value: a number in SI units, a text, a list, true or false, or null for the setting's
+    /// default, as an object has it that was made without it; or, for a number whose unit is known, a
+    /// text with a unit ("2 min") or an expression of parameters ("${U_inf} * 2").
     pub value: Value,
+}
+
+/// A value that is given, null too: only one that is left out is None.
+fn given<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Value>, D::Error> {
+    Value::deserialize(d).map(Some)
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -40,8 +45,9 @@ pub struct ObjectPatch {
     /// JSON pointer of one setting in the object as object.get gives it ("/passes", "/kind/cells").
     #[serde(default)]
     pub path: Option<String>,
-    /// Its new value (see `changes`).
-    #[serde(default)]
+    /// Its new value (see `changes`); null for its default.
+    #[serde(default, deserialize_with = "given")]
+    #[schemars(with = "Option<Value>")]
     pub value: Option<Value>,
     /// Several settings of the object at once, as one step: {"path": …, "value": …} each.
     #[serde(default)]
@@ -114,6 +120,14 @@ fn put(obj: &mut Value, path: &str, v: Value) -> Result<(), ApiError> {
     }
 }
 
+/// Leave the setting at `path` out of `obj`, which is its default.
+fn leave_out(obj: &mut Value, path: &str) {
+    let (parent, key) = path.rsplit_once('/').unwrap_or(("", path));
+    if let Some(Value::Object(m)) = obj.pointer_mut(parent) {
+        m.remove(&key.replace("~1", "/").replace("~0", "~"));
+    }
+}
+
 /// Apply object.patch's `changes` to the object's JSON; returns the expressions to bind
 /// afterwards (node, field, expression).
 fn apply_changes(kind: Kind, name: &str, obj: &mut Value, changes: &[Change]) -> Result<Vec<(String, String, String)>, ApiError> {
@@ -157,7 +171,7 @@ fn apply_changes(kind: Kind, name: &str, obj: &mut Value, changes: &[Change]) ->
 fn changes_of(p: &ObjectPatch) -> Result<Vec<Change>, ApiError> {
     match (&p.path, &p.value, &p.changes) {
         (Some(path), Some(value), None) => Ok(vec![Change { path: path.clone(), value: value.clone() }]),
-        (Some(path), None, None) => Err(bad(format!("object.patch: give the new `value` of \"{path}\" (null clears an optional setting)"))),
+        (Some(path), None, None) => Err(bad(format!("object.patch: give the new `value` of \"{path}\" (null for its default)"))),
         (None, None, Some(list)) if !list.is_empty() => Ok(list.clone()),
         _ => Err(bad("object.patch: give `path` and `value` (one setting), or `changes` (several settings of the object, each {path, value})")),
     }
@@ -184,6 +198,11 @@ pub(crate) fn object_patch(s: &mut Session, p: ObjectPatch) -> Result<Output, Ap
             if let Some(e) = crate::names::unknown_setting(p.kind, &obj) {
                 return Err(bad(format!("object.patch: not a setting of this {}: {e}", fluidcraft::case::kind_word(p.kind))));
             }
+            // a switch, a list or a number has no null: one that goes back to its default is left out, as object.get
+            // leaves it out. (The mesh that was made for a mesh object stays when it is left out, and goes with a null)
+            for c in changes.iter().filter(|c| c.value.is_null() && !(p.kind == Kind::Mesh && c.path == "/generated")) {
+                leave_out(&mut obj, &c.path);
+            }
             crate::commands::object_set(s, ObjectSet { kind: p.kind, name: p.name.clone(), object: obj })?;
         }
         for (node, field, expression) in binds {
@@ -207,7 +226,7 @@ pub(crate) fn object_patch(s: &mut Session, p: ObjectPatch) -> Result<Output, Ap
 
 /// The pointers where `b` differs from `a` (an object's settings, one pointer for each setting
 /// that differs; a list that differs is one setting), with the new value (null where `b` has
-/// none).
+/// none: the setting is at its default).
 pub fn json_diff(a: &Value, b: &Value) -> Vec<Change> {
     fn esc(k: &str) -> String {
         k.replace('~', "~0").replace('/', "~1")

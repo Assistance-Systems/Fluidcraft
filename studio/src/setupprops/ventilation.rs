@@ -370,7 +370,6 @@ impl Panel<'_> {
             ) {
                 self.change("comfort.turbulence_intensity", json!(x));
             }
-            ui.weak("%");
             if cf.turbulence_intensity.is_some() {
                 ui.colored_label(SET, "set by you");
                 if ui

@@ -1,0 +1,16 @@
+# What a five-hole probe measured between the rows at midspan, means over two pitches: R. P. Dring, H. D. Joslyn and M. F. Blair, NASA
+# CR-179469 (1987), the numbers printed over the curves of figures 15 to 17 (behind the first vanes), 21 to 23 (behind the rotor, and
+# relative to it) and 27 to 29 (behind the second vanes), without the turbulence grid, the gap ahead of the rotor 50 %.
+# row, Cx/Um, distance behind the trailing edge over the airfoil's length, total and static pressure as (PT0 - P) / (rho Um^2 / 2),
+# speed along the axis over Um, angle from the axis (degrees). The scan leaves the last digit of the rotor's 0.890 and of the second
+# vanes' 0.668 uncertain by 2.
+row,flow,behind,total,static,axial,angle
+1,0.68,0.17,0.116,3.485,0.695,67.613
+1,0.78,0.17,0.155,4.482,0.798,67.595
+1,0.96,0.17,0.237,6.834,0.995,67.341
+2,0.68,0.36,3.055,5.278,0.758,-59.719
+2,0.78,0.36,3.698,6.745,0.890,-58.299
+2,0.96,0.36,5.612,9.898,1.087,-58.381
+3,0.68,0.14,4.612,7.281,0.668,66.338
+3,0.78,0.14,5.813,9.293,0.763,66.304
+3,0.96,0.14,8.225,13.301,0.913,66.673

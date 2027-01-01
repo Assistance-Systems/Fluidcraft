@@ -15,6 +15,9 @@
 #     and scalar uniform round each downstream band to 1e-12, and each band's fluxes of mass,
 #     scalar, angular momentum and k equal on both sides to 1e-12; the mixed-out total pressure
 #     below the mass-averaged one (mixing loses total pressure);
+#   rings-24x4-20x4-jet: a jet through a part of the inlet (3 m/s beside 0.02 m/s, nu 0.01 m2/s,
+#     200 iterations) draws fluid back through the plane, at more than 0.1 m/s: each of those faces
+#     has the pressure of its band behind the plane less u_n^2/2, to 1e-5 m2/s2;
 #   stage-24x4-20x4: a steady laminar stage case (frozen rotor upstream at 30 rpm, 30 SIMPLE
 #     iterations) runs end to end; the note reports 4 radial bands, mass-averaged, a mass
 #     imbalance below 0.01 %, the mass flow within 2 % of rho U A, which side turns and which

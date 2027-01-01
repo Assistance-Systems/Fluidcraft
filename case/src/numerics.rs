@@ -612,7 +612,7 @@ impl FvNumerics {
             "thin_layer_gradient" => (
                 "thin_layer_gradient",
                 self.thin_layer_gradient.map(|n| n as f64),
-                Resolved::auto(0.0, "fv.thin_layer_gradient", "0 (off): the pressure gradient of every cell is the least-squares one. 1 takes the Green-Gauss gradient in the cells on both sides of a face where one cell takes under a tenth of the way between the two centres, which keeps a run with prism layers a hundredth of a millimetre thick at sharp edges (a wing's trailing edge, a car's roof edge) from breaking down. It can give clearly wrong drag on smooth bodies with layers (a sphere: 0.043 against 0.102). The CPU only; a run with it on stays on the CPU and says why", vec![]),
+                Resolved::auto(0.0, "fv.thin_layer_gradient", "0 (off): the pressure gradient is the least-squares one, and in prism layers crushed to a hundredth of a millimetre at a sharp edge (a wing's trailing edge, a car's roof edge) it comes from what stands on the cells' faces, which keeps such runs from breaking down. 1 takes the Green-Gauss gradient in the cells on both sides of a face where one cell takes under a tenth of the way between the two centres: something to try when a run breaks down there all the same. It gives clearly wrong drag on smooth bodies with layers (a sphere: 0.055 against 0.126). The CPU only; a run with it on stays on the CPU and says why", vec![]),
                 true,
                 Kind::Count,
             ),

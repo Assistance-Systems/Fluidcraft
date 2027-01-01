@@ -485,6 +485,8 @@ pub struct Turbulence {
     /// The molecular viscosity of every cell and boundary face when it varies (None: the
     /// scalar `nu` everywhere), set by the flow before each update ([`Turbulence::set_local_nu`]).
     pub local_nu: Option<LocalNu>,
+    /// What the fields started from.
+    start: Inflow,
 }
 
 /// The molecular kinematic viscosity μ/ρ where it varies from place to place (m²/s): a
@@ -500,7 +502,8 @@ pub struct LocalNu {
 }
 
 /// What a time step changes in a [`Turbulence`]: the model's fields with their old time levels
-/// and boundary values, its eddy viscosity and per-cell state, and the wall state. Saved before
+/// and boundary values, its eddy viscosity and per-cell state, the wall state and the curvature
+/// correction's strain rates. Saved before
 /// a step by [`Turbulence::save_state`] and put back by [`Turbulence::restore_state`], so that a
 /// step redone in an outer coupling iteration advances the turbulence once, from where the first
 /// try started, and gives the same result bit for bit.
@@ -510,6 +513,7 @@ pub struct TurbulenceState {
     nut: Vec<f64>,
     state: Vec<Vec<f64>>,
     wall: WallValues,
+    curvature: Option<curvature::Curvature>,
 }
 
 impl Turbulence {
@@ -578,7 +582,33 @@ impl Turbulence {
             Model::EllipticBlendingKEpsilon => Box::new(ebke::EllipticBlending::new(m, bcs, start, nu)),
         };
         wall.law = model.wall_law();
-        Ok(Turbulence { model, y, wall, convection: Convection::LimitedLinear, curvature: None, qcr: None, local_nu: None })
+        Ok(Turbulence { model, y, wall, convection: Convection::LimitedLinear, curvature: None, qcr: None, local_nu: None, start })
+    }
+
+    /// Start the turbulence near the walls with eddies that have room there: an eddy viscosity of at most
+    /// `κ y C_μ^¼ √k`, as in the log layer of a boundary layer, and the ω, ε or ν̃ that goes with it.
+    ///
+    /// The fields start from the inflow's turbulence everywhere. In the wind on a house that is an eddy
+    /// viscosity of 3 m²/s, also in cells 0.1 mm from the wall: they were so stiff that the first iteration
+    /// took pressures of 3·10⁵ m²/s², and the stacks of crushed layers ([`FvMesh::crushed`]) kept a k of
+    /// 10³ m²/s² and speeds of 100 m/s from it. Other meshes forget it within 50 iterations.
+    pub fn start_near_walls(&mut self) {
+        let k0 = self.start.k;
+        // the share of its eddy viscosity each cell has room for
+        let share: Vec<f64> = {
+            let (nut, k) = (self.model.nut(), self.model.k());
+            let room = |c: usize| KAPPA * self.y[c] * C_MU.powf(0.25) * k.map_or(k0, |k| k[c]).max(0.0).sqrt();
+            (0..nut.len()).map(|c| if nut[c] > room(c) { (room(c) / nut[c]).max(1e-12) } else { 1.0 }).collect()
+        };
+        for field in self.model.fields_mut() {
+            let of_share: fn(f64, f64) -> f64 = match field.name.as_str() {
+                "omega" | "epsilon" => |v, share| v / share,
+                "nu_tilde" => |v, share| v * share,
+                _ => continue,
+            };
+            field.cells.iter_mut().zip(&share).for_each(|(v, &s)| *v = of_share(*v, s));
+        }
+        self.model.nut_mut().iter_mut().zip(&share).for_each(|(v, s)| *v *= s);
     }
 
     pub fn nut(&self) -> &[f64] {
@@ -689,14 +719,14 @@ impl Turbulence {
         }
     }
 
-    /// The state a time step changes ([`TurbulenceState`]). The curvature correction's factor
-    /// is not part of it (the free-surface solver, the one that redoes steps, has none).
+    /// The state a time step changes ([`TurbulenceState`]).
     pub fn save_state(&self) -> TurbulenceState {
         TurbulenceState {
             fields: self.model.fields().into_iter().cloned().collect(),
             nut: self.model.nut().to_vec(),
             state: self.model.state().into_iter().map(|(_, v)| v.to_vec()).collect(),
             wall: self.wall.values(),
+            curvature: self.curvature.clone(),
         }
     }
 
@@ -713,6 +743,7 @@ impl Turbulence {
             v.clone_from(s);
         }
         self.wall.set_values(&saved.wall);
+        self.curvature.clone_from(&saved.curvature);
     }
 
     /// Write what the next iteration goes on from besides the model's own fields and state: the wall treatment's

@@ -127,6 +127,34 @@ fn annotations_fit_across_the_view_and_read_over_dark_fields() {
 }
 
 #[test]
+fn a_line_of_text_stays_off_the_colour_bars() {
+    let text = |words: &str, x: f32| fluidcraft_case::scene::Annotation { x, ..fluidcraft_case::scene::Annotation::new(words) };
+    let opts = RenderOptions { colour_bars: true, ..plain(480, 300) };
+    let mut d = drawing(vec![]);
+    d.scales = vec![Scale { min: -20.0, max: 35.0, ..scale(8) }];
+    let end = overlay::layout(&d, &opts).scene[2];
+    assert!(end < 400, "the bar has a column of its own: {end}");
+    // which columns of the picture a line of text changes
+    let mut over = |a: fluidcraft_case::scene::Annotation| -> (u32, u32) {
+        let without = render(&d, &ortho(), &opts);
+        d.annotations = vec![a];
+        let with = render(&d, &ortho(), &opts);
+        d.annotations.clear();
+        let changed: Vec<u32> = (0..480).filter(|&x| (0..300).any(|y| with.pixel(x, y) != without.pixel(x, y))).collect();
+        (changed[0], *changed.last().unwrap())
+    };
+    // too long to stand beside the bar at its own size, or where it says
+    for (words, x) in [("The air stops at the nose: 635 C there", 0.5), ("The wake of the mirror", 0.7)] {
+        let (_, to) = over(text(words, x));
+        assert!(to < end, "{words}: to {to} of {end}");
+    }
+    // one that is clear of it stands where it says, and one that is placed there does too
+    let (from, to) = over(text("Wake", 0.3));
+    assert!((from + to).abs_diff(2 * 144) < 6, "{from}..{to}");
+    assert!(over(text("Pa", 0.95)).1 > end);
+}
+
+#[test]
 fn a_line_of_text_goes_below_the_title() {
     let opts = RenderOptions { title: Some("Speed: iteration 200".into()), ..plain(400, 200) };
     let text = |words: &str, y: f32| fluidcraft_case::scene::Annotation { y, ..fluidcraft_case::scene::Annotation::new(words) };
@@ -170,6 +198,31 @@ fn a_nearer_triangle_hides_a_farther_one_in_either_order() {
             let red_corner = if cam.fov_y > 0.0 { (cx + 15, cy - 15) } else { (cx + 50, cy - 50) };
             assert_eq!(img.pixel(red_corner.0, red_corner.1), [255, 0, 0, 255], "{cam:?}");
         }
+    }
+}
+
+#[test]
+fn what_lies_under_a_floor_stays_hidden_however_small_its_triangles_are() {
+    // a floor wider than the eye is far, so the near plane is a hair from the eye, and under it a
+    // wall whose triangles are about a pixel each in a small picture
+    let floor = square(-150.0, -100.0, 250.0, 100.0, 0.0, [0.0, 1.0, 0.0, 1.0]);
+    let (n, h) = (160, 0.125f32);
+    let (mut positions, mut indices) = (vec![], vec![]);
+    for j in 0..20 {
+        for i in 0..n {
+            let (x, z) = (h * (i as f32 - 0.5 * n as f32), -0.3 - h * j as f32);
+            let k = positions.len() as u32;
+            positions.extend([[x, 0.0, z], [x + h, 0.0, z], [x + h, 0.0, z - h], [x, 0.0, z - h]]);
+            indices.extend([k, k + 1, k + 2, k, k + 2, k + 3]);
+        }
+    }
+    let cam = Camera { eye: [-35.0, -40.0, 36.0], target: [0.0; 3], up: [0.0, 0.0, 1.0], fov_y: DEFAULT_FOV_Y, ortho_height: 0.0 };
+    for opacity in [1.0, 0.5] {
+        let wall = surface(positions.clone(), indices.clone(), [1.0, 0.0, 0.0, opacity]);
+        let d = drawing(vec![Primitive::Triangles(floor.clone()), Primitive::Triangles(wall)]);
+        let img = render(&d, &cam, &plain(300, 200));
+        let shows = (0..200).flat_map(|y| (0..300).map(move |x| (x, y))).filter(|&(x, y)| img.pixel(x, y)[0] > 0 && img.pixel(x, y)[1] < 250).count();
+        assert_eq!(shows, 0, "the wall under the floor, of opacity {opacity}, shows");
     }
 }
 

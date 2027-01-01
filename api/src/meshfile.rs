@@ -19,6 +19,7 @@
 //! The inputs hash is the one the case's mesh object keeps ([`fluidcraft::case::MeshState`]),
 //! so a file left over from other settings is never taken for the mesh of these ones.
 
+use fluidcraft_case::restart::{move_into_place, PATIENCE};
 use fluidcraft_mesh::{Patch, PatchKind, PolyMesh, Zone};
 use std::io::{BufReader, BufWriter, Read, Write};
 use std::path::Path;
@@ -102,7 +103,7 @@ pub fn write(path: &Path, mesh: &PolyMesh, inputs_hash: &str) -> Result<(), Stri
         w.0.write_all(END)?;
         w.0.flush()?;
         drop(w);
-        std::fs::rename(&tmp, path)
+        move_into_place(&tmp, path, PATIENCE)
     })();
     if r.is_err() {
         let _ = std::fs::remove_file(&tmp);

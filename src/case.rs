@@ -27,6 +27,7 @@ pub const CASE_VERSION: u32 = 2;
 pub use fluidcraft_case::objects::{Named, ObjectList};
 pub use fluidcraft_case::plotstyle::PlotStyle;
 pub use fluidcraft_case::setup::{AutoMeshControls, AxisDirection, MeshLength, MeshZone, Mesher, SurfaceControl, SurfaceLayers, WakeRefinement, ZoneShape};
+pub use fluidcraft_case::units::{display_factor, display_units, in_unit, ShownAs};
 
 macro_rules! named {
     ($($t:ty),*) => {$(
@@ -61,6 +62,11 @@ impl MeshSpec {
     /// A mesh object with nothing generated yet.
     pub fn new(name: impl Into<String>, kind: MeshKind) -> MeshSpec {
         MeshSpec { name: name.into(), kind, generated: None }
+    }
+
+    /// The failing checks of its generated mesh to look at before a run ([`MeshCheck::before_a_run`]).
+    pub fn to_look_at(&self) -> Vec<&MeshCheck> {
+        self.generated.as_ref().map_or(vec![], |g| MeshCheck::before_a_run(&g.quality, self.kind.is_automated()))
     }
 }
 
@@ -124,6 +130,26 @@ impl MeshCheck {
         } else {
             format!("{what} (good: {})", self.limit)
         }
+    }
+
+    /// Whether a run may stop or give a wrong answer where this check fails. The others tell how even a mesh is: they fail at
+    /// edges and in the thin layers at the walls in the automated mesh of nearly every part, also in that of the long wing at
+    /// 4.11° (Final), whose lift and drag come within 1 % of the measured ones (`fv-rectangular-wing`).
+    pub fn hinders_a_run(&self) -> bool {
+        const EVENNESS: [&str; 6] = ["max_skewness", "min_volume_change", "volume_jump_cells", "max_aspect_ratio", "last_layer", "severe_boundary_faces"];
+        !EVENNESS.contains(&self.field.as_str())
+    }
+
+    /// The failing ones of `checks` to look at before a run. An `automated` mesh is FluidCraft's own work: only those that
+    /// hinder a run count. Whoever made another mesh can even it out, so there all of them do.
+    pub fn before_a_run(checks: &[MeshCheck], automated: bool) -> Vec<&MeshCheck> {
+        checks.iter().filter(|c| !c.ok && (!automated || c.hinders_a_run())).collect()
+    }
+
+    /// What the failing checks of an automated mesh say where none of them hinders a run, each named with its limit in `past`.
+    pub fn fit_to_run(past: &[String]) -> String {
+        let n = if past.len() == 1 { "1 check is past its limit".to_string() } else { format!("{} checks are past their limits", past.len()) };
+        format!("fit to run on. At edges and in the thin layers at the walls {n}, as on nearly every part: {}", past.join("; "))
     }
 }
 
@@ -229,6 +255,11 @@ impl PolySource {
 }
 
 impl MeshKind {
+    /// FluidCraft makes the mesh from the parts (or from a region's sea mesh plan).
+    pub fn is_automated(&self) -> bool {
+        matches!(self, MeshKind::Polyhedral { source: PolySource::Automated { .. } })
+    }
+
     pub fn describe(&self) -> &'static str {
         match self {
             MeshKind::Lattice { .. } => "Lattice (LBM)",
@@ -648,6 +679,12 @@ impl RansModel {
     pub fn label(self) -> &'static str {
         self.turbulence().label()
     }
+}
+
+/// The pressure-based finite-volume solver as `solver.set` takes it, without a turbulence model: the case's own then
+/// stays, or FluidCraft picks one.
+fn finite_volume(time: TimeScheme) -> serde_json::Value {
+    json!({ "method": "fv_rans", "time": time })
 }
 
 impl SolverMethod {
@@ -1422,6 +1459,13 @@ impl Report {
         self.load_of()
     }
 
+    /// Whether it is the force on the whole part in some direction as it is at each step, or the
+    /// coefficient of that.
+    pub fn is_whole_force(&self) -> bool {
+        let force = matches!(self.kind, ReportKind::Force { .. } | ReportKind::ForceCoefficient { .. });
+        force && self.surfaces.is_empty() && self.part.is_total() && self.average_over.is_none()
+    }
+
     /// The force or moment a force, moment or coefficient report is of, on named surfaces or not.
     pub fn load_kind_any(&self) -> Option<LoadKind> {
         self.load_of()
@@ -1703,30 +1747,30 @@ impl Report {
     pub fn shown(&self, si: f64) -> f64 {
         si / self.shown_factor()
     }
+
+    /// Its display unit, unless that is empty.
+    fn own_unit(&self) -> Option<&str> {
+        self.display_unit.as_deref().map(str::trim).filter(|u| !u.is_empty())
+    }
 }
 
-/// The size of `unit` in the unit that the values are kept in, `own` (1000 for "kN" and "N"; 1 for "%" and "%"),
-/// or why it does not fit: a unit [`fluidcraft_case::units`] does not know, or one of another
-/// kind ("m/s" for a force).
-pub fn display_factor(own: &str, unit: &str) -> Result<f64, String> {
-    use fluidcraft_case::units::parse_unit;
-    let (kept, want) = parse_unit(own)?;
-    let (f, dim) = parse_unit(unit)?;
-    if dim != want {
-        let si = if own.is_empty() { String::new() } else { format!(", in {own}") };
-        return Err(format!("\"{unit}\" is {}, but its values are {}{si}", dim.describe(), want.describe()));
-    }
-    if !(f.is_finite() && f > 0.0) {
-        return Err(format!("\"{unit}\" cannot show values"));
-    }
-    Ok(f / kept)
+/// How the values of `r`, one of `reports`, are shown: in its display unit, else in the preferred
+/// unit for its kind ([`fluidcraft_case::units`]: Settings > Units), else in its SI unit; in that one
+/// too when the unit asked for cannot show them ([`display_problem`]).
+pub fn shown_as(reports: &ObjectList<Report>, r: &Report) -> ShownAs {
+    let own = r.unit();
+    values_in(reports, r, r.own_unit().unwrap_or_else(|| fluidcraft_case::units::shown_in(&own)))
 }
 
-/// Units to show values whose SI unit is `si_unit` in, for a picker; the SI unit first.
-pub fn display_units(si_unit: &str) -> Vec<&'static str> {
-    const UNITS: [&str; 23] = ["N", "kN", "MN", "N m", "kN m", "MN m", "Pa", "kPa", "MPa", "bar", "m/s", "km/h", "kn", "mph", "m²", "cm²", "mm²", "kg/s", "kg/h", "m³/s", "m³/h", "L/s", "L/min"];
-    let Ok((_, want)) = fluidcraft_case::units::parse_unit(si_unit) else { return vec![] };
-    UNITS.into_iter().filter(|u| fluidcraft_case::units::parse_unit(u).is_ok_and(|(f, d)| d == want && f > 0.0)).collect()
+/// The values of `r`, one of `reports`, in `unit`; in its own where that cannot show them.
+pub fn values_in(reports: &ObjectList<Report>, r: &Report, unit: &str) -> ShownAs {
+    in_unit(&r.unit(), crate::reports::gives_temperatures(&reports.0, r), unit).unwrap_or_else(|_| ShownAs::own(&r.unit()))
+}
+
+/// Why the values of `r`, one of `reports`, cannot be shown in its display unit; None when they can,
+/// or when it has none.
+pub fn display_problem(reports: &ObjectList<Report>, r: &Report) -> Option<String> {
+    in_unit(&r.unit(), crate::reports::gives_temperatures(&reports.0, r), r.own_unit()?).err().map(|e| format!("report \"{}\": {e}", r.name))
 }
 
 /// Name of an axis-aligned direction, if it is one.
@@ -1791,7 +1835,9 @@ pub enum StopKind {
     /// A report has settled: over the last `window` (seconds of simulated time, or iterations
     /// with `basis` iterations) it varied by at most `tolerance` (relative to its mean when
     /// `relative`). Added with `window` or `tolerance` left out (0), they are the run's
-    /// defaults ([`converged_default`]).
+    /// defaults ([`converged_default`]). For the force on the whole part in a steady run (the drag or
+    /// its coefficient) the rest of that force stands still too: the lift and the side force each
+    /// vary by at most 4 times the tolerance, as a share of the whole force.
     Asymptotic {
         report: String,
         #[serde(default)]
@@ -1903,6 +1949,51 @@ pub fn converged_default(report: &str, kind: RunKind, pass_time: Option<f64>) ->
     }
     let (window, start) = pass_time.filter(|p| p.is_finite() && *p > 0.0).map_or((0.5, 1.0), |p| (two_digits(0.5 * p), two_digits(p)));
     StopKind::Asymptotic { report: report.into(), window, tolerance: 0.01, relative: true, start, basis: Basis::Time }
+}
+
+/// How many times what a criterion lets the drag of a steady run move the lift and the side force may move, as a
+/// share of the whole force ([`StopKind::Asymptotic`]). While they are on their way the flow is, and it takes the
+/// drag along in the end, however still that stands for now: the drag coefficient of a car with a steep rear stood at
+/// 0.43 for 100 iterations, with the lift falling by 7 % of the force meanwhile, and went on to between 0.33 and 0.38. A
+/// side force that sways a little in the wake holds nothing up.
+pub const REST_OF_THE_FORCE: f64 = 4.0;
+
+/// [`REST_OF_THE_FORCE`] for a lift or a side force that keeps rising or falling instead of swaying. The advice on a
+/// finished run counts such a load from 1 % of the largest one, so a run at Standard that ends by its criterion is not sent
+/// on by the advice: the lift of a car still fell by 1.7 % of the force when its drag had settled, and the box said "Settled"
+/// with "Run 200 more iterations" under it.
+pub const REST_ON_ITS_WAY: f64 = 2.0;
+
+/// What a criterion that lets the drag of a steady run move by `tolerance` lets the rest of the force move by, in words:
+/// "2 % (1 % while it keeps rising or falling)".
+pub fn rest_stands(tolerance: f64) -> String {
+    let percent = |times: f64| (times * tolerance * 1e6).round() / 1e4;
+    format!("{} % ({} % while it keeps rising or falling)", percent(REST_OF_THE_FORCE), percent(REST_ON_ITS_WAY))
+}
+
+/// How far the force on the parts goes over `samples` along the axis (0 to 2) it moves most along, as a share of its
+/// mean size there; none where there is no force.
+fn force_moves(samples: &[Sample]) -> Option<(usize, f64)> {
+    let along = |i: usize| samples.iter().map(move |s| s.force[i]);
+    let size = (0..3).map(|i| (along(i).sum::<f64>() / samples.len() as f64).powi(2)).sum::<f64>().sqrt();
+    let moves = |i: usize| (along(i).fold(f64::NEG_INFINITY, f64::max) - along(i).fold(f64::INFINITY, f64::min)) / size;
+    (0..3).map(|i| (i, moves(i))).filter(|m| m.1.is_finite()).max_by(|a, b| a.1.total_cmp(&b.1))
+}
+
+/// Whether the force on the parts keeps rising or falling over `samples` along some axis, by more than `most` of what it is
+/// along the axis it is largest on: the straight line through them covers half of the way from its lowest to its highest,
+/// or more.
+fn on_its_way(samples: &[Sample], most: f64) -> bool {
+    let n = samples.len() as f64;
+    let mean = |i: usize| samples.iter().map(|s| s.force[i]).sum::<f64>() / n;
+    let largest = (0..3).map(|i| mean(i).abs()).fold(0.0, f64::max);
+    (0..3).any(|i| {
+        let (lo, hi) = samples.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), s| (a.min(s.force[i]), b.max(s.force[i])));
+        let about_the_middle: f64 = samples.iter().enumerate().map(|(k, s)| (k as f64 - 0.5 * (n - 1.0)) * s.force[i]).sum();
+        // the slope of the line of least squares, times the way from the first sample to the last
+        let line = 12.0 * about_the_middle.abs() / (n * (n + 1.0));
+        hi - lo > most * largest && line >= 0.5 * (hi - lo)
+    })
 }
 
 /// `v` rounded to two significant digits.
@@ -2209,6 +2300,18 @@ pub struct Progress<'a> {
     pub residuals: &'a [fluidcraft_case::Residual],
 }
 
+impl Progress<'_> {
+    /// What a relative change of report `r` about the value `at` is a share of: that value, and for a
+    /// temperature how far it has gone from the one the flow starts at
+    /// ([`fluidcraft_advisor::temperature_change`]).
+    fn scale_of(&self, r: &Report, at: f64) -> f64 {
+        match self.ctx.start.filter(|_| crate::reports::gives_temperatures(&self.reports.0, r)) {
+            Some(start) => fluidcraft_advisor::temperature_change(at, start),
+            None => at.abs(),
+        }
+    }
+}
+
 impl StopCriterion {
     pub fn new(kind: StopKind) -> StopCriterion {
         StopCriterion { name: kind.default_name(), enabled: true, logic: Logic::Or, group: None, kind }
@@ -2253,10 +2356,20 @@ impl StopCriterion {
                 let (lo, hi) = vals.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), v| (a.min(*v), b.max(*v)));
                 let spread = hi - lo;
                 let mean = vals.iter().sum::<f64>() / vals.len() as f64;
-                let tol = if *relative { tolerance * mean.abs() } else { *tolerance };
+                let tol = if *relative { tolerance * p.scale_of(r, mean) } else { *tolerance };
+                // the rest of the force stands still with it
+                let rest = || match r.is_whole_force() && *relative && *basis == Basis::Iterations {
+                    true => {
+                        // the last fifth of the run is what the advice on it goes by
+                        let (window, last_fifth) = (&p.samples[start..], &p.samples[p.samples.len() - p.samples.len() / 5..]);
+                        force_moves(window).is_none_or(|(_, moves)| moves <= REST_OF_THE_FORCE * tolerance)
+                            && ![window, last_fifth].into_iter().any(|samples| on_its_way(samples, REST_ON_ITS_WAY * tolerance))
+                    }
+                    false => true,
+                };
                 // a report added while the run went has values only from then on: it settles
                 // over a window that has them all
-                vals.iter().all(|v| v.is_finite()) && spread <= tol
+                vals.iter().all(|v| v.is_finite()) && spread <= tol && rest()
             }
             StopKind::ReportLimit { report, value, above, start, basis } => {
                 let (Some(r), Some(last)) = (p.reports.by_name(report), p.samples.last()) else {
@@ -2266,19 +2379,19 @@ impl StopCriterion {
                 basis.of(last) >= *start && if *above { v > *value } else { v < *value }
             }
             StopKind::StandardDeviation { report, samples, below, relative, start, basis } => {
-                let Some(v) = last_values(p, report, *samples, *start, *basis) else {
+                let Some((r, v)) = last_values(p, report, *samples, *start, *basis) else {
                     return false;
                 };
                 let n = v.len() as f64;
                 let mean = v.iter().sum::<f64>() / n;
                 let sd = (v.iter().map(|x| (x - mean) * (x - mean)).sum::<f64>() / n).sqrt();
-                sd.is_finite() && sd <= if *relative { below * mean.abs() } else { *below }
+                sd.is_finite() && sd <= if *relative { below * p.scale_of(r, mean) } else { *below }
             }
             StopKind::RelativeChange { report, samples, below, start, basis } => {
-                let Some(v) = last_values(p, report, samples + 1, *start, *basis) else {
+                let Some((r, v)) = last_values(p, report, samples + 1, *start, *basis) else {
                     return false;
                 };
-                v.windows(2).all(|w| (w[1] - w[0]).abs() <= below * w[1].abs())
+                v.windows(2).all(|w| (w[1] - w[0]).abs() <= below * p.scale_of(r, w[1]))
             }
             // a hair short of the limit, for the round-off of adding up the steps
             StopKind::PhysicalTime { seconds } if p.dt_varies => p.time >= seconds * (1.0 - 1e-12),
@@ -2288,13 +2401,13 @@ impl StopCriterion {
     }
 }
 
-/// The values of `report` in the last `n` (at least 2) samples, when there are that many and the
-/// first of them is at or after `start`.
-fn last_values(p: &Progress, report: &str, n: usize, start: f64, basis: Basis) -> Option<Vec<f64>> {
+/// The report called `report` and its values in the last `n` (at least 2) samples, when there are
+/// that many and the first of them is at or after `start`.
+fn last_values<'a>(p: &Progress<'a>, report: &str, n: usize, start: f64, basis: Basis) -> Option<(&'a Report, Vec<f64>)> {
     let r = p.reports.by_name(report)?;
     let n = n.max(2);
     let tail = p.samples.get(p.samples.len().checked_sub(n)?..)?;
-    (basis.of(&tail[0]) >= start).then(|| values_from(p, r, p.samples.len() - n))
+    (basis.of(&tail[0]) >= start).then(|| (r, values_from(p, r, p.samples.len() - n)))
 }
 
 /// The values of report `r` at the samples from `from` on: a statistic, an expression or a
@@ -2668,9 +2781,10 @@ pub enum UpdateUnit {
 pub enum SceneKind {
     /// The part inside its tunnel.
     Geometry,
-    /// Velocity magnitude on the mid-height plane.
+    /// Velocity magnitude on a plane across Z: through the middle of the domain, or through that of the parts where
+    /// the first passes beside them, as above a car on its road ([`crate::tunnel::picture_plane`]).
     VelocityHorizontal,
-    /// Velocity magnitude on the mid-span plane.
+    /// Velocity magnitude on a plane across Y, placed the same way.
     VelocityVertical,
     /// The named mesh, with any others drawn in the same scene (e.g. the LBM lattice and a
     /// finite-volume mesh over it).
@@ -2739,7 +2853,15 @@ pub struct Case {
     /// The speed of the wind tunnel's main inlet when the setup was last brought in step with
     /// the tunnel: when it differs, you changed the inlet, and the tunnel's speed follows.
     #[doc(hidden)]
-    pub inlet_synced: crate::model::Memo,
+    pub inlet_synced: crate::model::Memo<f64>,
+    /// The report the run was mostly made for ([`Case::headline_report`]) when the setup was last
+    /// brought in step: when it is another now, the criterion on it follows.
+    #[doc(hidden)]
+    pub answer_synced: crate::model::Memo<String>,
+    /// The directions of the standard force reports ([`Case::standard_directions`]) when the setup was last
+    /// brought in step: when they are others now, the flow of a 2D case was turned, and the reports follow.
+    #[doc(hidden)]
+    pub directions_synced: crate::model::Memo<[[f64; 3]; 3]>,
     /// Deviations from best practice the user accepted, each with the reason (the advisor's
     /// advice at that node then shows as accepted instead of as a warning).
     pub accepted: Vec<fluidcraft_advisor::Accepted>,
@@ -2755,8 +2877,15 @@ pub struct Case {
 
 impl Default for Case {
     fn default() -> Self {
-        Case::from_tunnel(TunnelOpts::default())
+        Case::from_tunnel(unevenly_started(TunnelOpts::default()))
     }
+}
+
+/// `o` with the weak swirl that the lattice Boltzmann runs of a new case start with
+/// ([`crate::tunnel::InitOpts::disturbance`]).
+fn unevenly_started(mut o: TunnelOpts) -> TunnelOpts {
+    o.init.disturbance = crate::tunnel::START_DISTURBANCE;
+    o
 }
 
 /// Kinds of object that are referred to by name.
@@ -2878,6 +3007,8 @@ impl Case {
             setup: Case::wind_tunnel_setup(&o),
             template_inputs: crate::model::template_inputs(&o),
             inlet_synced: crate::model::Memo(Some(o.speed)),
+            answer_synced: crate::model::Memo(Some("Drag coefficient".into())),
+            directions_synced: Default::default(),
             tunnel: o,
             accepted: vec![],
             parameters: ObjectList::default(),
@@ -2887,11 +3018,22 @@ impl Case {
         }
     }
 
+    /// Make the finite-volume solver's turbulence model your pick, which stays whatever the flow. [`Edit::SetSolver`]
+    /// takes k-ω SST, the default, for a choice left to FluidCraft, and it is none where a command names it.
+    pub fn pick_the_solvers_turbulence(&mut self) {
+        let SolverMethod::FvRans { turbulence, .. } = self.solver.method else { return };
+        for c in self.setup.physics.0.iter_mut() {
+            c.pick_turbulence(turbulence.turbulence());
+        }
+        self.setup.resolve();
+        self.setup.refresh_auto();
+    }
+
     /// A case a person starts: [`Case::from_tunnel`] on the pressure-based finite-volume solver
     /// (the established engineering method) with its automated mesh. The lattice Boltzmann
     /// solver stays one pick away (Solver > Method), and [`Case::default`] stays on it.
     pub fn starting(o: TunnelOpts) -> Case {
-        let mut c = Case::from_tunnel(o);
+        let mut c = Case::from_tunnel(unevenly_started(o));
         let method = SolverMethod::FvRans { time: TimeScheme::default(), turbulence: RansModel::default() };
         let _ = c.apply(Edit::SetSolver { method });
         c
@@ -2941,7 +3083,7 @@ impl Case {
     }
 
     /// Whether surface `s` of an imported mesh is a wall: its boundary is, or without one its name.
-    fn is_wall(&self, s: &MeshSurface) -> bool {
+    pub(crate) fn is_wall(&self, s: &MeshSurface) -> bool {
         let taken = self.setup.regions.get(0).and_then(|r| r.boundary_for(&s.name));
         taken.map_or(s.kind == "wall", |b| matches!(b.kind, fluidcraft_case::setup::BoundaryKind::Wall { .. }))
     }
@@ -2954,14 +3096,23 @@ impl Case {
         Some((t.chord?, t.thickness))
     }
 
-    /// The report a run of the case is mostly made for, as far as its reports tell: the drag
-    /// coefficient (a force coefficient along +X), else the first force coefficient; with the fluid
-    /// inside the parts the first pressure drop. The run stops when it settles
-    /// ([`crate::preflight::set_level`]), and what a run found leads with it.
+    /// The report a run of the case is mostly made for, as far as its reports tell: how hot a solid
+    /// that makes heat gets, else what the flow is asked for ([`Case::flow_report`]). The run stops
+    /// when it settles ([`crate::preflight::set_level`]), and what a run found leads with it.
     pub fn headline_report(&self) -> Option<&Report> {
-        let drop = |r: &&Report| matches!(r.kind, ReportKind::PressureDrop { .. });
-        if let Some(r) = self.reports.iter().find(drop).filter(|_| self.fluid_inside()) {
-            return Some(r);
+        self.solid_temperatures().into_iter().find(|t| t.1).map(|t| t.0).or_else(|| self.flow_report())
+    }
+
+    /// The report that tells most of the flow itself: the drag coefficient (a force coefficient along
+    /// +X), else the first force coefficient; with the fluid inside the parts the first pressure
+    /// drop, or the first moment in a tank that nothing flows through.
+    pub fn flow_report(&self) -> Option<&Report> {
+        if self.fluid_inside() {
+            let drop = self.reports.iter().find(|r| matches!(r.kind, ReportKind::PressureDrop { .. }) && self.has_its_sides(r));
+            let moment = |r: &&Report| matches!(r.kind, ReportKind::Moment { .. } | ReportKind::MomentCoefficient { .. });
+            if let Some(r) = drop.or_else(|| self.reports.iter().find(moment)) {
+                return Some(r);
+            }
         }
         let along = |r: &&Report| matches!(r.kind, ReportKind::ForceCoefficient { direction, .. } if direction[0] > 0.9);
         self.reports.iter().find(along).or_else(|| self.reports.iter().find(|r| matches!(r.kind, ReportKind::ForceCoefficient { .. })))
@@ -2971,8 +3122,28 @@ impl Case {
     /// chip in the wind that is what the run is made for, and what it found leads with it.
     pub fn solid_temperatures(&self) -> Vec<(&Report, bool)> {
         let solids = |r: &Report| r.parts().iter().map(|n| self.setup.solids.by_name(n)).collect::<Option<Vec<_>>>().filter(|v| !v.is_empty());
-        let of = self.reports.iter().filter(|r| matches!(r.kind, ReportKind::Volume { .. }) && r.unit() == "K");
+        let of = self.reports.iter().filter(|r| matches!(r.kind, ReportKind::Volume { .. }) && crate::reports::gives_temperatures(&self.reports.0, r));
         of.filter_map(|r| Some((r, solids(r)?.iter().any(|s| s.makes_heat())))).collect()
+    }
+
+    /// What a relative change of report `name` is a share of, in words after the share ("within 1 %
+    /// of its change from the start temperature"): nothing for the report's value.
+    pub fn share_of(&self, name: &str) -> &'static str {
+        let warm = |r: &Report| self.start_temperature().is_some() && crate::reports::gives_temperatures(&self.reports.0, r);
+        if self.reports.by_name(name).is_some_and(warm) {
+            " of its change from the start temperature"
+        } else {
+            ""
+        }
+    }
+
+    /// What a criterion on the report `name` of a steady run asks of the rest of the force, in words that follow the
+    /// share `tolerance` of its own ([`rest_stands`]), or nothing.
+    pub fn rest_within(&self, name: &str, tolerance: f64) -> String {
+        match self.reports.by_name(name) {
+            Some(r) if r.is_whole_force() => format!(" and the rest of the force within {}", rest_stands(tolerance)),
+            _ => String::new(),
+        }
     }
 
     /// The temperature the flow of the case's first region starts at, K; None without heat.
@@ -3153,6 +3324,7 @@ impl Case {
         }
         v.extend(self.table_value_issues());
         v.extend(self.function_issues());
+        v.extend(self.inflow_issues());
         for m in &self.monitors.0 {
             for ts in &m.tables {
                 let ok = self.tables.by_name(&ts.table).is_some_and(|t| t.column(&ts.x).is_some() && t.column(&ts.y).is_some());
@@ -3191,7 +3363,7 @@ impl Case {
         // the density-based run stops at conducting solids, at the first region's periodic pairs and
         // mesh interfaces and at its particles (api/src/fv.rs): the pressure-based solver takes them
         if let SolverMethod::FvDensity { .. } = self.solver.method {
-            let fv = SolverMethod::FvRans { time: TimeScheme::default(), turbulence: RansModel::default() };
+            let fv = finite_volume(TimeScheme::default());
             let first = self.setup.regions.get(0);
             if !self.setup.solids.is_empty() {
                 v.push(
@@ -3229,7 +3401,7 @@ impl Case {
             for c in self.setup.physics.iter() {
                 let fluidcraft_case::setup::Phases::Single { material } = &c.phases else { continue };
                 if self.setup.material(material.as_str()).is_some_and(|m| m.non_newtonian.is_some()) {
-                    let fv = SolverMethod::FvRans { time: TimeScheme::default(), turbulence: RansModel::default() };
+                    let fv = finite_volume(TimeScheme::default());
                     v.push(
                         CaseIssue::error(
                             NodePath::new(&["physics", &c.name]),
@@ -3248,7 +3420,7 @@ impl Case {
             for c in self.setup.physics.iter() {
                 let fluidcraft_case::setup::Phases::Single { material } = &c.phases else { continue };
                 if self.setup.material(material.as_str()).is_some_and(|m| m.phase_change.is_some()) {
-                    let fv = SolverMethod::FvRans { time: TimeScheme::Transient, turbulence: RansModel::default() };
+                    let fv = finite_volume(TimeScheme::Transient);
                     v.push(
                         CaseIssue::error(
                             NodePath::new(&["physics", &c.name]),
@@ -3262,7 +3434,7 @@ impl Case {
         }
         // an FSI coupling runs in the pressure-based finite-volume solver
         if let Some(f) = self.setup.fsi.get(0).filter(|_| !matches!(self.solver.method, SolverMethod::FvRans { .. })) {
-            let fv = SolverMethod::FvRans { time: TimeScheme::default(), turbulence: RansModel::default() };
+            let fv = finite_volume(TimeScheme::default());
             v.push(
                 CaseIssue::error(NodePath::new(&["fsi", &f.name]), format!("FSI \"{}\" runs with the pressure-based finite-volume solver, and the solver is {}", f.name, self.solver.method.describe()))
                     .rule("fsi.solver")
@@ -3347,13 +3519,20 @@ impl Case {
         v.extend(self.surfaces_not_in_the_mesh());
         // the generated mesh a run would use fails a quality check (they were checked when it was made)
         if let Some(m) = self.active_mesh().filter(|m| m.kind.fits(&self.solver.method)) {
-            let bad: Vec<String> = m.generated.iter().flat_map(|g| g.quality.iter()).filter(|c| !c.ok).map(MeshCheck::to_look_at).collect();
+            let bad: Vec<String> = m.to_look_at().into_iter().map(MeshCheck::to_look_at).collect();
+            let past: Vec<String> = m.generated.iter().flat_map(|g| &g.quality).filter(|c| !c.ok).map(MeshCheck::to_look_at).collect();
             if !bad.is_empty() {
                 let what = if bad.len() == 1 { "1 quality check to look at".to_string() } else { format!("{} quality checks to look at", bad.len()) };
                 v.push(
                     CaseIssue::warning(node_path(Kind::Mesh, &m.name), format!("the generated mesh \"{}\" has {what}: {}", m.name, bad.join("; ")))
                         .rule("mesh.quality")
                         .hint("Right-click the mesh and choose Check mesh to see each limit. Repair invalid geometry before running. Other failures can slow convergence."),
+                );
+            } else if !past.is_empty() {
+                v.push(
+                    CaseIssue::info(node_path(Kind::Mesh, &m.name), format!("the generated mesh \"{}\" is {}", m.name, MeshCheck::fit_to_run(&past)))
+                        .rule("mesh.quality")
+                        .hint("There is nothing to do before a run. How much the mesh decides the answer shows when the case is run at a finer fidelity too."),
                 );
             }
         }
@@ -3382,7 +3561,7 @@ impl Case {
         // the lattice solver runs the wind tunnel: its boundaries must be ones it has
         if matches!(self.solver.method, SolverMethod::Lbm { .. }) && self.is_tunnel_region() {
             if let Some(r) = self.setup.regions.get(0) {
-                let fv = SolverMethod::FvRans { time: TimeScheme::Steady, turbulence: RansModel::KOmegaSst };
+                let fv = finite_volume(TimeScheme::Steady);
                 for (b, why, blocks) in crate::model::lbm_boundary_problems(r) {
                     let node = NodePath::new(&["regions", &r.name, &b]);
                     let i = if blocks { CaseIssue::error(node, why) } else { CaseIssue::warning(node, why) };
@@ -3589,7 +3768,7 @@ impl Case {
     fn zones_left_out(&self) -> Vec<CaseIssue> {
         use fluidcraft_case::zones::ZoneModel;
         let Some(r) = self.setup.regions.get(0) else { return vec![] };
-        let fv = SolverMethod::FvRans { time: TimeScheme::default(), turbulence: RansModel::default() };
+        let fv = finite_volume(TimeScheme::default());
         r.zones
             .iter()
             .filter(|z| !matches!(z.model, ZoneModel::Net(_) | ZoneModel::Rotating(_)))
@@ -3615,7 +3794,7 @@ impl Case {
         let Some(r) = self.setup.regions.get(0).filter(|r| r.domain.is_inside()) else { return v };
         let node = NodePath::new(&["regions", &r.name]);
         if matches!(self.solver.method, SolverMethod::Lbm { .. }) {
-            let fv = SolverMethod::FvRans { time: TimeScheme::default(), turbulence: RansModel::default() };
+            let fv = finite_volume(TimeScheme::default());
             v.push(
                 CaseIssue::error(node.clone(), format!("the fluid of region \"{}\" is inside the parts, and the lattice Boltzmann solver runs the flow around them only", r.name))
                     .rule("solver.inside_lattice")
@@ -3715,7 +3894,7 @@ impl Case {
                     v.push(CaseIssue::warning(node.clone(), format!("report \"{}\": a reference area, speed or density must be above zero", r.name)).rule("report.reference_not_positive"));
                 }
             }
-            if let Some(Err(e)) = r.display_factor() {
+            if let Some(e) = display_problem(&self.reports, r) {
                 let mut si = r.clone();
                 si.display_unit = None;
                 let shown = if r.unit().is_empty() { "as plain numbers".to_string() } else { format!("in {}", r.unit()) };
@@ -3838,7 +4017,7 @@ impl Case {
                 // a force or moment on the parts' surfaces is the lattice solver's too; what it cannot give is the
                 // split of that load (a value for each surface, the pressure's share or the friction's)
                 let load = r.load_of().is_some() || matches!(r.kind, ReportKind::CentreOfPressure { .. });
-                let fv = SolverMethod::FvRans { time: TimeScheme::Steady, turbulence: RansModel::KOmegaSst };
+                let fv = finite_volume(TimeScheme::Steady);
                 let issue = if load {
                     let what = match (r.per_surface, r.part.is_total()) {
                         (true, true) => "a value for each surface".to_string(),
@@ -4125,9 +4304,21 @@ impl Case {
         let of = |pick: &dyn Fn(&B) -> bool| -> Vec<String> {
             self.setup.regions.iter().flat_map(|r| r.boundaries.iter().filter(|b| pick(&b.kind) && self.on_mesh(b)).map(move |b| self.boundary_ref(&r.name, &b.name))).collect()
         };
-        let from = if from.is_empty() { of(&|k| matches!(k, B::Inlet { .. } | B::WaveInlet)) } else { from.to_vec() };
-        let to = if to.is_empty() { of(&|k| matches!(k, B::Outlet { .. } | B::CalmSea { .. })) } else { to.to_vec() };
+        let from = if from.is_empty() { of(&|k| k.lets_flow_in() || matches!(k, B::WaveInlet)) } else { from.to_vec() };
+        let to = if to.is_empty() { of(&|k| matches!(k, B::Outlet { .. } | B::Outflow { .. } | B::CalmSea { .. })) } else { to.to_vec() };
         (from, to)
+    }
+
+    /// Whether report `r` can have a value as far as its boundaries go: a pressure drop needs some on
+    /// both sides, which a closed tank has not.
+    pub fn has_its_sides(&self, r: &Report) -> bool {
+        match &r.kind {
+            ReportKind::PressureDrop { from, to, .. } => {
+                let (from, to) = self.pressure_drop_sides(from, to);
+                !from.is_empty() && !to.is_empty()
+            }
+            _ => true,
+        }
     }
 
     /// How a report names boundary `boundary` of region `region`: by its name, or as
@@ -4503,10 +4694,21 @@ impl Case {
                         m.style.series.insert(n.clone(), st);
                     }
                 }
+                // a criterion named after what it watches gets the new name in its own
+                let after_it: Vec<usize> = (0..self.stopping.0.len())
+                    .filter(|&i| {
+                        let c = &self.stopping.0[i];
+                        c.kind.report().is_some_and(|r| *r == old) && c.name == c.kind.default_name()
+                    })
+                    .collect();
                 for c in &mut self.stopping.0 {
                     if let Some(report) = c.kind.report_mut().filter(|r| **r == old) {
                         *report = n.clone();
                     }
+                }
+                for i in after_it {
+                    // (another may have that name already)
+                    let _ = self.rename(Kind::Stop, i, &self.stopping.0[i].kind.default_name());
                 }
                 // statistics and expressions of it
                 for r in &mut self.reports.0 {
@@ -4840,6 +5042,8 @@ impl Case {
         }
         // the inlet as it was saved: no change of yours
         c.inlet_synced = crate::model::Memo(c.main_inlet_speed());
+        c.answer_synced = crate::model::Memo(c.headline_report().map(|r| r.name.clone()));
+        c.directions_synced = crate::model::Memo(Some(c.standard_directions()));
         c.accepted = f.accepted;
         c.parameters = f.parameters;
         c.tables = f.tables;
@@ -5009,6 +5213,24 @@ impl Case {
         self.tables.0.iter_mut().filter(|t| t.extract.is_none()).filter_map(|t| t.read_copy(base).err()).collect()
     }
 
+    /// Have this case, made when its folder was `from`, use the files of the folder `to`, where `now`, the case as it
+    /// is there, has them: the folder has been moved, or this is of a copy. A file that `now` still has in `from` is
+    /// that one.
+    pub fn move_with(&mut self, now: &Case, from: &Path, to: &Path) {
+        let mut now = now.clone();
+        let there: std::collections::HashSet<&PathBuf> =
+            paths_of(&mut now.tunnel, Some(&mut now.meshes), Some(&mut now.scenes), Some(&mut now.derived_parts), Some(&mut now.setup)).into_iter().map(|p| &*p).collect();
+        let own = paths_of(&mut self.tunnel, Some(&mut self.meshes), Some(&mut self.scenes), Some(&mut self.derived_parts), Some(&mut self.setup));
+        // (the inputs the template's objects were made from too, or they would be made again)
+        for p in own.into_iter().chain(paths_of(&mut self.template_inputs, None, None, None, None)) {
+            let Ok(inside) = p.strip_prefix(from) else { continue };
+            let moved = to.join(inside);
+            if there.contains(&moved) || !there.contains(p) && !p.exists() && moved.exists() {
+                *p = moved;
+            }
+        }
+    }
+
     /// The case as the text of a case file, its paths as they are in the case.
     pub fn to_toml(&self) -> io::Result<String> {
         self.to_toml_in(&[])
@@ -5065,10 +5287,12 @@ impl Case {
     }
 }
 
-/// Take the path `p` from the folder `base` when it is relative.
-fn from_folder(base: &Path, p: &mut PathBuf) {
+/// Take the path `p` from the folder `base` when it is relative. A case file has `/` between the names of a path;
+/// here they get what this system has, so that the path reads as the one a run was made with: two cases are
+/// compared by their text, and on Windows `meshes/a.msh` would look like another file than `meshes\a.msh`.
+pub(crate) fn from_folder(base: &Path, p: &mut PathBuf) {
     if p.is_relative() && !p.as_os_str().is_empty() {
-        *p = base.join(&*p);
+        *p = base.join(p.components().collect::<PathBuf>());
     }
 }
 
@@ -5274,7 +5498,7 @@ impl Case {
                 report.name = self.reports.unique_name(&report.name);
                 self.complete_report(&mut report)?;
                 // a display unit of another kind than the report's ("m/s" for a force) is refused
-                if let Some(Err(e)) = report.display_factor() {
+                if let Some(e) = display_problem(&self.reports, &report) {
                     return Err(e);
                 }
                 let i = self.reports.add(report);
@@ -5605,51 +5829,56 @@ struct CaseFile {
 
 impl CaseFile {
     /// The paths [`Case::load`] takes from the case file's folder (`folders`, [`into_folder`]), written relative to
-    /// it when they lie inside it, the reverse of what `load` does, path for path: the tunnel's STL, output folder
-    /// and parts, the mesh files, the STL files of derived parts, the 3D models of field scenes, the files of the
-    /// set-up's parts, the mode files of FSI structures and the inlet profiles' files. The file tables' copies are
-    /// relative to the folder already. A path outside the folder stays as it is. Keep this in step with `load`.
+    /// it when they lie inside it, the reverse of what `load` does, path for path ([`paths_of`]). The file tables'
+    /// copies are relative to the folder already. A path outside the folder stays as it is. Keep this in step with
+    /// `load`.
     fn relative_to(&mut self, folders: &[&Path]) {
-        into_folder(folders,&mut self.tunnel.stl);
-        into_folder(folders,&mut self.tunnel.out);
-        for p in &mut self.tunnel.parts {
-            if let crate::parts::PartSource::Parametric { design: path, .. } | crate::parts::PartSource::Discrete { file: path, .. } | crate::parts::PartSource::Buildings { file: path, .. } = &mut p.source {
-                into_folder(folders,path);
-            }
-        }
-        for p in self.derived_parts.iter_mut().flat_map(|l| l.0.iter_mut()) {
-            if let fluidcraft_case::scene::PartShape::Stl { path, .. } = &mut p.shape {
-                into_folder(folders,path);
-            }
-        }
-        for m in self.meshes.iter_mut().flat_map(|l| l.0.iter_mut()) {
-            if let MeshKind::Polyhedral { source: PolySource::File { path, .. } } = &mut m.kind {
-                into_folder(folders,path);
-            }
-        }
-        for sc in self.scenes.iter_mut().flat_map(|l| l.0.iter_mut()) {
-            if let SceneKind::Field(f) = &mut sc.kind {
-                for d in &mut f.displayers {
-                    if let fluidcraft_case::scene::Shape::Model { path, .. } = &mut d.shape {
-                        into_folder(folders,path);
-                    }
-                }
-            }
-        }
-        if let Some(setup) = &mut self.setup {
-            for p in &mut setup.parts.0 {
-                into_folder(folders, &mut p.file);
-            }
-            for p in setup.every_boundary_mut().filter_map(|b| b.profile.as_mut()) {
-                into_folder(folders, &mut p.file);
-            }
-            for f in &mut setup.fsi.0 {
-                if let fluidcraft_case::fsi::Structure::Modal(fluidcraft_case::fsi::ModalSpec { file: Some(path), .. }) = &mut f.structure {
-                    into_folder(folders,path);
-                }
-            }
+        for p in paths_of(&mut self.tunnel, self.meshes.as_mut(), self.scenes.as_mut(), self.derived_parts.as_mut(), self.setup.as_mut()) {
+            into_folder(folders, p);
         }
     }
+}
+
+/// The paths of a case that go with its folder: the tunnel's STL, output folder and parts, the mesh files, the
+/// STL files of derived parts, the 3D models of field scenes, the files of the set-up's parts, the mode files of
+/// FSI structures and the inlet profiles' files.
+fn paths_of<'a>(
+    tunnel: &'a mut TunnelOpts,
+    meshes: Option<&'a mut ObjectList<MeshSpec>>,
+    scenes: Option<&'a mut ObjectList<Scene>>,
+    derived_parts: Option<&'a mut ObjectList<fluidcraft_case::scene::DerivedPart>>,
+    setup: Option<&'a mut fluidcraft_case::setup::Setup>,
+) -> Vec<&'a mut PathBuf> {
+    use crate::parts::PartSource;
+    let mut all = vec![&mut tunnel.stl, &mut tunnel.out];
+    all.extend(tunnel.parts.iter_mut().filter_map(|p| match &mut p.source {
+        PartSource::Parametric { design: path, .. } | PartSource::Discrete { file: path, .. } | PartSource::Buildings { file: path, .. } => Some(path),
+        _ => None,
+    }));
+    all.extend(derived_parts.into_iter().flat_map(|l| l.0.iter_mut()).filter_map(|p| match &mut p.shape {
+        fluidcraft_case::scene::PartShape::Stl { path, .. } => Some(path),
+        _ => None,
+    }));
+    all.extend(meshes.into_iter().flat_map(|l| l.0.iter_mut()).filter_map(|m| match &mut m.kind {
+        MeshKind::Polyhedral { source: PolySource::File { path, .. } } => Some(path),
+        _ => None,
+    }));
+    for sc in scenes.into_iter().flat_map(|l| l.0.iter_mut()) {
+        let SceneKind::Field(f) = &mut sc.kind else { continue };
+        all.extend(f.displayers.iter_mut().filter_map(|d| match &mut d.shape {
+            fluidcraft_case::scene::Shape::Model { path, .. } => Some(path),
+            _ => None,
+        }));
+    }
+    if let Some(setup) = setup {
+        all.extend(setup.parts.0.iter_mut().map(|p| &mut p.file));
+        all.extend(setup.fsi.0.iter_mut().filter_map(|f| match &mut f.structure {
+            fluidcraft_case::fsi::Structure::Modal(m) => m.file.as_mut(),
+            _ => None,
+        }));
+        all.extend(setup.regions.0.iter_mut().flat_map(|r| r.boundaries.0.iter_mut()).chain(setup.other_inlets.iter_mut()).filter_map(|b| b.profile.as_mut()).map(|p| &mut p.file));
+    }
+    all
 }
 
 #[cfg(test)]
@@ -5658,20 +5887,26 @@ mod tests {
 
     #[test]
     fn a_report_shows_its_values_in_its_display_unit() {
+        let none = ObjectList::default();
+        let shown = |r: &Report, si: f64| {
+            let s = shown_as(&none, r);
+            assert!((s.si(s.of(si)) - si).abs() < 1e-9 * si, "{s:?}");
+            (s.unit.clone(), s.of(si))
+        };
         let mut r = Report::force("Drag force", [1.0, 0.0, 0.0]);
-        assert_eq!((r.shown_unit(), r.shown(1500.0)), ("N".to_string(), 1500.0));
+        assert_eq!(shown(&r, 1500.0), ("N".to_string(), 1500.0));
         r.display_unit = Some("kN".into());
-        assert_eq!((r.shown_unit(), r.shown(1500.0)), ("kN".to_string(), 1.5));
+        assert_eq!(shown(&r, 1500.0), ("kN".to_string(), 1.5));
         // moments, pressures, speeds and areas
         let probe = |q| Report::new("p", ReportKind::Probe { at: [0.0; 3], quantity: q, field: None, at_part: None, field_unit: String::new() });
-        for (r, unit, si, shown) in [
+        for (r, unit, si, there) in [
             (Report::new("M", ReportKind::Moment { axis: [0.0, 0.0, 1.0], about: [0.0; 3] }), "kN m", 2000.0, 2.0),
             (probe(ProbeQuantity::Pressure), "bar", 1e5, 1.0),
             (probe(ProbeQuantity::Speed), "km/h", 10.0, 36.0),
             (Report::new("A", ReportKind::FrontalArea { normal: [1.0, 0.0, 0.0] }), "cm²", 0.5, 5000.0),
         ] {
-            let r = Report { display_unit: Some(unit.into()), ..r };
-            assert!((r.shown(si) - shown).abs() < 1e-9 * shown, "{unit}: {}", r.shown(si));
+            let v = shown(&Report { display_unit: Some(unit.into()), ..r }, si);
+            assert!(v.0 == unit && (v.1 - there).abs() < 1e-9 * there, "{v:?}");
         }
         // a field that is not kept in an SI unit: people that a room is too cold for in percent, smoke in the unit it was given in
         let of = |unit: &str| Report::new("f", ReportKind::Probe { at: [0.0; 3], quantity: ProbeQuantity::Speed, field: Some(fluidcraft_case::scene::FieldRef::new("Smoke")), at_part: None, field_unit: unit.into() });
@@ -5680,14 +5915,27 @@ mod tests {
             assert_eq!(r.shown_unit(), unit.unwrap_or(kept));
             assert!((r.shown(value) - shown).abs() < 1e-12 * shown, "{kept} in {unit:?}: {}", r.shown(value));
         }
+        // a field in % or g/m³ holds its values in that: they are shown as they are, whether you pick a unit or not
+        let of = |field: &str, unit: &str, asked: Option<&str>| {
+            let field = Some(fluidcraft_case::scene::FieldRef::new(field));
+            let kind = ReportKind::Probe { at: [0.0; 3], quantity: ProbeQuantity::Speed, field, at_part: None, field_unit: unit.into() };
+            Report { display_unit: asked.map(str::to_string), ..Report::new("p", kind) }
+        };
+        for asked in [None, Some("%")] {
+            assert_eq!(shown(&of("Relative humidity", "%", asked), 45.0), ("%".to_string(), 45.0));
+        }
+        assert_eq!(shown(&of("Smoke density", "mg/m³", None), 1860.0), ("mg/m³".to_string(), 1860.0));
+        let (unit, value) = shown(&of("Smoke density", "mg/m³", Some("g/m³")), 1500.0);
+        assert!(unit == "g/m³" && (value - 1.5).abs() < 1e-12, "{value} {unit}");
         assert_eq!(display_units("N"), ["N", "kN", "MN"]);
         assert_eq!(display_units("m/s"), ["m/s", "km/h", "kn", "mph"]);
+        assert_eq!(display_units("K"), ["K", "°C", "°F"]);
         // a unit of another kind (or none it knows) leaves the values in SI, with a warning and a fix
         let mut c = Case::default();
         for (unit, why) in [("m/s", "\"m/s\" is a speed, but its values are a force, in N"), ("furlong", "unknown unit")] {
             r.display_unit = Some(unit.into());
-            assert_eq!((r.shown_unit(), r.shown(1500.0)), ("N".to_string(), 1500.0));
-            assert!(r.display_factor().unwrap().unwrap_err().contains(why), "{unit}");
+            assert_eq!(shown(&r, 1500.0), ("N".to_string(), 1500.0));
+            assert!(display_problem(&none, &r).unwrap().contains(why), "{unit}");
         }
         r.display_unit = Some("m/s".into());
         c.reports.add(Report { name: "Drag in m/s".into(), ..r.clone() });
@@ -5700,6 +5948,56 @@ mod tests {
         let back = Case::from_toml(&c.to_toml().unwrap()).unwrap();
         assert_eq!(back.reports.by_name("Drag in kN"), Some(&kn));
         assert!(back.reports.by_name("Drag force").unwrap().display_unit.is_none());
+    }
+
+    /// 323.7 K is 50.5 °C, not 323.7 °C. What a report in kelvin gives may be a difference of two
+    /// temperatures, though, which is as much in both: that one stays in kelvin.
+    #[test]
+    fn a_temperature_counts_from_the_zero_of_the_unit_it_is_shown_in() {
+        use crate::reports::{SampleStat, SurfaceStat, VolumeStat, Window};
+        use fluidcraft_case::scene::FieldRef;
+        let of = |name: &str| FieldRef::new(name);
+        let inside =
+            |statistic, field: &str, unit: &str| Report::new("In", ReportKind::Volume { statistic, field: of(field), parts: vec!["Chip".into()], field_unit: unit.into() });
+        let on = |statistic, field: &str| Report::new("On", ReportKind::Surface { statistic, field: of(field), parts: vec![], field_unit: "K".into() });
+        let stat = |name: &str, of: &str, statistic| Report::new(name, ReportKind::Statistic { of: of.into(), statistic, window: Window::LastSamples(10), unit: "K".into() });
+        let probe = Report::new("At", ReportKind::Probe { at: [0.0; 3], quantity: ProbeQuantity::Speed, field: Some(of("Temperature")), at_part: None, field_unit: "K".into() });
+        let reports = ObjectList(vec![
+            inside(VolumeStat::Maximum, "Temperature", "K"),
+            on(SurfaceStat::AreaAverage, "Wall temperature"),
+            probe,
+            stat("Mean", "In", SampleStat::Mean),
+            stat("Highest mean", "Mean", SampleStat::Maximum),
+            // not a temperature, or not known to be one
+            stat("Swing", "In", SampleStat::StandardDeviation),
+            stat("Of the swing", "Swing", SampleStat::Mean),
+            Report { name: "Of yours".into(), ..inside(VolumeStat::Maximum, "Rise", "K") },
+            Report { name: "Added up".into(), ..inside(VolumeStat::VolumeIntegral, "Temperature", "K") },
+            Report::new("Over the air", ReportKind::Expression { expression: "${In} - 293.15".into(), unit: "K".into(), parameters: vec![] }),
+        ]);
+        let shown = |r: &Report, unit: &str| shown_as(&reports, &Report { display_unit: Some(unit.into()), ..r.clone() });
+        for (i, r) in reports.iter().enumerate() {
+            let is = i < 5;
+            assert_eq!(crate::reports::gives_temperatures(&reports.0, r), is, "{}", r.name);
+            for (unit, there) in [("°C", 50.55), ("°F", 122.99)] {
+                let s = shown(r, unit);
+                if is {
+                    assert!(s.unit == unit && (s.of(323.7) - there).abs() < 1e-9 && (s.si(there) - 323.7).abs() < 1e-9, "{}: {s:?}, {}", r.name, s.of(323.7));
+                } else {
+                    assert_eq!((s.unit.as_str(), s.of(30.55)), (&*r.unit(), 30.55), "{}", r.name);
+                }
+            }
+        }
+        // the case says why, and shows them in kelvin
+        let mut c = Case { reports, ..Case::default() };
+        for r in c.reports.0.iter_mut().filter(|r| ["In", "Over the air"].contains(&r.name.as_str())) {
+            r.display_unit = Some("°C".into());
+        }
+        let of: Vec<CaseIssue> = c.issues().into_iter().filter(|i| i.rule == "report.display_unit").collect();
+        assert!(of.len() == 1 && of[0].message.contains("\"Over the air\": \"°C\" has one number for a temperature") && of[0].message.contains("shown in K"), "{of:?}");
+        // a field function of yours that is in °C is shown as it is
+        let yours = inside(VolumeStat::VolumeAverage, "In Celsius", "°C");
+        assert_eq!(shown_as(&c.reports, &yours), ShownAs::own("°C"));
     }
 
     fn sample(t: f64, fx: f64) -> Sample {
@@ -5756,6 +6054,15 @@ mod tests {
         c.rename(Kind::Report, i, "Cd").unwrap();
         assert_eq!(c.monitors.get(0).unwrap().reports, vec!["Cd".to_string()]);
         assert!(matches!(&c.stopping.get(1).unwrap().kind, StopKind::Asymptotic { report, .. } if report == "Cd"));
+        assert_eq!(c.stopping.get(1).unwrap().name, "Cd converged");
+        // one you named yourself keeps its name, and so does one whose new name is taken
+        c.rename(Kind::Stop, 1, "Mine").unwrap();
+        c.rename(Kind::Report, i, "Drag").unwrap();
+        assert_eq!(c.stopping.get(1).unwrap().name, "Mine");
+        c.rename(Kind::Stop, 1, "Drag converged").unwrap();
+        c.rename(Kind::Stop, 0, "Cd converged").unwrap();
+        c.rename(Kind::Report, i, "Cd").unwrap();
+        assert_eq!(c.stopping.iter().map(|x| x.name.as_str()).collect::<Vec<_>>(), ["Cd converged", "Drag converged"]);
         c.rename(Kind::Mesh, 0, "Fine lattice").unwrap();
         assert_eq!(c.solver.mesh, "Fine lattice");
         assert!(c.check().iter().all(|i| !i.error));
@@ -5989,6 +6296,84 @@ mod tests {
         };
         assert!(settled(10.0));
         assert!(!settled(20.0), "half the window has no values");
+    }
+
+    /// A steady run made for the drag goes on while the lift is still on its way, however still the drag stands: a car
+    /// with a steep rear was called done at a drag coefficient of 0.43, with its lift falling, and went on to 0.35.
+    #[test]
+    fn the_drag_has_settled_when_the_whole_force_has() {
+        let c = Case::default();
+        let ctx = ReportContext::new(1.0, 1.0, 2.0, 1.0);
+        // the lift falls to 4 N, by 63 % of what is left in `slow` iterations, and the side force sways by 1.7 % of the force
+        let force = |k: usize, slow: f64| [10.0, 0.09 * (0.2 * k as f64).sin(), 4.0 + 6.0 * (-(k as f64) / slow).exp()];
+        let first_of = |slow: f64, report: &str, tolerance: f64, relative: bool, basis: Basis| {
+            let samples: Vec<Sample> = (1..=2000).map(|k| Sample { step: k, force: force(k, slow), ..sample(k as f64, 10.0) }).collect();
+            let kind = StopKind::Asymptotic { report: report.into(), window: 100.0, tolerance, relative, start: 200.0, basis };
+            (1..=2000).find(|n| {
+                let samples = &samples[..*n];
+                let p = Progress { step: *n, time: *n as f64, wall: 0.0, dt: 1.0, dt_varies: false, pass_time: 1.0, samples, reports: &c.reports, ctx, residuals: &[] };
+                StopCriterion::new(kind.clone()).met(&p)
+            })
+        };
+        let first = |report: &str, tolerance: f64, relative: bool, basis: Basis| first_of(100.0, report, tolerance, relative, basis);
+        // how far the lift falls over the last `over` iterations before `n`, as a share of the drag
+        let falls = |slow: f64, n: usize, over: usize| (force(n - over, slow)[2] - force(n, slow)[2]) / 10.0;
+        // a lift that keeps falling may move by half of what one that sways may
+        let n = first("Drag force", 0.005, true, Basis::Iterations).unwrap();
+        assert!(falls(100.0, n, 100) <= 0.01 && falls(100.0, n - 2, 100) > 0.01, "{n}: {}", falls(100.0, n, 100));
+        assert!(first("Drag coefficient", 0.01, true, Basis::Iterations).unwrap() < n, "a looser one is met before");
+        // and in a long run also over its last fifth, which is what the advice on it goes by
+        let n = first_of(400.0, "Drag force", 0.005, true, Basis::Iterations).unwrap();
+        assert!(n > 1500 && falls(400.0, n, 100) < 0.005 && falls(400.0, n, n / 5) < 0.0102, "{n}: {}", falls(400.0, n, n / 5));
+        // an absolute variation is of that report alone, and so is a criterion on simulated time
+        assert_eq!(first("Drag force", 0.05, false, Basis::Iterations), Some(200));
+        assert_eq!(first("Drag force", 0.005, true, Basis::Time), Some(200));
+        // and a criterion says what it waits for
+        let within = |name: &str| c.rest_within(name, 0.005);
+        assert_eq!((within("Drag force").as_str(), within("Frontal area X").as_str()), (" and the rest of the force within 2 % (1 % while it keeps rising or falling)", ""));
+    }
+
+    /// 1 % of 324 K is 3.2 K, a tenth of what the part had warmed up by. A relative change of a
+    /// temperature is a share of how far it has gone from the one the flow starts at.
+    #[test]
+    fn a_temperature_settles_by_how_far_it_has_gone() {
+        let mut c = Case::default();
+        c.reports.add(Report::highest_temperature("Chip"));
+        c.reports.add(Report::force("Drag force", [1.0, 0.0, 0.0]));
+        let hot = c.reports.by_name("Highest temperature of Chip").unwrap();
+        let (name, key) = (hot.name.clone(), hot.solver_key().unwrap());
+        // from 20 °C up by 32 K, by 63 % of what is left in 25 iterations
+        let warm = |k: usize| 325.15 - 32.0 * (-(k as f64) / 25.0).exp();
+        let samples: Vec<Sample> = (1..=400).map(|k| Sample { step: k, surface_stats: vec![(key, warm(k))], ..sample(k as f64, 10.0) }).collect();
+        let first = |ctx: ReportContext, kind: StopKind| {
+            let c = &c;
+            let samples = &samples;
+            (1..=400).find(|n| {
+                let p =
+                    Progress { step: *n, time: *n as f64, wall: 0.0, dt: 1.0, dt_varies: false, pass_time: 1.0, samples: &samples[..*n], reports: &c.reports, ctx, residuals: &[] };
+                StopCriterion::new(kind.clone()).met(&p)
+            })
+        };
+        let (cold, ctx) = (ReportContext::new(1.0, 1.0, 2.0, 1.0), ReportContext::new(1.0, 1.0, 2.0, 1.0).starting_at(Some(293.15)));
+        let settled = || StopKind::Asymptotic { report: name.clone(), window: 100.0, tolerance: 0.01, relative: true, start: 0.0, basis: Basis::Iterations };
+        // over the last 100 iterations by 0.32 K at most: then it has 0.005 K left to go
+        let n = first(ctx, settled()).unwrap();
+        assert!(warm(n) - warm(n - 100) <= 0.01 * (warm(n) - 293.15) + 0.01 && (200..230).contains(&n), "{n}");
+        // counted from absolute zero, as in a run without heat, a change of over 3 K would do
+        assert!(first(cold, settled()).unwrap() < 165);
+        let spread = StopKind::StandardDeviation { report: name.clone(), samples: 50, below: 0.005, relative: true, start: 0.0, basis: Basis::Iterations };
+        let change = StopKind::RelativeChange { report: name.clone(), samples: 5, below: 1e-3, start: 0.0, basis: Basis::Iterations };
+        for kind in [spread, change] {
+            assert!(first(ctx, kind.clone()).unwrap() > first(cold, kind.clone()).unwrap() + 40, "{kind:?}");
+        }
+        // one that hardly changes settles too, and an absolute change is what it was
+        let still: Vec<Sample> = (1..=150).map(|k| Sample { surface_stats: vec![(key, 293.15 + 0.005 * (k % 2) as f64)], ..samples[k - 1].clone() }).collect();
+        let p = Progress { step: 150, time: 150.0, wall: 0.0, dt: 1.0, dt_varies: false, pass_time: 1.0, samples: &still, reports: &c.reports, ctx, residuals: &[] };
+        assert!(StopCriterion::new(settled()).met(&p));
+        let by = |tolerance: f64| {
+            StopCriterion::new(StopKind::Asymptotic { report: name.clone(), window: 100.0, tolerance, relative: false, start: 0.0, basis: Basis::Iterations }).met(&p)
+        };
+        assert!(by(0.006) && !by(0.004));
     }
 
     /// A residual limit stops a steady run once the residuals it watches are below it; steady
