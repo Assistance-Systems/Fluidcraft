@@ -15,7 +15,9 @@
 //! every velocity component (the same for all three, as the SIMPLEC coupling needs) and the rest,
 //! `(r_max − r_k)(e_k·u) e_k`, explicitly: at convergence the force is exactly −R u, and the
 //! iteration stays a contraction however anisotropic the medium is (a medium with a transverse
-//! resistance much above its axial one converges more slowly along its axis).
+//! resistance much above its axial one converges more slowly along its axis). In a
+//! free-surface run the whole of R stands on the faces, against the fluxes
+//! (`vof/inter/filters.rs`).
 //!
 //! **Net or screen.** Per unit of net area the net takes the force ½ ρ U² (C_D e_D + C_L e_L)
 //! with the drag along the flow and the lift across it, in the plane of the flow and the net's
@@ -146,6 +148,21 @@ impl PorousSource {
 impl MomentumSource for PorousSource {
     fn name(&self) -> &str {
         &self.name
+    }
+
+    fn resists(&self) -> bool {
+        true
+    }
+
+    fn resistance(&self, ctx: &SourceContext, cells: &mut [[f64; 6]]) {
+        for &c in &self.cells {
+            let r = self.rates(ctx.nu, norm(velocity(ctx, c)));
+            for (r, e) in r.iter().zip(&self.frame) {
+                for (to, (i, j)) in cells[c].iter_mut().zip([(0, 0), (1, 1), (2, 2), (0, 1), (0, 2), (1, 2)]) {
+                    *to += r * e[i] * e[j];
+                }
+            }
+        }
     }
 
     fn add(&self, ctx: &SourceContext, i: usize, su: &mut [f64], sp: &mut [f64]) {
@@ -407,6 +424,10 @@ impl NetSource {
 impl MomentumSource for NetSource {
     fn name(&self) -> &str {
         &self.name
+    }
+
+    fn resists(&self) -> bool {
+        true
     }
 
     fn add(&self, ctx: &SourceContext, i: usize, su: &mut [f64], sp: &mut [f64]) {

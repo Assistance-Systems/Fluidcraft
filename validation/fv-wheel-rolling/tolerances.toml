@@ -1,0 +1,10 @@
+# Runs as `cargo test --release -p fluidcraft-fv --test rolling_wheel`; the tests assert themselves (fv/tests/rolling_wheel.rs), against the
+# numbers of Terrington and others (2023, 2025) and, at Re 60, those of Merlen and Frankiewicz (2011) too, which are 2 % lower:
+#   quick:     two dimensions, Re 60, gap d/400, steady:       C_D < 3 % (gives -0.9, +1.2), C_L < 5 % (+0.1, +2.4) off the two
+#   standard:  two dimensions, Re 100, gap d/100, in time:     means of C_D, C_L and C_M < 1.5 % (+0.1, -0.2, -0.2), Strouhal number < 2 % (+0.2),
+#                                                              swings (RMS) < 15 % (+10, +5, +1)
+#              as wide as high, Re 100, gap d/100, steady,
+#              rolls and slides:                               C_D < 5 % (+1.8, +3.3), C_M < 0.11 (-0.067, +0.022); with the friction on the flat ends counted
+#                                                              as the paper's equation (2.11) is printed, half of it in the drag and a quarter
+#                                                              in the moment: C_D < 3 % (-0.9, -0.5), C_M < 0.07 (+0.045, +0.037)
+#              the moment on the flat ends, rolling:           0.95 to 1.2 times that on a wide disk that turns in fluid at rest (1.10)

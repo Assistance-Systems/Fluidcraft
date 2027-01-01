@@ -20,9 +20,9 @@ fluid at rest) gives each mesh its own short spike in air.
 
 | Cells around | Peak F_y | RMS difference / peak | Speed / V0 | Position / fall |
 |---|---|---|---|---|
-| 32 (overset 4576, whole domain 864 cells) | −4.6 % | 1.44 % | 0.32 % | 0.19 % |
-| 48 (overset 5268, whole domain 1488 cells) | +2.6 % | 1.14 % | 0.14 % | 0.05 % |
-| 64 (overset 6673, whole domain 2176 cells) | +1.5 % | 1.42 % | 0.22 % | 0.05 % |
+| 32 (overset 4576, whole domain 864 cells) | −0.4 % | 1.34 % | 0.24 % | 0.11 % |
+| 48 (overset 5268, whole domain 1488 cells) | +1.2 % | 1.22 % | 0.15 % | 0.05 % |
+| 64 (overset 6673, whole domain 2176 cells) | +2.1 % | 1.49 % | 0.21 % | 0.07 % |
 
 The tolerances are a peak within 6 %, an RMS difference within 2.5 %, speed within 0.5 % of V0 and
 position within 0.3 % of the fall. All three meshes meet them. The slamming force is noisy in both

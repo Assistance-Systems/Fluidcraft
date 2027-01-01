@@ -1,16 +1,16 @@
 # The quick tier runs `cargo test -p fluidcraft-fv --profile fast --test vof_rotation` with the
 # filters of case.toml; each test asserts itself:
 # * frozen rotor (4 x 24 x 8 cells, 100 steps of 5 ms): the ring-averaged water heights within
-#   3 % of the paraboloid's rise (0.0347 m) of the exact heights, the liquid's speed relative
+#   2 % of the paraboloid's rise (0.0347 m) of the exact heights, the liquid's speed relative
 #   to the tank below 1 % of w R2, its angular momentum within 0.2 % of the solid body's, the
 #   liquid's volume to 1e-12;
 # * sliding mesh (inner ring 3 x 24, outer ring 3 x 30, 12 high, 225 steps of 2 ms): heights
-#   within 5 % of the rise, angular momentum within 0.6 %;
+#   within 2.5 % of the rise, angular momentum within 0.6 %;
 # * the tank full of water on a sliding mesh (4 x 32 and 4 x 40, 16 high, 40 steps of 1.5 ms): the
 #   pressure's rise from ring to ring within 3 % of rho w^2 r dr, the water's speed within 0.2 %, and
 #   less than 2 mm/s outwards, after the first step and the last;
 # * the tank of the frozen rotor with its whole mesh turning (100 steps of 5 ms) and the whole viscous
-#   stress: heights within 4 % of the rise, angular momentum within 0.4 %, the liquid's volume to 1e-12;
+#   stress: heights within 2.5 % of the rise, angular momentum within 0.4 %, the liquid's volume to 1e-12;
 # * a square box of 1 m full of water without friction whose whole mesh turns at 5 rad/s (16 x 16, 40 steps
 #   of 5 ms): the water within 5 mm/s of the box, the fraction within 1e-9 of 1.
 # Targets for a mesh study (not asserted yet): heights within 1 % of the rise on 16 x 96 x 32.

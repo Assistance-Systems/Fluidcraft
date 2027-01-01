@@ -6,6 +6,8 @@
 //!   level inside matches the level outside, with the water volume balance closed.
 //! * Damping zone: a wave pulse running down a channel towards a wall comes back much weaker
 //!   when the end of the channel is a damping zone.
+//! * A side with a given speed where the stream leaves: the speed along the side is the stream's own.
+//! * An inlet whose speed grows: the first cell keeps pace with it.
 //!
 //! `cargo test -p fluidcraft-fv --release --test vof_boundaries -- --nocapture`
 
@@ -16,6 +18,9 @@ use fluidcraft_fv::vof::{init, DampingZone, FreeSurfaceBc, TwoPhase};
 use fluidcraft_fv::FvMesh;
 use fluidcraft_mesh::block::{BlockMesh, CellShape};
 use fluidcraft_mesh::PatchKind;
+
+#[path = "common/given_outflow.rs"]
+mod given_outflow;
 
 /// 1 m × 1 m tank, wall on the left and bottom, open top, the right side a hydrostatic
 /// outlet at `outside` m.
@@ -42,9 +47,7 @@ fn basin(n: usize, outside: f64) -> TwoPhase {
 }
 
 /// Water depth that the mean pressure on the floor stands for, p/(ρ_w g) at the floor. This is
-/// what balances the outside: filling through the outlet pours in over the basin's surface
-/// and mixes some air into the water, which VOF (one velocity for both phases) keeps in the
-/// basin for a long time, so the water volume alone reads a few centimetres low.
+/// what balances the outside.
 fn pressure_depth(s: &TwoPhase) -> f64 {
     let cc = s.m.mesh.cell_centres();
     let vol = s.m.mesh.cell_volumes();
@@ -86,6 +89,9 @@ fn hydrostatic_outlet_at_the_same_level_stays_calm() {
     }
 }
 
+/// Filling through the outlet pours water in over the basin's surface and mixes air into it. The air has to come out
+/// again: the water's volume says the same depth as the pressure on the floor. (Gravity used to leave such air where it was, and the
+/// volume read 3 cm less, for good.)
 #[test]
 fn hydrostatic_outlet_drains_and_fills_to_the_outside_level() {
     for (inside, outside) in [(0.6, 0.4), (0.4, 0.6)] {
@@ -102,7 +108,7 @@ fn hydrostatic_outlet_drains_and_fills_to_the_outside_level() {
         });
         let mut t = 0.0;
         let mut dt: f64 = 1e-3;
-        while t < env("TEND", 4.0) {
+        while t < env("TEND", 8.0) {
             dt = s.stable_dt(0.5, 0.25, (dt * 1.2).min(0.01));
             s.step(dt);
             t += dt;
@@ -112,11 +118,12 @@ fn hydrostatic_outlet_drains_and_fills_to_the_outside_level() {
         }
         let (h, hv) = (pressure_depth(&s), depth(&s, 1.0));
         println!(
-            "basin {inside} m, outside {outside} m: after 4 s depth from the floor pressure {h:.4} m, \
+            "basin {inside} m, outside {outside} m: after 8 s depth from the floor pressure {h:.4} m, \
              from the water volume {hv:.4} m, water volume error {:.1e}",
             s.mass_error()
         );
-        assert!((h - outside).abs() < 0.02, "level {h}, outside {outside}");
+        assert!((h - outside).abs() < 0.01, "level {h}, outside {outside}");
+        assert!((hv - outside).abs() < 0.01, "the water would stand {hv} m high without the air in it, outside {outside}");
         assert!(s.mass_error().abs() < 1e-9, "volume balance {}", s.mass_error());
     }
 }
@@ -339,6 +346,50 @@ fn damping_zone_lets_the_stream_through_when_its_target_is_the_stream() {
     println!("pressure drop over the channel: damped to rest {to_rest:.1} Pa, to the stream {to_stream:.1} Pa");
     assert!(to_rest > 1500.0, "{to_rest}");
     assert!(to_stream.abs() < 50.0, "{to_stream}");
+}
+
+/// Water, and water that pushes air ahead of it, speeds up at the inlet by 1 m/s in a second. All of a straight channel goes as fast as the
+/// inlet says. (A cell took its speed from the pressure's slope on its two faces, and none is known on the inlet: up to 0.14.0 the first
+/// cell got half of the gain.)
+#[test]
+fn a_stream_that_speeds_up_does_so_in_the_first_cell_too() {
+    for (what, length) in [("water", 2.0), ("water and air", 0.52)] {
+        let mesh = BlockMesh::new_2d(20, 8, [0.0, 0.0], [1.0, 0.4], 0.05).side(0, "inlet", PatchKind::Patch).side(1, "outlet", PatchKind::Patch);
+        let mesh = mesh.side(2, "floor", PatchKind::Wall).side(3, "roof", PatchKind::Wall).build().unwrap();
+        let inlet = FreeSurfaceBc::Inlet { velocity: [0.0; 3], alpha: 1.0 };
+        let bcs = [("inlet", inlet), ("outlet", FreeSurfaceBc::Atmosphere(0.0)), ("floor", FreeSurfaceBc::Slip), ("roof", FreeSurfaceBc::Slip)];
+        let mut s = TwoPhase::new(FvMesh::new(mesh), &bcs, Settings { gravity: [0.0; 3], ..Settings::default() }).unwrap();
+        s.set_water(|x| x[0] < length);
+        let faces = s.m.mesh.patches().iter().find(|p| p.name == "inlet").unwrap().faces();
+        let (inner, mut worst) = (s.m.n_internal(), 0.0f64);
+        for step in 1..=40 {
+            let speed = 0.01 * step as f64;
+            for f in faces.clone() {
+                s.u[0].boundary[f - inner] = speed;
+                s.flux[f] = speed * s.m.mesh.face_areas()[f][0];
+            }
+            s.step(0.01);
+            worst = s.u[0].cells.iter().fold(worst, |w, u| w.max((u / speed - 1.0).abs()));
+        }
+        println!("{what} that speeds up at the inlet: at most {:.2} % off the inlet's speed", 100.0 * worst);
+        assert!(worst < 0.03, "{what}: {worst}");
+    }
+}
+
+/// A side with a given speed says what comes in. What leaves takes its own speed along the side with it: the last cells got rid of
+/// what the side said instead, and the rest stayed in them until they went twice as fast along the side as the stream.
+#[test]
+fn a_stream_leaves_as_it_comes_through_a_side_with_a_given_speed() {
+    for momentum_predictor in [false, true] {
+        let mut s = given_outflow::box_with_a_stream(Settings { momentum_predictor, ..Settings::default() });
+        for _ in 0..100 {
+            s.step(0.02);
+        }
+        let far = |c: usize| (0..3).map(|i| (s.u[i].cells[c] - given_outflow::STREAM[i]).abs()).fold(0.0, f64::max);
+        let off = (0..s.m.n_cells()).map(far).fold(0.0, f64::max);
+        println!("a stream that leaves through a side with a given speed, predictor {momentum_predictor}: {off:.1e} m/s off after it went through twice");
+        assert!(off < 1e-6, "predictor {momentum_predictor}: {off} m/s off");
+    }
 }
 
 /// Speeding up a towing tank: the inflow of a full channel ramps up at 0.5 m/s². Without a

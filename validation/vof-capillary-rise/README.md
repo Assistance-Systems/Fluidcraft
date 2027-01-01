@@ -47,7 +47,7 @@ h̄ for water under air (σ = 0.0728 N/m, Δρ = 996.975 kg/m³, g = 9.81 m/s²)
 
 ## Results
 Quick tier (the smoke test, a slot 2 mm wide closed at the bottom, walls at 30°, 20 × 40 cells
-of 0.1 mm, 4 ms): the meniscus climbs the walls, 2.58 mm at the wall column against 1.80 mm at
+of 0.1 mm, 4 ms): the meniscus climbs the walls, 2.58 mm at the wall column against 1.74 mm at
 the centre, with no film along the walls and the volume kept to 10⁻⁹; the curvature at the
 centre within the band around the arc's −866 1/m. The plates in a reservoir have not been run.
 

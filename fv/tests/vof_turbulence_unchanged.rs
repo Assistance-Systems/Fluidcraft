@@ -149,8 +149,12 @@ fn single_phase_fingerprints() -> [u64; 2] {
 /// more the same day, when a cell beside a wall took the part of its velocity that goes across the wall from the fluxes
 /// (`vof_walls.rs`; they were 8340304120269663875, 4915598935251267098, 8699246205463775601 and 1730400080189534113): the
 /// velocities moved by 2 % of themselves (1.8e-3 of 7.9e-2 m/s, root mean squares), all of it across the walls in the cells
-/// beside them, the fraction of water by 5e-7 at most and the eddy viscosity by 1 % of its largest.
-const FREE_SURFACE: [u64; 4] = [17334751584332523958, 13888585096050642412, 10623907805064509968, 10858439316747167251];
+/// beside them, the fraction of water by 5e-7 at most and the eddy viscosity by 1 % of its largest. And on
+/// 2026-12-31, with the rules for the surface between water and air (`vof_faces.rs`), and when what convection takes to the faces
+/// no longer had the whole fall to the speed of the walls in it (`vof_walls.rs`; they were 17334751584332523958, 13888585096050642412,
+/// 10623907805064509968 and 10858439316747167251): the velocities moved by 0.012 of 0.058 m/s in the water and by 0.036 of 0.069 m/s
+/// in the air (root mean squares), and the fraction of water by 0.006 at most.
+const FREE_SURFACE: [u64; 4] = [3687178514442849245, 5879711492274486744, 13752770326073295198, 13069468265545602616];
 /// Both single-phase runs were taken again on 2026-12-25, when a symmetry plane and a slip wall got a speed of exactly zero across
 /// them (they were 14912676454829817282 and 1405604731108888392): they had let 0.1 m/s through the planes. The four free-surface
 /// runs kept theirs. They were taken again on 2026-12-26 (6532032028895837025 and 9007741303746021651), when the step that such a

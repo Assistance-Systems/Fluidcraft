@@ -3,7 +3,7 @@
 //! own discretisation: the centrifugal force as a face flux balanced like gravity, and the loads
 //! on the rotors' walls in each fluid.
 
-use super::{height_axis, TwoPhase};
+use super::TwoPhase;
 use crate::field::Bc;
 use crate::grad;
 use crate::ops::diffusion_ds;
@@ -13,90 +13,33 @@ use fluidcraft_mesh::geom::{cross, dot, norm};
 
 impl TwoPhase {
     /// The centrifugal force ρ ∇φ of the frozen-rotor frames, φ = ½ Ω² r⊥², as face fluxes added
-    /// to the gravity flux `phig` (coefficient `r_auf`), with the pressure's own face difference:
+    /// to the gravity flux `phig` (coefficient `r_auf`), with the pressure's own face difference: each half of the way from
+    /// centre to centre, through the middle of the face, with the mixture density of the cell that it lies in,
+    /// ρ_P (φ_f − φ_P) + ρ_N (φ_N − φ_f). How the water lies in a cell that holds both fluids is in the gravity flux already
+    /// ([`TwoPhase::level_gravity_flux`]): level is what is level in the frame, a paraboloid about a vertical axis, so a surface at rest there
+    /// has the same level in every cell, and the pressure holds it.
     ///
-    /// * on faces inside a frame, away from the free surface (and everywhere in the mixture form
-    ///   of gravity), each side's density over its half of the face difference,
-    ///   ρ_P (φ_f − φ_P) + ρ_N (φ_N − φ_f), as the mixture form takes gravity;
-    /// * on faces inside a frame next to the free surface, with the level-surface form of gravity
-    ///   ([`super::Settings::level_gravity`]), the difference of the cells' hydrostatic potentials
-    ///   for a surface on which g·x + φ is constant (a paraboloid about a vertical axis): the
-    ///   level form with the effective height η = h − φ/g in place of the height h, the local
-    ///   level of a cut cell taken where its plane level lies on the cell's vertical
-    ///   ([`TwoPhase::cut_level`]). Such a face's whole flux (gravity and centrifugal force) is
-    ///   replaced by it. On a surface at rest in the frame every face uses the same level, so the
-    ///   face terms are differences of one cell potential and the pressure holds them exactly;
-    /// * on the faces of a frame's surface, only the frame's half; on open boundaries (fixed
-    ///   pressure) of its cells, the half from the cell centre to the face.
+    /// On the faces of a frame's surface only the frame's half counts, and on open boundaries (fixed pressure) of its cells the half from
+    /// the cell centre to the face.
     pub(super) fn add_frame_gravity(&self, r_auf: &[f64], phig: &mut [f64]) {
         let Some(rot) = self.rotation.as_ref().filter(|r| r.has_frames()) else { return };
         let m = &self.m;
         let (own, nb) = (m.mesh.owner(), m.mesh.neighbour());
         let (sf, cc, fc) = (m.mesh.face_areas(), m.mesh.cell_centres(), m.mesh.face_centres());
-        let (n, ni) = (m.n_cells(), m.n_internal());
-        let gm = norm(self.settings.gravity);
-        let up = height_axis(self.settings.gravity);
-        let level_form = self.level_gravity();
-        let a = &self.alpha.cells;
-        let cut = |c: usize| a[c] > 1e-10 && a[c] < 1.0 - 1e-10;
-        let phi: Vec<f64> = par::map(n, |c| rot.frame_of(c).map_or(0.0, |k| rot.potential(k, cc[c])));
-        // the effective level η of the surface through each cut cell of a frame and how much it counts
-        // (each cell on its own, all in parallel)
-        let level: Vec<(f64, f64)> = par::map(n, |c| match rot.frame_of(c) {
-            Some(k) if level_form && cut(c) => {
-                let (lh, clear) = self.cut_level(c);
-                let hc = dot(cc[c], up);
-                let at = [0, 1, 2].map(|i| cc[c][i] + (lh - hc) * up[i]);
-                (lh - rot.potential(k, at) / gm, clear)
-            }
-            _ => (0.0, 0.0),
-        });
+        let ni = m.n_internal();
+        // the force on the half from the centre of cell c to the middle of face f; none outside the frames
+        let half = |c: usize, f: usize| rot.frame_of(c).map_or(0.0, |k| self.rho[c] * (rot.potential(k, fc[f]) - rot.potential(k, cc[c])));
         // every face sets only its own flux, so the faces go in parallel
         par::update(phig, |f, x| {
-            if f >= ni {
-                // open boundaries (fixed pressure) of a frame's cells: the half from the cell
-                // centre to the face
-                let c = own[f];
-                let Some(k) = rot.frame_of(c) else { return x };
-                if *self.p_rgh.bc_of(m, f) != Bc::Fixed {
-                    return x;
-                }
-                let s = sf[f];
-                let coef = dot(s, s) / diffusion_ds(m.delta[f], s) * r_auf[f];
-                return x + self.rho[c] * (rot.potential(k, fc[f]) - phi[c]) * coef;
+            if f >= ni && *self.p_rgh.bc_of(m, f) != Bc::Fixed {
+                return x;
             }
-            let (o, nn) = (own[f], nb[f]);
-            let (zo, zn) = (rot.frame_of(o), rot.frame_of(nn));
-            if zo.is_none() && zn.is_none() {
+            let force = half(own[f], f) - if f < ni { half(nb[f], f) } else { 0.0 };
+            if force == 0.0 {
                 return x;
             }
             let s = sf[f];
-            let coef = dot(s, s) / diffusion_ds(m.delta[f], s) * r_auf[f];
-            if zo != zn {
-                // the frame's surface: each cell's half in its own frame (none outside)
-                let mut force = 0.0;
-                if let Some(k) = zo {
-                    force += self.rho[o] * (rot.potential(k, fc[f]) - phi[o]);
-                }
-                if let Some(k) = zn {
-                    force += self.rho[nn] * (phi[nn] - rot.potential(k, fc[f]));
-                }
-                return x + force * coef;
-            }
-            let k = zo.expect("both cells are in the same frame");
-            if level_form && (self.rho[o] != self.rho[nn] || cut(o) || cut(nn)) {
-                // p_rgh of cell c at rest under a surface at effective level l, above the gas value
-                // there: the pressure on the cell's side, p_l + ρ_side g (l − η_c), plus ρ_c g h_c
-                let cells = [o, nn];
-                let h = cells.map(|c| dot(cc[c], up));
-                let eta = [h[0] - phi[o] / gm, h[1] - phi[nn] / gm];
-                let within = |k: usize, side: f64| (self.rho[cells[k]] - side) * gm * h[k] + side * phi[cells[k]];
-                if let Some(step) = self.level_step(cells, &level, eta, within) {
-                    return step * coef;
-                }
-            }
-            let phif = rot.potential(k, fc[f]);
-            x + (self.rho[o] * (phif - phi[o]) + self.rho[nn] * (phi[nn] - phif)) * coef
+            x + force * (dot(s, s) / diffusion_ds(m.delta[f], s)) * r_auf[f]
         });
     }
 
@@ -124,7 +67,7 @@ impl TwoPhase {
             let mid = [0, 1, 2].map(|i| 0.5 * (from[i] + to[i]));
             let at = [0, 1, 2].map(|i| mid[i] - cc[c][i]);
             let frame = spin.velocity(mid);
-            let w: V3 = [0, 1, 2].map(|i| self.u[i].cells[c] + dot(gu[i][c], at) - frame[i]);
+            let w: V3 = [0, 1, 2].map(|i| rot.rates[c] * (self.u[i].cells[c] + dot(gu[i][c], at)) - frame[i]);
             let f = cross(spin.vector(), w);
             -self.rho[c] * (f[0] * (to[0] - from[0]) + f[1] * (to[1] - from[1]) + f[2] * (to[2] - from[2]))
         };

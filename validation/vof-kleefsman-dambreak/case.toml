@@ -7,9 +7,10 @@ model = "vof"
 # (0.161 m in x, 0.403 m across, 0.161 m high) standing on the floor. Measured at MARIN: the water
 # height at four vertical probes, the pressure at eight sensors on the box (P1-P4 on the front,
 # P5-P8 on the top) and the force on the box, 1 kHz.
-# The computation: the door is removed at t = 0 (the water is released at once), laminar, no-slip
+# The computation: the door is removed at t = 0 (the water is released at once), no-slip
 # tank walls, octree mesh with cells of h in the water's path and h/2 round the box
-# (fv/examples/dambreak_box.rs).
+# (fv/examples/dambreak_box.rs): laminar, and on 80 mm twice more with the k-omega SST model and
+# thin cells along the floor, and along the floor and the box.
 tank = [3.22, 1.0, 1.0]
 water_column = [1.228, 1.0, 0.55]
 box = [0.161, 0.403, 0.161]
@@ -31,3 +32,11 @@ tier = "standard"
 package = "fluidcraft-fv"
 test = "vof_kleefsman"
 filter = "kleefsman_dambreak_box_80mm"
+
+# the same in two dimensions, with and without thin cells along the floor
+[[harness.run]]
+grid = "pool-2d"
+tier = "standard"
+package = "fluidcraft-fv"
+test = "vof_kleefsman"
+filter = "the_floor_makes_a_pool_in_front_of_the_box"

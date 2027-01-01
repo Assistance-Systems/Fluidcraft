@@ -8,8 +8,9 @@ surface through such cells must stay at rest.
 * **Rotated tank.** A 1 m tank of 24 × 24 cells, rotated by 0, 0.4 and π/4 rad, calm water to
   y = 0 filled exactly, closed walls, 50 steps of 0.01 s. Exact answer: at rest.
 * **Standing wave.** 2 m long, 0.5 m deep, 2 cm amplitude (wavelength 2 m), 40 × 24 cells.
-  Linear theory gives T = 2π/√(g k tanh k h) = 1.182 s. The new gravity term must keep the
-  period and amplitude that the face-centre mixture term gives.
+  Linear theory gives T = 2π/√(g k tanh k h) = 1.182 s, and nothing takes from the wave's height.
+  With the water level in its cell (the standard) it swings in 1.175 s and stands 1 % lower after three periods; with
+  the water spread over its cell it swings in 1.187 s and grows by 12 %.
 
 Run: `cargo test -p fluidcraft-fv --release --test vof_rotated -- --nocapture`.
 Results: VALIDATION.md, section "Free surface (VOF): two-phase flow".

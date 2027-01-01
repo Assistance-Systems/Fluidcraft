@@ -114,6 +114,25 @@ pub trait MomentumSource: Send + Sync {
         false
     }
 
+    /// Whether this is a body that stands in the flow and only holds it back: a filter, a net, plants. False by default.
+    ///
+    /// The free-surface solver then takes its force through the faces, as it does the pressure that the body takes from the flow, and by
+    /// the flow through the faces (`vof/inter/filters.rs`): [`MomentumSource::add`] is asked with the velocities that the fluxes make in the
+    /// cells. Taken cell by cell instead, a strong resistance sends the velocities of the cells at the body's edge astray.
+    fn resists(&self) -> bool {
+        false
+    }
+
+    /// For a body that [`MomentumSource::resists`]: add to `cells` how its force changes with the velocity, −R, as the numbers xx, yy, zz, xy,
+    /// xz and yz of R (1/s). By default the implicit part of [`MomentumSource::add`], the same in all directions.
+    fn resistance(&self, ctx: &SourceContext, cells: &mut [[f64; 6]]) {
+        let (mut su, mut sp) = (vec![0.0; cells.len()], vec![0.0; cells.len()]);
+        self.add(ctx, 0, &mut su, &mut sp);
+        for (r, sp) in cells.iter_mut().zip(&sp) {
+            (0..3).for_each(|k| r[k] += sp);
+        }
+    }
+
     /// Warnings for the run's output window, in plain words with what to do: what was found
     /// when the source was built (a zone with too few cells, a boundary too close) and at its
     /// latest evaluation (an operating point beyond its curve). Empty by default.

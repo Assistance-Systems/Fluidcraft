@@ -122,8 +122,8 @@ fn still_water_with_a_submerged_or_dry_patch() {
 /// The free surface running through the hand-over, on aligned cells and with the patch rotated
 /// by 0.4 rad (the surface cuts the patch cells obliquely, as on a pitched hull zone). With the
 /// level gravity term the receptors take α from the local water plane and p_rgh − Φ(l) from
-/// their donors, so still water stays still at any cell angle (with the face-centre mixture
-/// term the rotated case had 1.4 m/s of air currents, like a single rotated mesh).
+/// their donors, so still water stays still at any cell angle (with the water spread over its cell
+/// the rotated case had 1.4 m/s of air currents, like a single rotated mesh).
 #[test]
 fn still_water_surface_through_the_patch() {
     for (n, angle) in [(24, 0.0), (48, 0.0), (24, 0.4)] {

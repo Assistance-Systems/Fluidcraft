@@ -33,9 +33,12 @@
 //!   instead of accelerating a gas a thousand times lighter with the force meant for the water.
 //!   The open-water curve's T = ρ n² D⁴ KT and the momentum-theory advance speed take ρ_w.
 //!
-//! The forces are evaluated once per time step (per outer iteration of a moving-body step),
-//! from the velocities at its start and the fractions after the α step, like the single-phase
-//! solver's once per outer iteration.
+//! The forces that are set are evaluated once per time step (per outer iteration of a moving-body
+//! step), from the velocities at its start and the fractions after the α step, like the
+//! single-phase solver's once per outer iteration. What a resistance law takes stands on the faces
+//! of the cells, against the new fluxes, as the pressure that has to overcome it does
+//! (`vof/inter/filters.rs`). There the law is a straight line, from what it gives at the
+//! velocities of the start with its slope there.
 //!
 //! # Reports, fields and warnings
 //!
@@ -53,7 +56,7 @@
 // SolverError carries the issue list a user sees; it is built once per run, so its size does not matter
 #![allow(clippy::result_large_err)]
 
-use super::inter::TwoPhase;
+use super::inter::{filters, TwoPhase};
 use crate::field::ScalarField;
 use crate::sources::{MomentumSource, SourceContext};
 use crate::{FvMesh, V3};
@@ -62,6 +65,7 @@ use fluidcraft_case::setup::Region;
 use fluidcraft_case::solver::SolverError;
 use fluidcraft_case::zones::ZoneModel;
 use fluidcraft_case::NodePath;
+use fluidcraft_mesh::geom::{dot, sub};
 
 /// A fluid of the mixture: name, density (kg/m³) and dynamic viscosity (Pa·s).
 #[derive(Clone, Debug, PartialEq)]
@@ -109,6 +113,19 @@ pub struct VofZone {
     pub works_in: Option<usize>,
     /// The cells whose centres lie in the zone's shape.
     pub cells: Vec<usize>,
+}
+
+/// What the bodies that stand in the flow and only hold it back ([`MomentumSource::resists`]: filters, nets, plants) do to the mixture
+/// in every cell.
+pub(crate) struct HeldBack {
+    /// The velocities that it is for.
+    pub velocity: Vec<V3>,
+    /// The force on the fluids, N/m³.
+    pub force: Vec<V3>,
+    /// How strongly the fluids are held, kg/(m³·s): in the direction in which they are held most.
+    pub hold: Vec<f64>,
+    /// How the force changes with the velocity, −R, as the numbers xx, yy, zz, xy, xz and yz of R, kg/(m³·s).
+    pub matrix: Vec<[f64; 6]>,
 }
 
 /// The physics zones of a free-surface run ([`TwoPhase::zones`]).
@@ -261,6 +278,20 @@ fn accumulate(s: &dyn MomentumSource, ctx: &SourceContext, beta: &[f64], rho: f6
     }
 }
 
+/// The velocities `u` with `k` times `velocity` in the cells.
+fn going(u: &[ScalarField; 3], velocity: &[V3], k: f64) -> [ScalarField; 3] {
+    std::array::from_fn(|i| {
+        let mut u = u[i].clone();
+        u.cells = velocity.iter().map(|v| k * v[i]).collect();
+        u
+    })
+}
+
+/// R·v of the numbers xx, yy, zz, xy, xz and yz of R.
+pub(super) fn times(r: &[f64; 6], v: V3) -> V3 {
+    [r[0] * v[0] + r[3] * v[1] + r[4] * v[2], r[3] * v[0] + r[1] * v[1] + r[5] * v[2], r[4] * v[0] + r[5] * v[1] + r[2] * v[2]]
+}
+
 /// The context of fluid `k`: its kinematic viscosity.
 fn context<'a>(m: &'a FvMesh, u: &'a [ScalarField; 3], flux: &'a [f64], nu: f64, time: Option<(f64, f64)>) -> SourceContext<'a> {
     SourceContext { mesh: m, u, flux, nu, time }
@@ -301,8 +332,60 @@ impl VofZones {
         (su, sp)
     }
 
+    /// The force of the bodies that only hold the fluids back on the mixture (N/m³), and how strongly they hold it (kg/(m³·s)).
+    fn holds(&self, m: &FvMesh, u: &[ScalarField; 3], flux: &[f64], fr: &[Vec<f64>], time: Option<(f64, f64)>) -> (Vec<V3>, Vec<f64>) {
+        let n = m.n_cells();
+        let (mut force, mut hold) = (vec![[0.0; 3]; n], vec![0.0; n]);
+        for z in self.zones.iter().filter(|z| z.source.resists()) {
+            let (su, sp) = self.applied(z, m, u, flux, fr, time);
+            for c in 0..n {
+                (0..3).for_each(|i| force[c][i] += su[i][c] - sp[c] * u[i].cells[c]);
+                hold[c] += sp[c];
+            }
+        }
+        (force, hold)
+    }
+
+    /// What the bodies that only hold the fluids back do to the mixture with fractions `fr` where it goes as the fluxes make it go; `None`
+    /// without any. `u` gives the velocities on the boundary.
+    pub(super) fn held_back(&self, m: &FvMesh, u: &[ScalarField; 3], flux: &[f64], fr: &[Vec<f64>], time: Option<(f64, f64)>) -> Option<HeldBack> {
+        if !self.zones.iter().any(|z| z.source.resists()) {
+            return None;
+        }
+        let velocity = filters::velocities(m, flux);
+        // A force that grows as the square of the velocity changes twice as fast with it as the force over the velocity says.
+        const MORE: f64 = 1e-3;
+        let faster = self.holds(m, &going(u, &velocity, 1.0 + MORE), flux, fr, time).0;
+        let u = going(u, &velocity, 1.0);
+        let (force, hold) = self.holds(m, &u, flux, fr, time);
+        let mut matrix = vec![[0.0; 6]; m.n_cells()];
+        for z in self.zones.iter().filter(|z| z.source.resists()) {
+            for (f, beta) in self.fluids.iter().zip(fr) {
+                let mut of_one = vec![[0.0; 6]; m.n_cells()];
+                z.source.resistance(&context(m, &u, flux, f.nu(), time), &mut of_one);
+                for ((all, one), beta) in matrix.iter_mut().zip(&of_one).zip(beta) {
+                    (0..6).for_each(|k| all[k] += beta * f.rho * one[k]);
+                }
+            }
+        }
+        for (c, r) in matrix.iter_mut().enumerate() {
+            let v = velocity[c];
+            let vv = dot(v, v);
+            if *r == [0.0; 6] || vv <= 0.0 {
+                continue;
+            }
+            let along = -dot(sub(faster[c], force[c]), v) / (MORE * vv);
+            let over = (along - dot(times(r, v), v) / vv).max(0.0) / vv;
+            for (r, (i, j)) in r.iter_mut().zip([(0, 0), (1, 1), (2, 2), (0, 1), (0, 2), (1, 2)]) {
+                *r += over * v[i] * v[j];
+            }
+        }
+        Some(HeldBack { velocity, force, hold, matrix })
+    }
+
     /// Let every zone see the flow at the start of the step (a disk's inflow, a fan's operating
-    /// point), then their summed force per unit volume on the mixture with fractions `fr`.
+    /// point), then the summed force per unit volume on the mixture with fractions `fr` of those that push it (the others:
+    /// [`VofZones::held_back`]).
     pub fn evaluate(&mut self, m: &FvMesh, u: &[ScalarField; 3], flux: &[f64], fr: &[Vec<f64>], time: Option<(f64, f64)>) -> ([Vec<f64>; 3], Vec<f64>) {
         for z in self.zones.iter_mut() {
             let k = z.works_in.unwrap_or(0);
@@ -312,7 +395,7 @@ impl VofZones {
         let n = m.n_cells();
         let mut su = [vec![0.0; n], vec![0.0; n], vec![0.0; n]];
         let mut sp = vec![0.0; n];
-        for z in &self.zones {
+        for z in self.zones.iter().filter(|z| !z.source.resists()) {
             let (a, b) = self.applied(z, m, u, flux, fr, time);
             for c in 0..n {
                 for i in 0..3 {
@@ -322,6 +405,12 @@ impl VofZones {
             }
         }
         (su, sp)
+    }
+
+    /// The velocities `u` with those that the fluxes make in the cells: what a body that only holds the fluids back goes by. `None` without
+    /// such a body.
+    fn by_the_fluxes(&self, m: &FvMesh, u: &[ScalarField; 3], flux: &[f64]) -> Option<[ScalarField; 3]> {
+        self.zones.iter().any(|z| z.source.resists()).then(|| going(u, &filters::velocities(m, flux), 1.0))
     }
 
     /// Write what the zones go on from besides the flow (the thrust a propeller disk gave last) for a restart file.
@@ -350,8 +439,10 @@ impl VofZones {
     pub fn report_lines(&self, m: &FvMesh, u: &[ScalarField; 3], flux: &[f64], fr: &[Vec<f64>], time: Option<(f64, f64)>) -> Vec<String> {
         let vol = m.mesh.cell_volumes();
         let mut lines = vec![];
+        let by_the_fluxes = self.by_the_fluxes(m, u, flux);
         for z in &self.zones {
             let k = z.works_in.unwrap_or(0);
+            let u = by_the_fluxes.as_ref().filter(|_| z.source.resists()).unwrap_or(u);
             let ctx = context(m, u, flux, self.fluids[k].nu(), time);
             let (su, sp) = self.applied(z, m, u, flux, fr, time);
             // the force on the fluid (N) and the power it takes from the flow (W)
@@ -421,7 +512,9 @@ impl VofZones {
         let n = m.n_cells();
         if name == "Zone resistance" {
             let mut r = vec![0.0; n];
+            let by_the_fluxes = self.by_the_fluxes(m, u, flux);
             for z in &self.zones {
+                let u = by_the_fluxes.as_ref().filter(|_| z.source.resists()).unwrap_or(u);
                 let (_, sp) = self.applied(z, m, u, flux, fr, None);
                 for c in 0..n {
                     r[c] += sp[c] / rho[c].max(1e-300);

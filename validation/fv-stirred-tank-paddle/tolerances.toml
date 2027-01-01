@@ -1,0 +1,4 @@
+# Runs as `cargo test --release -p fluidcraft-fv --test stirring_paddle`; the tests assert themselves (fv/tests/stirring_paddle.rs), against the formula of Kamei and others (1995):
+#   quick:     Re 10 on 15 818 cells:  power number < 20 % (gives -12.4)
+#   standard:  45 888 cells:           power number < 16 % at Re 1 and 10 (-10.7, -10.5), < 8 % at Re 100 (+7.4); at Re 1 between that formula and the one of Hiraoka and others (1974)
+#   both:      what the tank takes up  < 10 % from what blades and shaft put in (-5.9; -7.9, -7.7, -6.1): it settles last, and the tests stop before it has

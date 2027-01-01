@@ -1,0 +1,5 @@
+# Runs as `cargo test --release -p fluidcraft-fv --test spinning_cylinder`; the tests assert themselves
+# (fv/tests/spinning_cylinder.rs). Lift and torque as shares of the numbers of Padrino and Joseph (2006), the drag as it is,
+# since it is the small rest of a pressure and a friction that pull against each other:
+#   quick:     Re 200, 3 times the stream's speed, 80 cells round:            C_L < 2 %, C_D < 0.05
+#   standard:  Re 200 (3 and 4 times), 400 (4) and 1000 (3), 120 cells round:  C_L < 1 %, C_T < 2 %, C_D < 0.08

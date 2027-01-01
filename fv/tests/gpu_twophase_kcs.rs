@@ -576,8 +576,10 @@ fn the_force_and_courant_outputs_cost_no_submission() {
         println!("{what}: {:.2} submissions and {:.2} read-backs per step without the outputs, {:.2} and {:.2} with them", sub_without as f64 / n as f64, reads_without as f64 / n as f64, sub_with as f64 / n as f64, reads_with as f64 / n as f64);
         assert_eq!(sub_with, sub_without, "{what}: the outputs cost submissions");
         assert_eq!(reads_with, reads_without, "{what}: the outputs cost read-backs");
-        // a submission is waited for, or a later one's wait covers it (the first of a multigrid solve's two)
-        assert!(reads_with <= sub_with && sub_with <= reads_with + n, "{what}: {sub_with} submissions and {reads_with} read-backs in {n} steps");
+        // a submission is waited for, or a later one's wait covers it: the first of the two of a multigrid solve, and a step
+        // has one such solve for each of its pressure correctors
+        let solves = n * s.settings.correctors as u64;
+        assert!(reads_with <= sub_with && sub_with <= reads_with + solves, "{what}: {sub_with} submissions and {reads_with} read-backs in {n} steps");
     }
 }
 

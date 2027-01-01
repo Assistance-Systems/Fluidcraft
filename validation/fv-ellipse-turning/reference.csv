@@ -1,0 +1,12 @@
+# Mean drag and lift of an elliptic cylinder that turns at a steady rate in a uniform stream, in two dimensions and laminar, Reynolds number 200 on the longer axis (2a).
+# C_D = D/(0.5 rho U^2 2a) and C_L = L/(0.5 rho U^2 2a) for a metre of cylinder; it turns anticlockwise in a stream that comes from the left; thin is the shorter axis over
+# the longer, tips is the speed of its tips over the stream's. Typed in from table IV of P. Gupta, S. Panda, A. K. Sahu and D. Kumar, "Effect of confinement on flow around
+# a rotating elliptic cylinder in laminar flow regime", arXiv:2208.08669 (2022), which has the numbers of K. B. Lua, H. Lu and T. T. Lim, "Rotating elliptic cylinders in a
+# uniform cross flow", J. Fluids Struct. 78 (2018) 36-51, beside its own.
+source,thin,tips,C_D,C_L
+Lua and others 2018,0.125,0.5,1.197,-1.263
+Lua and others 2018,0.2,2.0,0.700,-2.684
+Lua and others 2018,0.6,1.5,0.954,-2.868
+Gupta and others 2022,0.125,0.5,1.165,-1.221
+Gupta and others 2022,0.2,2.0,0.705,-2.664
+Gupta and others 2022,0.6,1.5,0.936,-2.889

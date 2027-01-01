@@ -192,8 +192,10 @@ fn heavier_wedge_settles_deeper() {
         assert!((end - expect).abs() < 0.5 * expect.abs(), "ended at {:.2} mm", 1e3 * end);
         (worst, end)
     });
-    assert!((squeezed.0 - whole.0).abs() < 0.05 * expect.abs(), "largest {:.2} and {:.2} mm", 1e3 * squeezed.0, 1e3 * whole.0);
-    assert!((squeezed.1 - whole.1).abs() < 0.05 * expect.abs(), "ended at {:.2} and {:.2} mm", 1e3 * squeezed.1, 1e3 * whole.1);
+    // How far it swings past that place comes out 5 % larger or smaller on these cells of 15 mm with whatever moves the surface a little, the depth at the
+    // start by 2 % for one. So the two are 0.57 mm apart here, and 0.10 mm on cells half as large; at the end 0.17 and 0.04 mm.
+    assert!((squeezed.0 - whole.0).abs() < 0.15 * expect.abs(), "largest {:.2} and {:.2} mm", 1e3 * squeezed.0, 1e3 * whole.0);
+    assert!((squeezed.1 - whole.1).abs() < 0.08 * expect.abs(), "ended at {:.2} and {:.2} mm", 1e3 * squeezed.1, 1e3 * whole.1);
 }
 
 /// Still water stays still while the mesh goes with a body that comes down towards it and turns: the tank's floor

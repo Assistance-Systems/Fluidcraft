@@ -121,9 +121,9 @@ The [changelog](CHANGELOG.md) has the rest.
 **Alpha.** FluidCraft works end to end, but it is young: expect rough edges, missing features
 and changes to the case file format. Bug reports are very welcome.
 
-**What has been checked.** The [catalogue](validation/README.md) lists 251 cases. Of these, 78 are
-verified against exact or manufactured solutions, 23 are validated against published data,
-46 are partial matches and 104 await validation or miss their targets.
+**What has been checked.** The [catalogue](validation/README.md) lists 257 cases. Of these, 79 are
+verified against exact or manufactured solutions, 27 are validated against published data,
+47 are partial matches and 104 await validation or miss their targets.
 [VALIDATION.md](VALIDATION.md) reports the results and the misses.
 
 **Written by AI: do not trust it, test it.** The code was written by AI agents directed by one
@@ -196,13 +196,18 @@ checked in an example, not yet a case that `cargo xtask validate` reruns.
 | Turbulent buoyant plume (Shabbir & George) | FV RANS, buoyancy | Self-similar, but 14–22 % too narrow | Partial |
 | Ship propeller P4119; model wind turbine NTNU T1 (blades in the grid) | FV RANS, SST, rotating zone, a grid of its own | At the design points: propeller thrust −2 %, torque +1 %; turbine power 0 %, thrust −3 %. Weaker away from them: the propeller's thrust −10 % at J = 0.89, the turbine's power −5 % at its slow end and −21 % at its fast one | Partial |
 | Axial fan FAN-01; stirred tank with a Rushton turbine | FV RANS, SST, rotating zone (the tank also with a sliding mesh), a grid of its own | Fan: shaft power +1 to +8 %, pressure rise 8 % too high at the design flow and up to 21 % off away from it. Tank: power number +3, −4 and −15 % for thick, middle and thin blades, and +2, −6 and −7 % on a finer grid; −2 % for the middle ones turning past the baffles (sliding mesh) | Partial |
+| Paddle that stirs thick to thinner liquids, in a tank without baffles (formulas made from measurements: Kamei et al.; Hiraoka et al.) | FV, laminar, rotating zone on half the tank | Power number between the two formulas in the thickest liquid (−11 and +4 %), −11 % at Re 10, +6 % at Re 100 | Partial |
 | The same wind turbine without its blades in the grid: a disk on its blade elements, three turning lines of force | FV RANS, SST | Disk: power +5 % and thrust +1 % at the design point, +3 and −4 % at its slow end, +27 and +13 % at its fast one, on 181 000 cells. Lines: power +18 % on 68 000 cells and +10 % on 346 000 at the design point | Partial |
+| Savonius wind turbine (Sandia; Ferrari et al.) | FV, k-ω SST, sliding mesh in time | Power +0.3, +0.7 and +8 % at three speeds (measured); torque in two dimensions within 1.3 % of the calculation | Partial |
 | Turbine of three blade rows (UTRC, measured for NASA) | FV RANS, SST, rotating zone and two mixing planes, a grid of its own | Force round the axis on the three rows −4, +4 and +2 % at the design flow; the pressures round their airfoils 0.25 or less off on average, of a range of 5 to 7 | Partial |
+| Cylinder that turns in a stream (Mittal & Kumar; Padrino & Joseph); wheel that rolls along the ground (Terrington et al.) | FV, laminar, walls that turn and slide | Cylinder: lift within 0.3 % and torque within 1.6 % at three and four times the stream's speed. Wheel: means of drag, lift and moment within 0.2 % where it sheds vortices, two dimensions; as wide as high, drag +2 and moment +5 % | Validated |
+| Elliptic cylinders that turn in a stream (Lua et al.; Gupta et al.) | FV, laminar, sliding mesh in time | Drag and lift within 2.6 % of both calculations | Validated |
+| Taylor's vortices between a shaft and its casing (Jones; Moser et al.; Marcus) | FV, laminar, a wall that turns, rotational periodic slice | Speed of the rings within 0.4 % (1.6 % just above the threshold), torque within 0.2 % | Validated |
 | Disk turning in a closed casing (Daily & Nece) | FV RANS, SST | Torque −1 to +7 % at Re 10⁶–10⁷, four gaps | Validated |
 | Supersonic flow: shock tube (Sod), oblique shock at Mach 2, bow shock on a cylinder at Mach 3 (Billig) | FV, density-based | Exact shock relations within 0.02 %; stagnation pressure within 0.6 % and temperature within 0.2 %; stand-off of the bow shock 7.5 % beyond Billig's correlation | Partial |
-| Dam break (Martin & Moyce) | FV, VOF | Water front within 4–5 % (time origin fitted, as in the paper) | Validated |
-| Wedge water entry, 30° (Zhao & Faltinsen) | FV, VOF | Peak pressure and force within 10 % on three grids | Validated |
-| Wedge drop tests (Zhao, Faltinsen & Aarsnes; TalTech 3D wedge) | FV, VOF, motion | Force and keel pressure rise with the measured shape and timing, but peaks are too high (1.7 to 1.8 times the measured force in the 2D drop) | Partial |
+| Dam break (Martin & Moyce) | FV, VOF | Water front within 4 % over the first four column widths, and at most 8 % ahead over fourteen (time origin fitted, as in the paper) | Validated |
+| Wedge water entry, 30° (Zhao & Faltinsen) | FV, VOF | Peak pressure within 5 % and force within 3 % on three grids | Validated |
+| Wedge drop tests (Zhao, Faltinsen & Aarsnes; TalTech 3D wedge) | FV, VOF, motion | Force and keel pressure rise with the measured shape and timing, but peaks are too high (1.4 to 1.5 times the measured force in the 2D drop) | Partial |
 | Single impacts (Chung & Ooi, Tests 1–2) | DEM | Contact time, largest overlap and force within 0.01 % of Hertz for four materials; the paper's Tests 3–8 not run as it sets them | Partial |
 | Silo discharge (Beverloo) | DEM | 55 125 spheres: fitted C = 0.591 and k = 1.83, inside the literature's range; flow rates 7–19 % below the central curve | Partial |
 | Fluidised bed (Ergun; Wen & Yu) | FV with DEM | Fluidises at 3.0 times Ergun's velocity, because the flow equations carry no volume fraction yet; momentum conserved to 0.2 % | Not yet |

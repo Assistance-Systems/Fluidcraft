@@ -1,0 +1,4 @@
+# Runs as `cargo test --release -p fluidcraft-fv --test savonius`; the tests assert themselves (fv/tests/savonius.rs):
+#   quick:     two dimensions, tip speed ratio 0.80, 120 steps a turn, the fifth turn:        torque < 10 % off the calculation of Ferrari and others (2017) (gives +5.3 %)
+#   standard:  two dimensions, 0.58, 0.80 and 1.00, 360 steps a turn, means over four turns: torque <  5 % off it (−0.8, −1.2, +0.7 %)
+#   full:      with end plates, 0.58, 0.80 and 1.00, the seventh turn, in 360 steps:            power < 12 % off the measurement of 1977 (+0.3, +0.7, +8.4 %)

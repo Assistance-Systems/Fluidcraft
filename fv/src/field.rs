@@ -32,6 +32,10 @@ pub struct ScalarField {
     /// Boundary faces with a zero normal gradient whatever their patch has, by boundary face (empty where there are
     /// none): the faces of an outlet that are closed to what would flow back in, for the pressure.
     pub shut: Vec<bool>,
+    /// Whether the flow carries this quantity. What leaves through a face with a given value then takes its own along: the value is
+    /// that of what comes in there, as through an inlet whose flow turns, or on the lee side of a domain with a wind given all
+    /// round. Not for the pressure, which is on the face what it is given to be, whichever way the fluid goes.
+    pub carried: bool,
 }
 
 impl ScalarField {
@@ -56,7 +60,13 @@ impl ScalarField {
             old: None,
             old_old: None,
             shut: Vec::new(),
+            carried: false,
         }
+    }
+
+    /// [`ScalarField::uniform`] for a quantity that the flow carries ([`ScalarField::carried`]).
+    pub fn carried(m: &FvMesh, name: &str, value: f64, default: Bc) -> ScalarField {
+        ScalarField { carried: true, ..ScalarField::uniform(m, name, value, default) }
     }
 
     /// Start a new time step: the current values become the old level and the old level

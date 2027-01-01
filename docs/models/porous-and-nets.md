@@ -58,7 +58,7 @@ The largest r_k goes on the matrix diagonal of every velocity component (the SIM
 needs the same diagonal for all three) and the rest explicitly, so the force is exact at
 convergence and the iteration stays stable however resistive or anisotropic the medium is. A
 medium whose transverse resistance is far above its axial one converges more slowly along its
-axis.
+axis. A free-surface run does it otherwise ([below](#in-a-free-surface-run)).
 
 ## Net or screen
 
@@ -135,7 +135,13 @@ density, as the porous-media law is stated for any fluid (Fluent theory guide, p
 conditions; Nield & Bejan). The air above the water is held back as the zone holds back a wind,
 about a thousandth of the water's force; a net's drag and lift coefficients take each fluid's
 twine Reynolds number. The zone's report line gives the forces it puts on both fluids, with the
-share of each when it holds both. The forces are evaluated once per time step.
+share of each when it holds both.
+
+The resistance acts on the faces between the cells there, against the flux through each, as the
+pressure that has to overcome it does. So a zone takes exactly its pressure drop, on cells of any
+shape and with few of them along the flow, and the stream stays even at its ends. A tight zone
+does not limit the time step: the new fluxes meet the resistance in the step itself, with the
+law as a straight line from the velocities at the start of the step.
 
 The advisor notes a zone that the still water level cuts (`bp.free_surface.zone_crossing`), so
 that its force in the air is no surprise.
@@ -167,9 +173,9 @@ The best-practice advisor checks porous zones and nets (rule ids in brackets):
   (`bp.free_surface.zone_crossing`, a note);
 - fewer than three cells across a porous zone along the flow, or across a net layer
   (`bp.porous.cells_across`);
-- a porous zone whose cells each take more than about two dynamic pressures: its pressure drop
-  comes out low by about one cell's share, with velocity wiggles at its faces
-  (`bp.porous.cell_loss`);
+- in a run with one fluid, a porous zone whose cells each take more than about two dynamic
+  pressures: its pressure drop comes out low by about one cell's share, with velocity wiggles at
+  its faces (`bp.porous.cell_loss`);
 - a net outside the screen model's range: solidity outside about 0.1 to 0.35, Løland's model
   below a twine Reynolds number of 200 (with a fix to the Reynolds-dependent model), the
   Reynolds-dependent model outside its fit (`bp.porous.screen_range`);
@@ -178,10 +184,11 @@ The best-practice advisor checks porous zones and nets (rule ids in brackets):
   (`bp.porous.steady_convergence`).
 
 ## Limitations
-- Where a porous zone's resistance jumps at its faces, the collocated pressure-velocity
-  coupling cannot follow the kink in the pressure: through a packed bed with 20 cells along it
-  (16 dynamic pressures per cell) the pressure drop comes out 6 % low, with 80 cells 1 % low.
-  Refine the cells in the zone until each takes less than about two dynamic pressures.
+- In a run with one fluid, where a porous zone's resistance jumps at its faces, the collocated
+  pressure-velocity coupling cannot follow the kink in the pressure: through a packed bed with
+  20 cells along it (16 dynamic pressures per cell) the pressure drop comes out 6 % low, with 80
+  cells 1 % low. Refine the cells in the zone until each takes less than about two dynamic
+  pressures. (A free-surface run has no such loss.)
 - Porous media and nets act in single-phase and free-surface (VOF) runs of the pressure-based
   finite-volume solver. Porous media act in the
   [lattice Boltzmann solver](lattice-zones.md) too, nets do not yet, and the density-based solver
@@ -204,10 +211,24 @@ Free-surface smoke tests (`cargo test -p fluidcraft-fv --test vof_zones`, a few 
 porous slab in a channel full of water takes the single-phase pressure drop, and one through the
 free surface takes each fluid's share.
 
+Free-surface runs against what can be worked out (`cargo test -p fluidcraft-fv --release --test
+vof_filters`, half a minute):
+
+- A stream of 1 m/s through a filter, weak (each cell takes 0.1 rho u² of the pressure) and tight
+  (100 rho u²): the pressure drop is right to 1 part in 100 000 on boxes, prisms, tetrahedra and
+  polyhedra. The velocities in the cells are exact too, except on tetrahedra, where the zone ends in
+  a zigzag: there they are at most 0.02 m/s off.
+- Water that starts through a filter under a given difference in level follows the exact steps to
+  0.3 % of the final speed.
+- Water that seeps through a dam, from 1 m on one side to 0.4 m on the other: the flow is 0.3 %
+  under Dupuit's K (h1² - h2²)/(2 L), which is exact for a dam with upright sides (Charni 1951).
+
 ## Sources
 - Darcy, H. (1856), Les fontaines publiques de la ville de Dijon, Victor Dalmont, Paris.
 - Forchheimer, P. (1901), Wasserbewegung durch Boden, Z. Ver. Dtsch. Ing. 45, 1782-1788.
 - Ergun, S. (1952), Fluid flow through packed columns, Chem. Eng. Prog. 48(2), 89-94.
+- Charni, I. A. (1951), A rigorous derivation of Dupuit's formula for unconfined seepage with
+  seepage surface, Dokl. Akad. Nauk SSSR 79, 937-940 (in Russian).
 - Ansys Fluent Theory Guide, porous media conditions; Simcenter STAR-CCM+ documentation, porous
   media (the coefficient conventions).
 - Nield, D. A. and Bejan, A. (2017), Convection in Porous Media, 5th ed., Springer, ch. 1 (the

@@ -1,0 +1,34 @@
+# Validation case definition. Read by `cargo xtask validate` and `cargo xtask catalog`.
+id = "fv-ellipse-turning"
+title = "Elliptic cylinders that turn in a stream: mean drag and lift"
+
+[harness]
+solver = "fv"
+status = "validated"
+work_package = "VAL-MRF"
+tests = "A body that is not round turning on a sliding mesh in a laminar stream: mean drag and lift of elliptic cylinders against two published calculations, Re 200"
+doc = "VALIDATION.md#rotating-parts-elliptic-cylinders-that-turn-in-a-stream"
+runner = "cargo-test"
+
+[[harness.run]]
+grid = "rings-64x52"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "turning_ellipse"
+filter = "a_thin_ellipse_turns_in_a_stream_with_the_calculated_drag_and_lift"
+
+[[harness.run]]
+grid = "rings-96x78-three-ellipses"
+tier = "full"
+package = "fluidcraft-fv"
+test = "turning_ellipse"
+filter = "three_ellipses_have_the_calculated_drag_and_lift"
+ignored = true
+
+[setup]
+geometry = "ellipse with axes 2a and 0.125, 0.2 or 0.6 of it; one layer of cells in the third direction"
+flow = "stream of speed U, Re = U 2a/ν = 200; the tips go at 0.5, 2 and 1.5 U"
+domain = "a circle of radius 2a that turns with the ellipse, and rings of cells from there out to 40a; the stream comes in through the half circle ahead and leaves through the half behind (pressure 0)"
+zone = "sliding mesh: the circle"
+turbulence = "laminar"
+reports = "C_D = D / (½ρU²2a) and C_L = L / (½ρU²2a) for a metre of cylinder, means over whole turns"

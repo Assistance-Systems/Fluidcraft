@@ -1,0 +1,17 @@
+# Taylor's vortices between a shaft that turns (radius R1) and a casing at rest (R2), steady and the same all the way round. d = R2 - R1 is the gap, Re = Omega R1 d/nu, and
+# pair is the height of two rings over the gap. u_out is the speed outwards in the middle of the gap where two rings throw the fluid out, in nu/d; torque is that on the shaft for a
+# unit of its length, in rho nu^2. Jones (1985), J. Comput. Phys. 61, 321-344, as given in table 3 of A. P. Willis and C. F. Barenghi, "Hydromagnetic Taylor-Couette flow: numerical
+# formulation and comparison with experiment" (arXiv astro-ph/0207560), with their own finest numbers under it. Moser, Moin and Leonard (1983), J. Comput. Phys. 52, 524-544, and Marcus
+# (1984), J. Fluid Mech. 146, 65-113, as given in table 1 of K. Shariff, "PADE: a code for protoplanetary disk turbulence based on Pade differencing" (arXiv 2406.15611), with that
+# code's own numbers under them. Marcus's torque is given in rho U^2 d^2 with the shaft's speed U (3.3539; Shariff 3.3485): times Re^2 here.
+source,R1/R2,pair,Re,u_out,torque
+Jones 1985,0.5,1.98640,72.4569,4.23363,
+Willis and Barenghi 2002,0.5,1.98640,72.4569,4.233635,
+Jones 1985,0.5,1.98640,106.066,17.9705,
+Willis and Barenghi 2002,0.5,1.98640,106.066,17.97046,
+Jones 1985,0.5,1.98640,150,33.6805,
+Willis and Barenghi 2002,0.5,1.98640,150,33.67982,
+Moser and others 1983,0.5,1.988,78.8,,1487
+Shariff 2024,0.5,1.988,78.8,,1485
+Marcus 1984,0.875,2.5,139.22,,65006
+Shariff 2024,0.875,2.5,139.22,,64901

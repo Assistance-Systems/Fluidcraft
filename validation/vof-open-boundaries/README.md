@@ -10,10 +10,12 @@ start-up a lifeboat domain needs:
   outside, built like a column of cells, so calm water at the outside level stays at rest
   (below 1e-3 m/s, the brief's limit; it is 1e-7 to 1e-9 m/s), with the level on a cell face
   or inside a cell row. Started 0.2 m above or below the outside level, the basin drains or
-  fills to it (within 2 cm after 4 s) with the water volume balance closed to round-off.
+  fills to it (within 1 cm after 8 s, the pressure on the floor and the water's volume alike) with the water volume
+  balance closed to round-off. Filling mixes air into the water, and that has to come out again: up to 0.14.0
+  3 cm of it stayed in the basin for good.
 * **Damping zone** (`TwoPhase::add_damping_zone`): a wave pulse in a 4 m channel; with a
   1.5 m zone at the far end the wave height left in the rest of the channel after 4–5 s is
-  30 % of what it is with a plain wall (gate 40 %).
+  39 % of what it is with a plain wall (gate 40 %); 37 % with cells half and a third as large.
 
 Without a damping zone, a pressure boundary reflects surface waves, and a basin with an open
 side behaves as an undamped manometer (period about 2 s). The preflight rules warn about an

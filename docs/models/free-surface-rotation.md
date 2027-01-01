@@ -91,6 +91,9 @@ and Street 2020; ANSYS Fluent 12.0 Theory Guide, ch. 2).
   updated every pressure corrector, with a shift Ω²Δt on the diagonal that cancels as the
   correctors converge (Patankar 1980). A momentum predictor (`Settings::momentum_predictor`, for
   programs that use the library; no case switches it on) starts from both parts as well.
+* **The zone's edge.** On an automatic mesh the edge goes in steps. The frame's flux has to go past
+  the corners there, and it goes round slower than the frame. The Coriolis force in those cells goes
+  by it (`fluidcraft_fv::mrf::rates`), so water that leaves the zone keeps its swirl.
 * **Viscous stress.** While anything turns, the momentum equation takes the whole stress
   ∇·(μ(∇u + ∇uᵀ)): the transposed part, zero where μ is uniform, keeps a rigid rotation free of
   stress across a surface that is not level. Runs where nothing turns keep the solver's form,
@@ -159,9 +162,9 @@ with it, the sliding mesh's interface, revolutions and start) apply as for one f
   rotating zones hashes as it did before they came in;
 * `a_tank_turning_as_a_frozen_rotor_takes_the_paraboloid_surface`: a closed annular tank
   (radii 0.04 m to 0.1 m, 9 rad/s, half full) as one frozen rotor: the height of each ring of
-  columns within 3 % of the paraboloid's rise, the liquid turning as a solid body;
+  columns within 2 % of the paraboloid's rise, the liquid turning as a solid body;
 * `a_tank_with_a_sliding_inner_ring_takes_the_paraboloid_surface`: its inner ring a sliding
-  mesh, the surface crossing the interface: within 5 %, the liquid's angular momentum within
+  mesh, the surface crossing the interface: within 2.5 %, the liquid's angular momentum within
   0.6 % of the solid body's;
 * `a_full_tank_with_a_sliding_inner_ring_turns_as_one_body`: the same tank full of water, from
   the first step on: the pressure rises from ring to ring by ρ ω² r within 3 %, and the water
@@ -170,9 +173,11 @@ with it, the sliding mesh's interface, revolutions and start) apply as for one f
   full of water whose whole mesh turns by 57° in 40 steps: the water stays within 5 mm/s of the
   box, whose corners move at 3.5 m/s;
 * `a_tank_that_turns_with_its_whole_mesh_takes_the_paraboloid_surface`: the half-full tank turned
-  the same way: within 4 % of the paraboloid's rise;
+  the same way: within 2.5 % of the paraboloid's rise;
 * `every_fluid_crosses_the_sliding_interface_without_loss_and_alpha_stays_bounded`;
 * `still_water_stays_still_in_a_frame_that_turns`: with and without the momentum predictor;
+* `a_stream_keeps_its_swirl_where_it_leaves_a_zone_whose_edge_goes_in_steps`: on square cells, with
+  the frame turning either way, within 1 %;
 * `the_curvature_correction_does_not_hang_on_the_frame`: the factor on the production of
   turbulence in water that swirls is the same in a frozen rotor's frame and in one at rest;
 * `a_rotating_zone_at_rest_gives_the_run_without_it_bit_for_bit`;
@@ -185,8 +190,8 @@ The advisor's rules: `cargo test -p fluidcraft-advisor --profile fast --lib rota
 
 | Case | Reference | Status |
 |---|---|---|
-| `vof-rotating-tank-paraboloid` | the exact solid-body paraboloid | verified: the worst ring off by 1.5 % of the rise with a frozen rotor, 3.0 % with a sliding mesh, 2.4 % where the whole mesh turns |
-| `vof-stirred-tank-vortex` | power of a Rushton turbine in a tank without baffles, and the speed at which the vortex reaches its blades (Scargiali et al. 2013) | partial: the power on the tank 13 % over the measurement with the surface free, 4 to 11 % under a flat lid ([VALIDATION.md](../../VALIDATION.md#rotating-parts-a-tank-without-baffles)) |
+| `vof-rotating-tank-paraboloid` | the exact solid-body paraboloid | verified: the worst ring off by 1.2 % of the rise with a frozen rotor, 0.9 % with a sliding mesh and where the whole mesh turns |
+| `vof-stirred-tank-vortex` | power of a Rushton turbine in a tank without baffles, and the speed at which the vortex reaches its blades (Scargiali et al. 2013) | partial: the power on the tank 14 % over the measurement with the surface free, 4 to 11 % under a flat lid ([VALIDATION.md](../../VALIDATION.md#rotating-parts-a-tank-without-baffles)) |
 | `vof-kcs-self-propulsion-sliding` | KCS self-propulsion at the model point, SIMMAN 2014 / Tokyo 2015 Case 2.3a | skeleton |
 
 ## Limitations
@@ -208,13 +213,13 @@ The advisor's rules: `cargo test -p fluidcraft-advisor --profile fast --lib rota
 * Where the whole mesh turns, with a body that rolls or whose motion is given, there is no frame whose
   force holds the fluids in their turn: the pressure turns them from step to step, and beside a steep
   surface it does so less exactly. On the quick mesh (4 cells across the tank) the half-full tank's
-  surface is then 2 to 5 % of its rise off, by the length of the steps, against 1.5 % as a frozen
-  rotor; on a mesh twice as fine it is 2.5 % off with steps of 2.6° and 0.5 % with steps half as long.
+  surface is then 1 to 3 % of its rise off, by the length of the steps, against 1 % as a frozen
+  rotor; on a mesh twice as fine it is 3 % off with steps of 2.6° and 1 % with steps half as long.
   A liquid as thick as that one (2 Pa·s) also needs the option "Full viscous stress at the interface":
   without it its own surface drives it round 2 to 3 % too fast.
-* A steep vortex flattens a little on its own. One without friction, 60 mm deep at the shaft and with its surface
-  at up to 68°, should stand still. In 0.45 s it loses 2.6 mm on the grid of the stirred tank without baffles
-  (84 cells round) and 5 mm with 36 cells round.
+* A steep vortex on a coarse grid flattens a little on its own. One without friction, its surface at up to 68°, should
+  stand still. On the grid of the stirred tank without baffles (84 cells round) it keeps 59.8 of its 60.2 mm at the shaft for
+  0.45 s; with 36 cells round 38.1 of 39.0 mm for 0.3 s.
 * Scenes of a free-surface run draw the mesh as glued, turned with the rotor.
 * Actuator lines are still refused in free-surface runs.
 
