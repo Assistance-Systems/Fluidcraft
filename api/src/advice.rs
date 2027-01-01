@@ -72,7 +72,8 @@ pub fn facts(case: &Case, part: Option<[f64; 3]>, run: Option<RunFacts>, study: 
             // a compressible region's speed is its free stream's
             let speed = region.and_then(|r| c.setup.free_stream(r)).map(|f| f.speed());
             let passage = inside.and_then(|p| p.fastest).map(|f| f.0);
-            let still = c.in_still_fluid().then_some(0.0);
+            // (no wind passes the parts: what rises or spreads by itself has no speed to go by before the run)
+            let still = (c.in_still_fluid() || region.is_some_and(|r| crate::still_air::nothing_blows(&c, r))).then_some(0.0);
             (passage.or(speed).or(inlet.map(|i| i.2)).or(still).unwrap_or(c.tunnel.speed), nu)
         }
     };

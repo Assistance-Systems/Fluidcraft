@@ -795,13 +795,16 @@ mod tests {
         let open = [("Open sides".to_string(), rest.clone(), 4), ("Open top".into(), OPEN, 1)];
         assert!(open.iter().all(|b| named(&s).contains(b)), "{:?}", named(&s));
         assert!(nothing_blows(&s.case, &s.case.setup.regions.0[0]) && s.case.setup.regions.0[0].boundaries.by_name("Open top").unwrap().backflow == Backflow::Prevent);
+        // the advice no longer goes by the speed that the tunnel had
+        let by_the_wind = ["bp.physics.transitional", "bp.physics.laminar_at_high_re", "bp.time.step"];
+        assert!(s.issues().iter().all(|i| !by_the_wind.contains(&i.rule.as_str())), "{:?}", s.issues());
         // (the part stands on the floor, which slides as it did)
         assert_eq!(kinds(&s).iter().find(|(x, _)| x == GROUND).unwrap().1, BoundaryKind::Wall { slip: true });
         let again = ok(&mut s, "case.still_air", json!({}));
         assert!(again["changes"].as_array().unwrap().is_empty(), "{:#}", again["changes"]);
 
         // the lattice has outlets that do as much, and has them again when it runs the case: one command each way
-        ok(&mut s, "solver.set", json!({"method": {"method": "lbm", "time": "transient"}}));
+        ok(&mut s, "solver.set", json!({"method": {"method": "lbm", "collision": "cumulant", "gpu": false}}));
         ok(&mut s, "case.still_air", json!({}));
         let of = |s: &Session| s.case.setup.regions.0[0].boundaries.iter().filter(|b| b.name.starts_with("Open")).map(|b| (b.kind.clone(), b.backflow)).collect::<Vec<_>>();
         assert_eq!(of(&s), vec![(OPEN, Backflow::Normal); 2]);

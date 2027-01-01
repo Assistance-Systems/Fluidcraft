@@ -772,9 +772,9 @@ fn heat_with_the_same_temperature_everywhere_is_told() {
     assert!(i.message.contains("stays at the 288.15 K it starts with"), "{}", i.message);
     let fix = i.fix.unwrap();
     assert_eq!((fix.label.as_str(), fix.command.as_str(), &fix.params), ("Switch heat off", "energy.set", &serde_json::json!({"physics": "Fluid", "energy": null})));
-    // the lattice leaves all heat out, which is told instead
+    // the lattice carries heat as well
     f.solver = SolverKind::Lbm;
-    assert!(told(&f).is_none());
+    assert!(told(&f).is_some());
 }
 
 /// Where nothing blows, an outlet that lets fluid back in sets up a stream of its own.
