@@ -12,7 +12,7 @@ pub use balance::balance;
 pub mod ridge;
 pub mod sizing;
 
-const TARGET: f64 = 0.2;
+pub(crate) const TARGET: f64 = 0.2;
 
 struct Cap {
     face: usize,

@@ -13,7 +13,10 @@
 //! already that thin and still make trouble goes without layers, and its neighbours' stacks end
 //! at it. That leaves the faces at knife-sharp wedges, where the size of the wall faces jumps
 //! across the edge and no prism of any thickness stands, and faces the surface left too skewed.
-//! A mesh is never handed back with an invalid cell.
+//! A mesh is never handed back with an invalid cell. Stacks that ended far lower than the cell over
+//! them can be left out of the finished mesh ([`crushed`]).
+
+pub mod crushed;
 
 use crate::build::{build, PatchSpec};
 use crate::geom::{add, dot, norm, scale, sub};
@@ -415,6 +418,9 @@ pub struct LayerReport {
     /// Wall faces left without layers because their prisms would fold, lean too far or leave a
     /// cell above the limit beside them even in the thinnest stack.
     pub unlayered_faces: usize,
+    /// How many of those had a stack that was left out of the finished mesh because it was too low for the cell over it
+    /// ([`crushed::leave_out_lowest`]).
+    pub left_out: usize,
     /// Worst angle beside the stacks, degrees, where the search found none within the limit and
     /// kept the best it had seen.
     pub past_limit: Option<f64>,

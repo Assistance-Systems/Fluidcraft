@@ -68,6 +68,7 @@ pub mod vtk;
 pub use build::build;
 pub use geom::V3;
 
+use rayon::prelude::*;
 use std::fmt;
 
 /// The geometric kind of a boundary patch. Physical boundary conditions (inlet velocity,
@@ -344,6 +345,28 @@ impl PolyMesh {
         let (cc, cv) = geom::cell_geometry(self);
         self.cell_centre = cc;
         self.cell_volume = cv;
+    }
+
+    /// Hold the centre of every face as near the mean of its points as the farthest of them is. It lies there anyway, but in a face that is folded, so that
+    /// one part of it looks the other way than the rest. The point that carries the area of such a face lies outside it, and where the two parts are
+    /// nearly as large as each other many times its size away.
+    pub fn hold_face_centres(&mut self) {
+        let mut centres = std::mem::take(&mut self.face_centre);
+        centres.par_iter_mut().enumerate().for_each(|(f, centre)| {
+            let points = || self.face(f).iter().map(|&p| self.points[p]);
+            let n = points().len() as f64;
+            let mean = points().fold([0.0; 3], geom::add).map(|x| x / n);
+            let reach = points().map(|p| geom::norm(geom::sub(p, mean))).fold(0.0, f64::max);
+            let off = geom::sub(*centre, mean);
+            let far = geom::norm(off);
+            if far > reach {
+                *centre = geom::add(mean, geom::scale(off, reach / far));
+            }
+        });
+        self.face_centre = centres;
+        if let Some(c) = self.coupled.as_mut() {
+            c.refresh(&self.face_centre, &self.face_area);
+        }
     }
 
     pub fn n_points(&self) -> usize {

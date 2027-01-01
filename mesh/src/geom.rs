@@ -457,6 +457,7 @@ fn eigen(mut a: [[f64; 3]; 3]) -> ([f64; 3], [V3; 3]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::block::{BlockMesh, CellShape};
     use crate::build::{build, PatchSpec};
     use crate::PatchKind;
 
@@ -480,6 +481,35 @@ mod tests {
         assert_eq!(area_and_rim(&square), (1.0, 4.0));
         let closed: Vec<[V3; 3]> = square.iter().flat_map(|t| [*t, [t[0], t[2], t[1]]]).collect();
         assert_eq!(area_and_rim(&closed).1, 0.0);
+    }
+
+    /// Two flat cells beside each other, and the face between them is turned over half-way along: seen from above its parts look up and down, and are
+    /// nearly as large as each other. The point that carries its area lies outside both cells.
+    #[test]
+    fn the_centre_of_a_folded_face_is_held_in_it() {
+        let low = [[0.0, 0.0], [0.8, 0.0], [2.0, 0.0], [0.0, 1.0], [1.2, 1.0], [2.0, 1.0]];
+        let high = [[0.0, 0.0], [1.2, 0.0], [2.0, 0.0], [0.0, 1.0], [0.82, 1.0], [2.0, 1.0]];
+        let points = low.iter().map(|p| [p[0], p[1], 0.0]).chain(high.iter().map(|p| [p[0], p[1], 0.01])).collect();
+        let cell = |a: usize| {
+            let (b, c, d) = (a + 1, a + 4, a + 3);
+            vec![vec![a, d, c, b], vec![a + 6, b + 6, c + 6, d + 6], vec![a, b, b + 6, a + 6], vec![b, c, c + 6, b + 6], vec![c, d, d + 6, c + 6], vec![d, a, a + 6, d + 6]]
+        };
+        let mut m = build(points, &[cell(0), cell(1)], &[PatchSpec::new("walls", PatchKind::Wall)], |_, _| 0).unwrap();
+        assert_eq!(m.n_internal_faces(), 1);
+        let reach = 0.5 * (1.0f64 + 0.4 * 0.4).sqrt();
+        let (before, areas) = (m.face_centres().to_vec(), m.face_areas().to_vec());
+        assert!((before[0][1] - 0.5).abs() > 2.0 * reach, "{before:?}");
+        m.hold_face_centres();
+        let held = m.face_centres()[0];
+        assert!((held[1] - 0.5).abs() < 1.01 * reach && (held[0] - 1.0).abs() < 0.25 && (0.0..=0.01).contains(&held[2]), "{held:?}");
+        assert!(m.face_centres()[1..] == before[1..] && m.face_areas() == areas);
+        // and a mesh without such faces keeps them all, however its faces bend
+        for shape in [CellShape::Hex, CellShape::Prism, CellShape::Poly] {
+            let mut m = BlockMesh::new([4; 3], [0.0; 3], [4.0, 4.0, 0.1]).shape(shape).distort(0.3).build().unwrap();
+            let before = m.face_centres().to_vec();
+            m.hold_face_centres();
+            assert!(m.face_centres() == before, "{shape:?}");
+        }
     }
 
     /// One hexahedron on the points `pts` (bottom quad 0-3, top quad 4-7 above it, as a wall cell).
