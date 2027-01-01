@@ -100,6 +100,9 @@ pub struct FireRun {
     murkiest: [f64; 5],
     /// Up (against gravity), unit.
     up: [f64; 3],
+    /// Name of the CO field ("CO concentration", or "Fire CO concentration" when the mixture has
+    /// CO of its own, whose own field keeps that name).
+    co_field: String,
     /// Name of the CO2 field ("CO2 volume percent", or "Fire CO2 volume percent" when the mixture
     /// has CO2 of its own).
     co2_field: String,
@@ -194,6 +197,7 @@ pub fn build(flow: &mut Simple, phys: &Continuum, mat: &Material, boundaries: &[
         hottest: [f64::NAN; 5],
         murkiest: [f64::NAN; 5],
         up: g.map(|x| -x / gn),
+        co_field: if has("CO") { "Fire CO concentration".into() } else { "CO concentration".into() },
         co2_field: if has("CO2") { "Fire CO2 volume percent".into() } else { "CO2 volume percent".into() },
         o2_field: carrier_air && !has("O2"),
     };
@@ -454,7 +458,7 @@ impl FireRun {
             (info("Smoke density", "mg/m³"), density.iter().map(|d| d * 1e6).collect()),
             (info("Extinction coefficient", "1/m"), density.iter().map(|d| fc::extinction(*d)).collect()),
             (info("Visibility", "m"), density.iter().map(|d| fc::visibility(*d, fc::SIGN_REFLECTING)).collect()),
-            (info("CO concentration", "ppm"), s.co_ppm),
+            (info(&self.co_field, "ppm"), s.co_ppm),
             (info(&self.co2_field, "vol-%"), s.co2_percent),
         ];
         if let Some(o) = s.o2_percent {

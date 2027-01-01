@@ -1,0 +1,10 @@
+height,warmer,rises
+# The middle of the plume over a burner of natural gas, 0.30 m square, that gives 57.5 kW, in still air of 20 C (McCaffrey 1979,
+# NBSIR 79-1910, https://nvlpubs.nist.gov/nistpubs/Legacy/IR/nbsir79-1910.pdf).
+# Height over the burner, m, how much warmer the gas is than the air, K, and how fast it rises, m/s. Computed from the lines through the
+# measurements as Drysdale (An Introduction to Fire Dynamics, 3rd ed., 2011, ch. 4) has them: not measured points.
+1.0,336.7,4.27
+1.4,189.8,3.80
+1.8,124.8,3.49
+2.2,89.4,3.26
+2.6,67.6,3.09

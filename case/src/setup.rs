@@ -5066,7 +5066,15 @@ impl Setup {
                 species_boundary_issues(r, b, phys, &bn, &mut v);
                 if let BoundaryKind::Inlet { speed, direction, given } = b.kind {
                     if speed <= 0.0 && b.mass_flow.is_none() && b.profile.is_none() && b.tables.speed.is_none() {
-                        v.push(Issue::error(bn.clone(), "the inlet speed must be above zero").rule("boundary.inlet_speed"));
+                        let i = Issue::error(bn.clone(), "the inlet speed must be above zero").rule("boundary.inlet_speed");
+                        // no wind at all is a set-up of its own: open sides, a start at rest and a run that counts seconds
+                        let wind = !b.surfaces.is_empty() && b.surfaces.iter().all(|s| DOMAIN_SURFACES.contains(&s.as_str())) && phys.is_some_and(|c| matches!(c.phases, Phases::Single { .. }));
+                        v.push(if wind {
+                            i.fix("No wind: let the air stand still", "case.still_air", json!({"region": r.name}))
+                                .hint("Without a wind, what is warm, light or on fire makes its own flow: the sides of the domain are open then, the air starts at rest, and the run counts seconds.")
+                        } else {
+                            i
+                        });
                     }
                     let normal = json!({"region": r.name, "name": b.name, "kind": BoundaryKind::Inlet { speed, direction, given: InletGiven::Normal }});
                     if given != InletGiven::Normal && unit(direction).is_none() {

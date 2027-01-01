@@ -29,7 +29,8 @@ a fine grid where the eddies matter, small time steps and a long run to average.
 
 The lattice Boltzmann solver has its own Smagorinsky LES, which switches on by itself when
 the lattice is too coarse for the Reynolds number, with [the law of the wall](lattice-wall-law.md)
-for its walls from a Reynolds number of 500 000; this page is about the finite-volume solver.
+for its walls from a Reynolds number of 500 000, and with a steady shear left out where
+[a plume rises](lattice-gas.md#how-it-works); this page is about the finite-volume solver.
 The advisor tells when the lattice does it (`bp.mesh.lattice_under_resolved`). Below that
 Reynolds number its forces are then indicative only (a sphere at Re 1000 on 16 cells per diameter
 had a drag coefficient of 0.75 against about 0.44 in FluidCraft's validation).

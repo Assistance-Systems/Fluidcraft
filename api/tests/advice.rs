@@ -269,15 +269,24 @@ fn mach_heat_on_lbm_and_compressible_gas() {
     assert!(find(&a, "bp.physics.compressibility").is_none() && find(&a, "bp.physics.shock_waves").is_none(), "{a}");
     execute(&mut s, "case.set", json!({"speed": 10.0, "fluid": "air"})).unwrap();
 
-    // heat on the lattice Boltzmann method is ignored; the fix switches to finite volume
-    execute(&mut s, "energy.set", json!({"physics": "Fluid", "energy": {"initial_temperature": 293.15}})).unwrap();
-    let a = advice(&mut s);
-    let h = find(&a, "bp.heat.ignored_by_lbm").expect("heat on LBM flagged");
+    // radiation on the lattice Boltzmann method is ignored, and heat is not; the fix switches to finite volume
+    let heat = |radiation: bool| {
+        let mut e = json!({"initial_temperature": 293.15});
+        if radiation {
+            e["radiation"] = json!(fluidcraft_case::radiation::Radiation::new(fluidcraft_case::radiation::RadiationModel::DiscreteOrdinates));
+        }
+        json!({"physics": "Fluid", "energy": e})
+    };
+    execute(&mut s, "energy.set", heat(false)).unwrap();
+    let ignored = |a: &Value| find(a, "bp.radiation.ignored_by_lbm").cloned();
+    assert!(ignored(&advice(&mut s)).is_none(), "the lattice carries heat");
+    execute(&mut s, "energy.set", heat(true)).unwrap();
+    let h = ignored(&advice(&mut s)).expect("radiation on LBM flagged");
     assert_eq!(h["severity"], "warning");
     let fix = h["fix"].clone();
     execute(&mut s, fix["command"].as_str().unwrap(), fix["params"].clone()).unwrap();
     assert!(matches!(s.case.solver.method, fluidcraft::case::SolverMethod::FvRans { .. }));
-    assert!(find(&advice(&mut s), "bp.heat.ignored_by_lbm").is_none(), "heat on finite volume is not flagged");
+    assert!(ignored(&advice(&mut s)).is_none(), "radiation on finite volume is not flagged");
 
     // compressible gas: on gives the not-active-yet warning, off gives nothing
     execute(&mut s, "energy.set", json!({"physics": "Fluid", "energy": null})).unwrap();

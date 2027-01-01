@@ -197,6 +197,9 @@ The case checks (`case.check`) say when a method does not act:
   the viscosity (fix: drop the others);
 * `properties.two_fluid_unused`: two fluids mixed in each other (bubbles, drops or grains with a
   flow of their own) keep constant properties (fix: drop the methods);
+* `properties.laws_left_out`: a lattice Boltzmann run has one value for each property, warm or
+  cold (fix: drop the methods). With an ideal-gas density the density follows the temperature
+  there too;
 * `properties.mixture_overrides`: mixture transport gives the viscosity, conductivity and
   specific heat from the gases;
 * `properties.no_energy`: without heat the properties stay at their reference values (fix:
@@ -206,7 +209,9 @@ The case checks (`case.check`) say when a method does not act:
 * `properties.density_model`: a Boussinesq or variable-density model gives the density;
 * `species.transport`, `species.transport_fuller`, `species.transport_no_energy`: bad numbers,
   gases without Lennard-Jones parameters (their viscosity follows T^0.7 and their diffusivities
-  Fuller's correlation), and transport without heat.
+  Fuller's correlation), and transport without heat;
+* `species.transport_left_out`: a lattice Boltzmann run gives each gas one diffusivity and the
+  mixture the material's viscosity and conductivity (fix: use the constant diffusivities).
 
 The advisor:
 
@@ -246,7 +251,7 @@ The advisor:
 * The overset, free-surface, lattice Boltzmann and density-based solvers take what is said
   above: overset meshes take constant density, the free surface the viscosity, conductivity and
   specific heat methods of its two fluids with heat (constant densities), the lattice
-  Boltzmann method no heat, the density-based solver the viscosity's method.
+  Boltzmann method the constant values, the density-based solver the viscosity's method.
 
 ## Tests and validation
 

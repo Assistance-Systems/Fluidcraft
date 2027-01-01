@@ -7,13 +7,17 @@
 
 use crate::sim::RESIDUAL_EVERY;
 use crate::solver::surface::{regroup, SurfLink, NO_SECOND};
+use crate::solver::walls::{less_own, Blows};
 use crate::solver::{ramp, Face, Pops, Residuals, Solver, ZoneLoad, FLUID};
 use std::sync::mpsc;
 use wgpu::util::DeviceExt;
 
+mod carried;
+mod eddies;
 mod gusts;
 mod wall_law;
 mod zones;
+pub(crate) use carried::{CarriedGpu, LevelsGpu};
 use gusts::GustGpu;
 use wall_law::LawGpu;
 pub(crate) use zones::ZoneGpu;
@@ -66,9 +70,10 @@ pub(crate) fn entry(b: u32, buf: &wgpu::Buffer) -> wgpu::BindGroupEntry<'_> {
 const CELLS_AT_A_TIME: usize = 50_000_000;
 
 /// The steps that go to the device in one submission, when each takes `cells` cells through a step: a
-/// submission costs the host some 50 microseconds, and 200 steps are enough for that not to be seen.
-pub(crate) fn steps_at_a_time(cells: usize) -> usize {
-    (CELLS_AT_A_TIME / cells.max(1)).clamp(1, 200)
+/// submission costs the host some 50 microseconds, and 200 steps are enough for that not to be seen. A step that is
+/// `effort` times as much work as one of the fluid alone ([`GpuSolver::effort`]) counts as so many.
+pub(crate) fn steps_at_a_time(cells: usize, effort: usize) -> usize {
+    ((CELLS_AT_A_TIME / cells.max(1)).min(200) / effort).max(1)
 }
 
 /// How many chunks of steps may be queued on the GPU before the oldest one is read back.
@@ -96,6 +101,8 @@ struct Pending {
     slot: usize,
     steps: usize,
     over: usize,
+    /// [`GpuSolver::squares`] of those
+    squares: f64,
     whole: bool,
     mapped: mpsc::Receiver<Result<(), wgpu::BufferAsyncError>>,
     pick: Option<PendingPick>,
@@ -103,7 +110,7 @@ struct Pending {
     residual: bool,
 }
 
-/// Cells whose populations are copied right after a chunk, read back with it.
+/// Cells whose populations are copied right after a chunk, read back with it (and what their fluid carries, after all those).
 pub(crate) struct PendingPick {
     pub(crate) cells: Vec<u32>,
     pub(crate) buf: wgpu::Buffer,
@@ -122,7 +129,7 @@ pub struct Chunk {
     /// Whether they start again after it ([`crate::sim::Sim::submit_picking`]).
     pub whole: bool,
     /// Cells picked with [`GpuSolver::submit_picking`] and their populations at the end of the
-    /// chunk (cell-major, Q per cell).
+    /// chunk (cell-major, Q per cell), then how much each has of the things that the fluid carries.
     pub picked: Option<(Vec<u32>, Vec<f32>)>,
     /// Change over the chunk's last step, when it was measured (see [`crate::sim::RESIDUAL_EVERY`]).
     pub residual: Option<Residuals>,
@@ -271,9 +278,27 @@ pub struct GpuSolver {
     gusts: Vec<GustGpu>,
     /// the walls that take the friction of the law of the wall
     law: Option<LawGpu>,
+    /// the damping layer's extra viscosity in each cell and the mean of its strain (`eddies` in `lbm.wgsl`)
+    pub(crate) eddies: wgpu::Buffer,
+    /// what the fluid carries; `None` when it carries nothing
+    pub(crate) carried: Option<CarriedGpu>,
+    /// the mouths in walls that draw fluid in, and what the fluid that comes out of mouths brings of its own; the point moments
+    /// are taken about, in cells
+    drawn: Option<carried::Pass>,
+    own: Vec<Blows>,
+    mr: [f64; 3],
     /// per cell its row in the table of the velocities at the boundaries, and that table
     pub(crate) bnd_buf: wgpu::Buffer,
     pub(crate) uv_buf: wgpu::Buffer,
+}
+
+/// An error where an adapter with `limits` lets a shader bind fewer storage buffers than the number that `what` needs.
+pub(crate) fn enough_buffers(limits: &wgpu::Limits, number: u32, what: &str) -> Result<(), String> {
+    let allows = limits.max_storage_buffers_per_shader_stage;
+    if allows < number {
+        return Err(format!("{what} need {number} storage buffers in a shader, the adapter allows {allows}: run on the CPU"));
+    }
+    Ok(())
 }
 
 pub(crate) fn storage(device: &wgpu::Device, label: &str, data: &[u8], extra: wgpu::BufferUsages) -> wgpu::Buffer {
@@ -298,9 +323,9 @@ pub(crate) fn shader_source(cpu: &Solver, soa: bool) -> String {
 }
 
 /// The kernels that couple two levels of the same velocity set as `cpu`, `cpu` being one of them; `law`: sides of the domain
-/// take the friction of the law of the wall on a level of the run.
-pub(crate) fn coupling_source(cpu: &Solver, soa: bool, law: bool) -> String {
-    lattice_header(cpu, soa) + zones::refine_source(!cpu.zones.of.is_empty()) + wall_law::refine_source(law) + include_str!("cumulant.wgsl") + include_str!("refine.wgsl")
+/// take the friction of the law of the wall on a level of the run; `steady`: the strain counts by what it has more than its mean.
+pub(crate) fn coupling_source(cpu: &Solver, soa: bool, law: bool, steady: bool) -> String {
+    lattice_header(cpu, soa) + eddies::refine_source(steady) + zones::refine_source(!cpu.zones.of.is_empty()) + wall_law::refine_source(law) + include_str!("cumulant.wgsl") + include_str!("refine.wgsl")
 }
 
 /// The kernel of the forces per named surface (`surface.wgsl`) for a run in single or double precision; `changes`: walls have
@@ -425,7 +450,7 @@ impl GpuSolver {
             }
         }
         let r = cpu.relax;
-        let misc = (r.les as u32) | ((r.inc as u32) << 1) | ((!cpu.nu_extra.is_empty() as u32) << 2) | ((cpu.moving as u32) << 3);
+        let misc = (r.les as u32) | ((r.inc as u32) << 1) | ((!cpu.nu_extra.is_empty() as u32) << 2) | ((cpu.moving as u32) << 3) | ((cpu.carries() as u32) << 4) | ((cpu.calm as u32) << 5);
         let head = Params {
             nx: g.nx as u32,
             ny: g.ny as u32,
@@ -442,13 +467,10 @@ impl GpuSolver {
         };
         // the last three reals: the point moments are taken about, in cells
         let mr = cpu.moment_ref_cells();
-        let params = uniform_bytes(&head, &[r.wp, r.wm, r.tau0, r.cs2, 0.0, mr[0], mr[1], mr[2]], double);
+        let params = uniform_bytes(&head, &[r.wp, r.wm, r.tau0, r.cs2, cpu.steady.follows, mr[0], mr[1], mr[2]], double);
 
         let none = wgpu::BufferUsages::empty();
-        let init: Vec<u8> = match &cpu.src {
-            Pops::Single(v) => bytemuck::cast_slice(&if soa { to_soa(v, n, q) } else { v.clone() }).to_vec(),
-            Pops::Double(v) => bytemuck::cast_slice(&if soa { to_soa(v, n, q) } else { v.clone() }).to_vec(),
-        };
+        let init = uploaded(&cpu.src, n, q, soa);
         let f = [storage(&device, "f_a", &init, none), storage(&device, "f_b", &init, none)];
         drop(init);
         let clock = storage(&device, "clock", bytemuck::cast_slice(&[cpu.time as u32, 0, 0, 0]), none);
@@ -466,7 +488,14 @@ impl GpuSolver {
         let bnd_buf = storage(&device, "bnd", bytemuck::cast_slice(&cpu.bnd), none);
         let qs_buf = storage(&device, "qs", bytemuck::cast_slice(&qs), none);
         let uv_buf = storage(&device, "uv", bytemuck::cast_slice(&uv), none);
-        let nu_buf = storage(&device, "nu_extra", bytemuck::cast_slice(&cpu.nu_extra), none);
+        // the damping layer's extra viscosity, and after it the mean of the strain, one part of all cells after the other
+        let mut of_eddies = cpu.nu_extra.clone();
+        if !cpu.steady.strain.is_empty() {
+            of_eddies.resize(n, 0.0);
+            of_eddies.extend((0..6).flat_map(|part| cpu.steady.strain.iter().map(move |mean| mean[part])));
+        }
+        let eddies = storage(&device, "eddies", bytemuck::cast_slice(&of_eddies), none);
+        drop(of_eddies);
         let facc = storage(&device, "facc", &vec![0u8; n_groups as usize * FACC * 4], none);
         let pres_buf = storage(&device, "pres", bytemuck::cast_slice(&pres_list), none);
         let params_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -479,6 +508,22 @@ impl GpuSolver {
 
         let gusts = GustGpu::new(&device, cpu, &uv_buf);
         let law = LawGpu::new(&device, cpu, soa, &f, &uv_buf, &clock);
+        let of = carried::Of {
+            params: params_buf.clone(),
+            f: f.clone(),
+            flags: flags_buf.clone(),
+            bnd: bnd_buf.clone(),
+            uv: uv_buf.clone(),
+            eddies: eddies.clone(),
+            pres: pres_buf.clone(),
+            clock: clock.clone(),
+            groups: (gx, gy),
+        };
+        let drawn = carried::draws(&device, cpu, soa, &of);
+        if cpu.cargo.now.is_some() {
+            enough_buffers(&limits, carried::STEP_BUFFERS, "smoke, gas and heat that the fluid takes along")?;
+        }
+        let carried = CarriedGpu::new(&device, cpu, soa, of, zones.as_ref(), law.as_ref());
         let bg_main = [0usize, 1].map(|c| {
             let mut entries = vec![
                 entry(0, &params_buf),
@@ -488,7 +533,7 @@ impl GpuSolver {
                 entry(4, &bnd_buf),
                 entry(5, &qs_buf),
                 entry(6, &uv_buf),
-                entry(7, &nu_buf),
+                entry(7, &eddies),
                 entry(8, &facc),
                 entry(10, &clock),
             ];
@@ -616,6 +661,11 @@ impl GpuSolver {
             zones,
             gusts,
             law,
+            eddies,
+            carried,
+            drawn,
+            own: cpu.mouths.clone(),
+            mr,
             bnd_buf,
             uv_buf,
         })
@@ -623,10 +673,16 @@ impl GpuSolver {
 
     pub(crate) fn encode_steps(&mut self, encoder: &mut wgpu::CommandEncoder, k: usize) {
         for _ in 0..k {
+            if let Some(c) = &mut self.carried {
+                c.at(&self.device, encoder, self.time);
+            }
             {
                 let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("step"), timestamp_writes: None });
                 for g in &self.gusts {
                     g.encode(&mut pass);
+                }
+                if let Some(d) = &self.drawn {
+                    d.encode(&mut pass, self.cur);
                 }
                 if let Some(l) = &self.law {
                     l.encode(&mut pass, self.cur);
@@ -647,6 +703,9 @@ impl GpuSolver {
                     pass.set_bind_group(0, &self.bg_pres[self.cur], &[]);
                     pass.dispatch_workgroups(self.params.n_pres.div_ceil(64), 1, 1);
                 }
+                if let Some(c) = &self.carried {
+                    c.encode(&mut pass, self.cur);
+                }
                 if let Some(l) = &self.law {
                     l.give(&mut pass, self.cur);
                 }
@@ -660,6 +719,12 @@ impl GpuSolver {
             self.cur = 1 - self.cur;
             self.time += 1;
         }
+    }
+
+    /// How many times as much work a step is as one of the fluid alone. What the fluid carries goes along every link too: with
+    /// one thing a step takes 3.7 times as long, and with four 6.3 times.
+    pub(crate) fn effort(&self) -> usize {
+        self.carried.as_ref().map_or(1, |c| 3 + c.things())
     }
 
     /// Queue `k` time steps on the GPU without waiting for them. Their force sum is read back
@@ -682,10 +747,11 @@ impl GpuSolver {
             self.ready.push_back(r);
         }
         let ramps = self.ramps(self.over, k);
+        let squares = self.squares(self.over, k);
         let mut left = k;
         while left > 0 {
             // short submissions, so that others get to the device in between
-            let batch = left.min(steps_at_a_time(self.n));
+            let batch = left.min(steps_at_a_time(self.n, self.effort()));
             let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("steps") });
             self.encode_steps(&mut encoder, batch);
             left -= batch;
@@ -736,7 +802,7 @@ impl GpuSolver {
                 });
                 PendingPick { cells, buf, mapped: rx }
             });
-            self.pending.push_back(Pending { index, slot, steps: k, over, whole, mapped: rx, pick, residual });
+            self.pending.push_back(Pending { index, slot, steps: k, over, squares, whole, mapped: rx, pick, residual });
         }
     }
 
@@ -745,9 +811,10 @@ impl GpuSolver {
         self.pending.len() + self.ready.len()
     }
 
-    /// Encode a copy of the current populations of `cells` into a new read-back buffer.
+    /// Encode a copy of the current populations of `cells`, and of what their fluid carries, into a new read-back buffer.
     pub(crate) fn encode_gather(&self, encoder: &mut wgpu::CommandEncoder, cells: &[u32]) -> wgpu::Buffer {
         let bytes = (cells.len() * self.q * 4) as u64;
+        let things = self.carried.as_ref().map_or(0, CarriedGpu::things);
         let list = storage(&self.device, "cells", bytemuck::cast_slice(cells), wgpu::BufferUsages::empty());
         let picked = self.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("picked"),
@@ -757,7 +824,7 @@ impl GpuSolver {
         });
         let out = self.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("picked read-back"),
-            size: bytes,
+            size: bytes + (cells.len() * things * 4) as u64,
             usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -774,6 +841,9 @@ impl GpuSolver {
             pass.dispatch_workgroups(groups.min(65535), groups.div_ceil(65535), 1);
         }
         encoder.copy_buffer_to_buffer(&picked, 0, &out, 0, bytes);
+        if let Some(c) = &self.carried {
+            c.encode_tell(&self.device, encoder, (&list, cells.len()), self.cur, (&out, bytes));
+        }
         out
     }
 
@@ -800,7 +870,8 @@ impl GpuSolver {
             }
         }
         buf.unmap();
-        let surf = self.read_surface(p.slot, &mut f, &mut t);
+        let mut surf = self.read_surface(p.slot, &mut f, &mut t);
+        self.less_own(p.squares, &mut f, &mut t, &mut surf);
         let zones = self.zones.as_mut().map_or_else(Vec::new, |z| z.read(p.slot));
         let picked = p.pick.map(|k| {
             k.mapped.recv().expect("map callback").expect("map failed");
@@ -841,6 +912,22 @@ impl GpuSolver {
             return steps as f64;
         }
         (1..=steps).map(|i| f64::from(ramp(from + i, self.ramp_steps))).sum()
+    }
+
+    /// The squares of those: as much as what comes out of the mouths in walls brings of its own in all these steps, over what it
+    /// does in a step at full speed.
+    pub(crate) fn squares(&self, before: usize, k: usize) -> f64 {
+        let (from, steps) = (self.time - before, before + k);
+        if from >= self.ramp_steps {
+            return steps as f64;
+        }
+        (1..=steps).map(|i| f64::from(ramp(from + i, self.ramp_steps)).powi(2)).sum()
+    }
+
+    /// Take what the fluid that comes out of the mouths brings of its own out of a chunk's force on the bodies, its moment and the
+    /// loads of the surfaces. `squares` is [`GpuSolver::squares`] of the steps they are over.
+    pub(crate) fn less_own(&self, squares: f64, force: &mut [f64; 3], torque: &mut [f64; 3], surf: &mut [[f64; 6]]) {
+        less_own(&self.own, squares, self.mr, force, torque, surf);
     }
 
     /// After the chunk was submitted: ask for its per-link sums in `slot`. The steps they are over are `ramps` ([`GpuSolver::ramps`]).
@@ -946,23 +1033,14 @@ impl GpuSolver {
     /// Copy the current populations into the CPU solver (for images, VTK, sampling).
     pub fn download(&self, cpu: &mut Solver) {
         let raw = self.read(&self.f[self.cur], (self.n * self.q * self.width) as u64);
-        match &mut cpu.src {
-            Pops::Single(dst) => {
-                let v: &[f32] = bytemuck::cast_slice(&raw);
-                if self.soa {
-                    from_soa(v, dst, self.n, self.q);
-                } else {
-                    dst.copy_from_slice(v);
-                }
-            }
-            Pops::Double(dst) => {
-                let v: &[f64] = bytemuck::cast_slice(&raw);
-                if self.soa {
-                    from_soa(v, dst, self.n, self.q);
-                } else {
-                    dst.copy_from_slice(v);
-                }
-            }
+        downloaded(&raw, &mut cpu.src, self.n, self.q, self.soa);
+        if let Some(c) = self.carried.as_ref().filter(|c| c.things() > 0) {
+            c.download(cpu, &self.read(&c.amounts[self.cur], (self.n * c.things() * self.width) as u64));
+        }
+        if !cpu.steady.strain.is_empty() {
+            let raw = self.read(&self.eddies, self.eddies.size());
+            let means: &[f32] = &bytemuck::cast_slice(&raw)[self.n..];
+            cpu.steady.strain.iter_mut().enumerate().for_each(|(cell, mean)| *mean = std::array::from_fn(|part| means[part * self.n + cell]));
         }
         if let Some(law) = &self.law {
             LawGpu::bring_back(bytemuck::cast_slice(&self.read(&law.now, law.now.size())), cpu);
@@ -991,9 +1069,16 @@ impl GpuSolver {
     }
 }
 
-/// Write picked cell populations (cell-major) into the CPU solver.
+/// Write picked cell populations (cell-major) into the CPU solver, and after them what the fluid carries there.
 pub fn scatter(cpu: &mut Solver, cells: &[u32], v: &[f32]) {
     let q = cpu.lat.q;
+    let (v, amounts) = v.split_at(cells.len() * q);
+    let things = cpu.cargo.what.len();
+    if let Some(now) = cpu.cargo.now.as_mut().filter(|_| things > 0) {
+        for (cell, has) in cells.iter().zip(amounts.chunks_exact(things)) {
+            now.set_cell(*cell as usize, things, &has.iter().map(|v| f64::from(*v)).collect::<Vec<f64>>());
+        }
+    }
     // picked populations come back in single precision (they feed pictures and probes)
     let mut t = [0f64; crate::lattice::QMAX];
     for (k, &c) in cells.iter().enumerate() {
@@ -1007,6 +1092,24 @@ pub fn scatter(cpu: &mut Solver, cells: &[u32], v: &[f32]) {
                 cpu.src.set_cell(c, q, &t[..q]);
             }
         }
+    }
+}
+
+/// The `q` populations of `n` cells, or as many other values of each, as the kernels have them.
+fn uploaded(p: &Pops, n: usize, q: usize, soa: bool) -> Vec<u8> {
+    match p {
+        Pops::Single(v) => bytemuck::cast_slice(&if soa { to_soa(v, n, q) } else { v.clone() }).to_vec(),
+        Pops::Double(v) => bytemuck::cast_slice(&if soa { to_soa(v, n, q) } else { v.clone() }).to_vec(),
+    }
+}
+
+/// And back again, from the bytes `raw`.
+fn downloaded(raw: &[u8], p: &mut Pops, n: usize, q: usize, soa: bool) {
+    match p {
+        Pops::Single(dst) if soa => from_soa(bytemuck::cast_slice(raw), dst, n, q),
+        Pops::Single(dst) => dst.copy_from_slice(bytemuck::cast_slice(raw)),
+        Pops::Double(dst) if soa => from_soa(bytemuck::cast_slice(raw), dst, n, q),
+        Pops::Double(dst) => dst.copy_from_slice(bytemuck::cast_slice(raw)),
     }
 }
 
@@ -1075,6 +1178,60 @@ pub fn probe_adapter() -> Result<AdapterProbe, String> {
 mod tests {
     use super::*;
 
+    /// Whether the compiler of DirectX 12 can reach every place that `src` writes to. It takes no write to a component of a vector, or
+    /// into an array within a struct, at a place that it does not know when it compiles: it has the whole loop round it unrolled, and
+    /// gives up where it cannot tell how long that is. (Vulkan and Metal take them all, so no other test here shows it.)
+    fn in_reach_of_directx(src: &str, what: &str) {
+        use wgpu::naga::valid::{Capabilities, FunctionInfo, ValidationFlags, Validator};
+        use wgpu::naga::{AddressSpace, Block, Expression, Function, Handle, Module, Statement, TypeInner};
+        let module = wgpu::naga::front::wgsl::parse_str(src).unwrap_or_else(|e| panic!("{what}: {}", e.emit_to_string(src)));
+        let info = Validator::new(ValidationFlags::all(), Capabilities::all()).validate(&module).unwrap();
+        fn holds(m: &Module, i: &FunctionInfo, at: Handle<Expression>) -> Option<TypeInner> {
+            match i[at].ty.inner_with(&m.types) {
+                TypeInner::Pointer { space: AddressSpace::Storage { .. }, .. } => None,
+                TypeInner::Pointer { base, .. } => Some(m.types[*base].inner.clone()),
+                _ => None,
+            }
+        }
+        fn look(m: &Module, f: &Function, i: &FunctionInfo, block: &Block, out: &mut Vec<String>) {
+            for s in block.iter() {
+                match s {
+                    Statement::Block(b) => look(m, f, i, b, out),
+                    Statement::If { accept, reject, .. } => [accept, reject].into_iter().for_each(|b| look(m, f, i, b, out)),
+                    Statement::Switch { cases, .. } => cases.iter().for_each(|c| look(m, f, i, &c.body, out)),
+                    Statement::Loop { body, continuing, .. } => [body, continuing].into_iter().for_each(|b| look(m, f, i, b, out)),
+                    Statement::Store { pointer, .. } => {
+                        let (mut at, mut picked) = (*pointer, false);
+                        loop {
+                            at = match f.expressions[at] {
+                                Expression::Access { base, .. } => {
+                                    let vector = matches!(holds(m, i, base), Some(TypeInner::Vector { .. } | TypeInner::Matrix { .. }));
+                                    if vector {
+                                        out.push(format!("a component of a vector in {:?}", f.name));
+                                    }
+                                    picked = true;
+                                    base
+                                }
+                                Expression::AccessIndex { base, .. } => {
+                                    if picked && matches!(holds(m, i, base), Some(TypeInner::Struct { .. })) {
+                                        out.push(format!("a place in an array within a struct in {:?}", f.name));
+                                    }
+                                    base
+                                }
+                                _ => break,
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let mut out = vec![];
+        module.functions.iter().for_each(|(h, f)| look(&module, f, &info[h], &f.body, &mut out));
+        module.entry_points.iter().enumerate().for_each(|(k, e)| look(&module, &e.function, info.get_entry_point(k), &e.function.body, &mut out));
+        assert!(out.is_empty(), "{what}: writes that DirectX 12 does not take: {out:?}");
+    }
+
     /// Whether `src` is valid WGSL with the entry point `entry` (checked without a GPU).
     fn validates(src: &str, entry: &str, what: &str) {
         use wgpu::naga::valid::{Capabilities, ValidationFlags, Validator};
@@ -1085,11 +1242,14 @@ mod tests {
         }
     }
 
-    /// A small grid goes to the device 200 steps at a time, a large one step by step.
+    /// A small grid goes to the device 200 steps at a time, a large one step by step, and fewer steps where each is more work.
     #[test]
     fn a_submission_is_as_short_as_the_grid_is_large() {
         for (cells, steps) in [(0, 200), (10_000, 200), (250_000, 200), (1_000_000, 50), (20_000_000, 2), (50_000_000, 1), (400_000_000, 1)] {
-            assert_eq!(steps_at_a_time(cells), steps, "{cells} cells");
+            assert_eq!(steps_at_a_time(cells, 1), steps, "{cells} cells");
+        }
+        for (cells, effort, steps) in [(10_000, 4, 50), (10_000, 7, 28), (1_000_000, 4, 12), (20_000_000, 4, 1)] {
+            assert_eq!(steps_at_a_time(cells, effort), steps, "{cells} cells, {effort} times the work");
         }
     }
 
@@ -1104,28 +1264,33 @@ mod tests {
         }
     }
 
+    /// A few cells of fluid.
+    fn tiny(collision: crate::solver::Collision, precision: crate::case::Precision) -> Solver {
+        Solver::new(crate::solver::Setup {
+            grid: crate::geometry::Grid::new([4; 3], [0.0; 3], 1.0),
+            collision,
+            faces: [[Face::Periodic; 2]; 3],
+            nu: 0.1,
+            smagorinsky: None,
+            obstacles: vec![],
+            velocity: Box::new(|_| [0.0; 3]),
+            ramp_steps: 0,
+            incompressible: collision == crate::solver::Collision::Trt,
+            sponge: None,
+            precision,
+        })
+    }
+
     /// The step and the coupling of grid levels are valid WGSL with and without something that acts on the
     /// fluid and walls that take the friction of the law of the wall, on both velocity sets and in both precisions.
     #[test]
     fn zone_shaders_validate() {
         use crate::case::Precision;
-        use crate::solver::{Act, Action, Collision, ForceZone, Setup};
+        use crate::solver::{Act, Action, Collision, ForceZone};
         for collision in [Collision::Trt, Collision::Cumulant] {
             for precision in [Precision::Single, Precision::Double] {
                 for zones in [false, true] {
-                    let mut s = Solver::new(Setup {
-                        grid: crate::geometry::Grid::new([4; 3], [0.0; 3], 1.0),
-                        collision,
-                        faces: [[Face::Periodic; 2]; 3],
-                        nu: 0.1,
-                        smagorinsky: None,
-                        obstacles: vec![],
-                        velocity: Box::new(|_| [0.0; 3]),
-                        ramp_steps: 0,
-                        incompressible: collision == Collision::Trt,
-                        sponge: None,
-                        precision,
-                    });
+                    let mut s = tiny(collision, precision);
                     if zones {
                         let shape = fluidcraft_case::setup::ZoneShape::Box { min: [0.0; 3], max: [2.0; 3] };
                         s.set_zones(vec![ForceZone { name: "Zone".into(), shape, action: Action::Law(Box::new(|_, _| Act::even(0.1, 1.0))), through: true }]);
@@ -1137,10 +1302,36 @@ mod tests {
                         validates(&step, "zone_sums", &what);
                     }
                     for law in [false, true] {
-                        validates(&coupling_source(&s, true, law), "restrict_down", &format!("{what}, walls with the law {law}"));
+                        for steady in [false, true] {
+                            validates(&coupling_source(&s, true, law, steady), "restrict_down", &format!("{what}, walls with the law {law}, means of the strain {steady}"));
+                        }
                     }
                     if !zones {
                         wall_law::PASSES.iter().chain([&wall_law::GIVE]).for_each(|pass| validates(&wall_law::source(&s, true), pass, &what));
+                    }
+                }
+            }
+        }
+    }
+
+    /// So are the passes that take along what the fluid carries, on one grid and between two.
+    #[test]
+    fn the_shaders_of_what_the_fluid_carries_validate() {
+        use crate::case::Precision;
+        use crate::solver::{Carried, Collision};
+        let passes = ["draw", "let_out", "stir", "carry", "give_out", "hold", "open", "lift", "tell", "toll_theirs", "toll_own"];
+        let levels = ["look_first", "look_last", "fill", "sum_up", "reckon", "settle"];
+        for collision in [Collision::Trt, Collision::Cumulant] {
+            for precision in [Precision::Single, Precision::Double] {
+                for things in [0, 1, 3] {
+                    let mut s = tiny(collision, precision);
+                    s.set_carried(vec![Carried { still: 0.1, ..Default::default() }; things], vec![], vec![]);
+                    for soa in [false, true] {
+                        let what = format!("{collision:?}, {precision:?}, {things} things, by thing {soa}");
+                        passes.iter().chain(&levels).for_each(|pass| validates(&carried::source(&s, soa), pass, &what));
+                        validates(&wall_law::carrying(&s, soa), "bring", &what);
+                        in_reach_of_directx(&carried::source(&s, soa), &what);
+                        in_reach_of_directx(&wall_law::carrying(&s, soa), &what);
                     }
                 }
             }

@@ -4873,6 +4873,8 @@ impl Studio {
             vec![]
         };
         let lattice = matches!(self.session.case.solver.method, SolverMethod::Lbm { .. });
+        // whether it is one that this solver does not give
+        let not_here = lattice && cur.needs_finite_volume(&self.session.case.carried_on_lattice().at_points());
         // the reports a statistic can be taken of, and where the run is (a window from now on)
         let others: Vec<String> = self.session.case.reports.iter().filter(|r| r.name != cur.name).map(|r| r.name.clone()).collect();
         // what an expression can use
@@ -5222,7 +5224,7 @@ impl Studio {
                     ui.weak("(no part, or no surface of it matches)");
                     ui.end_row();
                 }
-                None if lattice && r.needs_finite_volume() => {
+                None if not_here => {
                     field(ui, "Value");
                     ui.weak("(needs the finite-volume solver)").on_hover_text("The lattice Boltzmann solver gives no values on boundary faces and derived parts");
                     ui.end_row();
@@ -5988,7 +5990,8 @@ impl Studio {
     }
 
     fn colorbar(&self, ui: &mut egui::Ui) {
-        let umax = 1.6 * self.session.case.tunnel.speed;
+        // (a plume may be faster than the wind: the run knows by how much)
+        let umax = self.session.run.as_ref().map_or(1.6 * self.session.case.tunnel.speed, |r| r.spec.opts.picture_top());
         ui.horizontal(|ui| {
             ui.label("Velocity magnitude [m/s]");
             ui.label("0");
@@ -6033,7 +6036,8 @@ impl Studio {
                                     Some(g) => self.geometry_pick(ui, g),
                                     None => {
                                         let picked: Vec<bool> = shown.names(&self.session.case).iter().map(|n| hl.takes(n)).collect();
-                                        v.ui(ui, !self.session.case.fluid_inside(), hl.sides_only(), &picked, preview.as_ref());
+                                        let around = (!self.session.case.fluid_inside(), crate::views3d::wind(&self.session.case));
+                                        v.ui(ui, around, hl.sides_only(), &picked, preview.as_ref());
                                     }
                                 }
                             }

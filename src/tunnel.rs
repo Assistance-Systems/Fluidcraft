@@ -96,6 +96,10 @@ pub struct TunnelOpts {
     /// case's [`crate::case::Case::tunnel_opts`] fills it in).
     #[serde(skip)]
     pub wall_treatment: WallTreatment,
+    /// What the fluid carries, heat, gases and smoke, and the mouths that it comes out of or goes into (a full case's
+    /// [`crate::case::Case::tunnel_opts`] fills it in for a lattice run).
+    #[serde(skip)]
+    pub carries: crate::carried::Carries,
 }
 
 fn upwards() -> [f64; 3] {
@@ -286,6 +290,27 @@ pub fn takes_les(tau: f64) -> bool {
     tau < 0.51
 }
 
+/// Whether the turbulence model of such a run counts the strain by what it has over its mean in time, and not all of it
+/// ([`crate::solver::eddies`]). So it does where a plume rises over a fire or in still air. The hot gas slides past the air at its edge,
+/// and there are no eddies in that at first. Smagorinsky's model takes it for eddies all the same and makes the edge tough: over a gas
+/// burner the plume went up as a smooth column, drew in too little air, and was half as warm again as it should be
+/// (`lbm-fire-mccaffrey-plume`).
+pub fn eddies_over_the_mean(o: &TunnelOpts) -> bool {
+    o.carries.plume(o.faces.as_ref())
+}
+
+/// What the turbulence model of such a run is called.
+pub fn les_name(o: &TunnelOpts) -> &'static str {
+    if eddies_over_the_mean(o) {
+        "Smagorinsky LES (shear-improved)"
+    } else {
+        "Smagorinsky LES"
+    }
+}
+
+/// How fast the flow must swing for that to be an eddy, over U/L with the fastest speed in the run and the size of the part.
+const EDDIES_SWING: f64 = 0.25;
+
 /// Whether the walls of such a run at the Reynolds number `re` take the friction of the law of the wall, with the wall
 /// treatment `t` of its physics. (Where its cells are small enough to see the layer beside a wall, that wall holds the fluid
 /// all the same.)
@@ -323,6 +348,7 @@ impl Default for TunnelOpts {
             moving: Vec::new(),
             rough: Vec::new(),
             wall_treatment: WallTreatment::default(),
+            carries: Default::default(),
         }
     }
 }
@@ -345,6 +371,12 @@ struct CaseFile {
 }
 
 impl TunnelOpts {
+    /// The speed at the top of the colour scale of the quick pictures of the flow, m/s: 1.6 times that of the wind, or that of the fastest
+    /// plume or jet where that is more, as in still air.
+    pub fn picture_top(&self) -> f64 {
+        (1.6 * self.speed).max(self.carries.peak)
+    }
+
     /// Read a case file. Relative paths in it are taken relative to the file.
     pub fn load(path: &Path) -> io::Result<TunnelOpts> {
         let text = fs::read_to_string(path)?;
@@ -431,6 +463,11 @@ pub fn layout(size: [f64; 3], cells: usize, domain: Option<&fluidcraft_case::set
 /// exactly, and then a side lies up to half a cell off: the one further from the part, or both of
 /// them where the part is as far from each. The ground lies where it should. A part that goes from
 /// side to side keeps doing so: the room is as wide as it, or less.
+///
+/// A part in the middle that is a whole number of cells wide, as its largest frontal dimension is, has
+/// as many whole cells on each side: its faces lie midway between two rows of centres. If they lay right
+/// on a row, that row would be in the part on one side and not on the other, and the flow round a part
+/// that is alike on both sides would lean to one.
 fn tunnel_lattice(lo: [f64; 3], size: [f64; 3], cells: usize, domain: Option<&fluidcraft_case::setup::Domain>, faces: Option<&TunnelFaces>) -> Grid {
     // far more cells than any computer holds, and few enough to count with
     const MOST: f64 = 1e12;
@@ -438,10 +475,19 @@ fn tunnel_lattice(lo: [f64; 3], size: [f64; 3], cells: usize, domain: Option<&fl
     let (e, kinds) = (extents(size, domain), faces.map_or(TUNNEL_FACES, |f| f.kinds));
     let (mut dims, mut origin) = ([0; 3], [0.0; 3]);
     for a in 0..3 {
-        let room = (size[a] + e[a][0] + e[a][1]) / dx;
-        let across = if e[a] == [0.0; 2] { (room + 1e-6).floor() } else { room.round() }.clamp(1.0, MOST);
-        let more = (across - room) * dx;
+        let (wide, room) = (size[a] / dx, (size[a] + e[a][0] + e[a][1]) / dx);
         let ground = a == 2 && matches!(kinds[a][0], Face::Wall | Face::Symmetry);
+        let beside = (e[a][0] / dx).round();
+        let in_the_middle = !ground && e[a][0] == e[a][1] && beside >= 1.0 && (wide - wide.round()).abs() < 1e-6;
+        let across = if e[a] == [0.0; 2] {
+            (room + 1e-6).floor()
+        } else if in_the_middle {
+            wide.round() + 2.0 * beside
+        } else {
+            room.round()
+        };
+        let across = across.clamp(1.0, MOST);
+        let more = (across - room) * dx;
         let before = match e[a] {
             [near, far] if ground || near < far => 0.0,
             [far, near] if near < far => more,
@@ -506,9 +552,17 @@ impl TunnelFaces {
 
     /// The faces with a damping layer: a face a wind profile comes in through has none, as the
     /// layer's extra viscosity would smear the profile's shear on the way in (given here as
-    /// periodic, which takes none).
+    /// periodic, which takes none). In still air no face has one: the slow stream that a plume draws in through the open sides of a room
+    /// would have to be pulled through it.
     fn damped(&self) -> [[Face; 2]; 3] {
-        std::array::from_fn(|a| std::array::from_fn(|s| if self.kinds[a][s] == Face::Velocity && self.wind[a][s].is_some() { Face::Periodic } else { self.kinds[a][s] }))
+        let none = |a: usize, s: usize| self.still() || self.kinds[a][s] == Face::Velocity && self.wind[a][s].is_some();
+        std::array::from_fn(|a| std::array::from_fn(|s| if none(a, s) { Face::Periodic } else { self.kinds[a][s] }))
+    }
+
+    /// Whether the air stands still in the whole tunnel, but for what its parts and its zones do to it.
+    pub(crate) fn still(&self) -> bool {
+        let comes_in = |a: usize, s: usize| self.kinds[a][s] == Face::Velocity && self.velocity[a][s] != [0.0; 3];
+        self.free_stream == [0.0; 3] && !(0..3).any(|a| comes_in(a, 0) || comes_in(a, 1))
     }
 
     /// What of the faces decides how the lattice looks: their kinds, and those a wind comes in
@@ -576,7 +630,7 @@ pub fn lattice_speed(o: &TunnelOpts, size: [f64; 3]) -> f64 {
     } else {
         U_LAT
     };
-    zones.min(wind_speed(o, tunnel[2])).min(crate::moving::lattice_speed(o))
+    zones.min(wind_speed(o, tunnel[2])).min(crate::moving::lattice_speed(o)).min(crate::carried::lattice_speed(o))
 }
 
 /// The lattice speed a wind profile leaves in a tunnel `height` high (m): see [`lattice_speed`].
@@ -754,10 +808,12 @@ pub(crate) fn most_across(across: usize, fits: impl Fn(usize) -> bool) -> usize 
 }
 
 /// The memory a run on `cells` cells takes, bytes ([`bytes_per_cell`], and what each cell keeps of
-/// the zones in the flow).
+/// the zones in the flow, of its eddies and of what the fluid carries).
 pub fn memory_of(cells: usize, o: &TunnelOpts) -> u64 {
     let zones = if crate::zones::any(o) { 4 } else { 0 };
-    (cells as u64).saturating_mul((bytes_per_cell(o.collision, o.precision) + zones) as u64)
+    // (the mean of the strain, six numbers)
+    let eddies = if eddies_over_the_mean(o) { 24 } else { 0 };
+    (cells as u64).saturating_mul((bytes_per_cell(o.collision, o.precision) + zones + eddies + crate::carried::bytes_per_cell(o)) as u64)
 }
 
 /// What is wrong when the grid of `o` around a part of `size` (m) takes more memory than is
@@ -870,6 +926,22 @@ impl Sample {
     }
 }
 
+/// A field that a run reads at a point at the end of every chunk ([`TunnelCase::set_field_probes`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct FieldProbe {
+    /// The key a sample has its value under ([`Sample::surface_stats`]).
+    pub key: u64,
+    pub at: [f64; 3],
+    pub field: fluidcraft_case::scene::FieldRef,
+}
+
+/// What of the lattice such a field is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Reads {
+    Flow(crate::case::ProbeQuantity),
+    Carried(crate::carried::Shown),
+}
+
 /// A wind tunnel that is set up and ready to run.
 pub struct TunnelCase {
     pub sim: Sim,
@@ -884,10 +956,14 @@ pub struct TunnelCase {
     pub dt: f64,
     pub tau: f64,
     pub les: bool,
+    /// What the turbulence model is called ([`les_name`]).
+    pub les_name: &'static str,
     /// The walls take the friction of the law of the wall.
     pub wall_law: bool,
     /// Lattice inlet speed.
     pub u_lat: f64,
+    /// The colour scale of the quick pictures of the flow goes up to 1.6 times this, in lattice units ([`TunnelOpts::picture_top`]).
+    picture_speed: f32,
     pub total_steps: usize,
     pub step: usize,
     /// This is the simplified run that initialises another case.
@@ -917,6 +993,8 @@ pub struct TunnelCase {
     sampling: usize,
     /// Point probes read at the end of every chunk (see [`TunnelCase::set_probes`]).
     probes: Vec<crate::case::ProbeSpec>,
+    /// Fields read at a point then, each with its key (see [`TunnelCase::set_field_probes`]).
+    field_probes: Vec<(u64, [f64; 3], Reads)>,
     /// Reports on named surfaces read at the end of every chunk (see [`TunnelCase::set_surface_reports`]).
     surface_specs: Vec<crate::case::SurfaceLoadSpec>,
     /// Per report, the rows of the chunks' surface loads it takes in.
@@ -927,6 +1005,8 @@ pub struct TunnelCase {
     pub regrids: Vec<(usize, crate::refine::RegridReport)>,
     /// The physics zones in the flow.
     zones: crate::zones::TunnelZones,
+    /// What the fluid carries, and how it is shown.
+    carries: crate::carried::Carries,
 }
 
 /// Points whose mean wind a run measures.
@@ -1120,8 +1200,9 @@ impl TunnelCase {
     }
 
     fn build(mesh: TriMesh, o: &TunnelOpts, gpu: bool, re_cap: Option<f64>, seed: Option<TunnelCase>) -> Result<TunnelCase, SetupError> {
-        // the simplified run that initialises another case measures nothing per surface (one that moves keeps its name)
-        let mesh = if re_cap.is_some() && o.moving.is_empty() { mesh.without_groups() } else { mesh };
+        // the simplified run that initialises another case measures nothing per surface (one that moves, or that fluid comes
+        // out of, keeps its name)
+        let mesh = if re_cap.is_some() && o.moving.is_empty() && o.carries.mouths.is_empty() { mesh.without_groups() } else { mesh };
         let mesh = mesh.transformed(o.scale, [0.0; 3]);
         // with refinement, `o.cells` is across the part on the finest level
         let levels = o.refinement.levels_for(o.cells);
@@ -1148,7 +1229,11 @@ impl TunnelCase {
         let faces = o.faces.clone().unwrap_or_else(|| TunnelFaces::legacy(o.speed));
         let to_lattice = if o.speed > 0.0 { u / o.speed } else { 0.0 };
         let wall_law = les && takes_law(o.wall_treatment, tau, re);
-        let (walls, told) = crate::moving::on_lattice(o, &faces.kinds, &mesh, to_lattice, wall_law);
+        let (mut walls, mut told) = crate::moving::on_lattice(o, &faces.kinds, &mesh, to_lattice, wall_law);
+        let dt = dx * u / o.speed;
+        let carried = o.carries.on_lattice(&faces, &mesh, &grid, dt, levels as u32)?;
+        walls.mouths = carried.mouths;
+        told.extend(carried.notes);
         let setup = Setup {
             collision: o.collision,
             grid,
@@ -1186,16 +1271,22 @@ impl TunnelCase {
             }
             Refined::with_moving_walls(setup, &regions, || faces.velocity_fn(&grid, to_lattice), &walls)?
         };
+        if eddies_over_the_mean(o) && re_cap.is_none() {
+            let fastest = to_lattice * o.speed.hypot(o.carries.peak);
+            solver.set_shear_improved(EDDIES_SWING * std::f64::consts::TAU / 3f64.sqrt() * fastest / coarse as f64);
+        }
         let mut warnings = thin.map_or(Ok(vec![]), |t| t.lost(solver.finest(), o.cells))?;
         warnings.extend(slow);
         // (the full case says it, not the simplified run before it)
         warnings.extend(told.into_iter().filter(|_| re_cap.is_none()));
-        // no damping layer where a wind profile comes in ([`TunnelFaces::damped`]), and on larger cells one that is as
-        // deep and as strong
+        // no damping layer where a wind profile comes in or the air stands still ([`TunnelFaces::damped`]), and on larger
+        // cells one that is as deep and as strong
         if faces.damped() != faces.kinds || levels > 0 {
             solver.levels[0].solver.set_sponge(faces.damped(), sponge_width(o.cells), SPONGE_VISCOSITY, 1 << levels);
         }
-        let dt = dx * u / o.speed;
+        if faces.still() {
+            solver.levels[0].solver.calm_outside();
+        }
         // (the simplified run before the full case has a steady wind)
         let averaged = 0.5 * o.flow_throughs * dims[0] as f64 * dx;
         let turbulent = crate::gusts::of(&faces, &grid, dt, averaged).filter(|_| re_cap.is_none());
@@ -1213,6 +1304,11 @@ impl TunnelCase {
             }
         }
         solver.set_gusts(gusts.as_ref());
+        // (nor does the fluid of the simplified run carry anything)
+        if re_cap.is_none() && !carried.what.is_empty() {
+            solver.set_carried(&carried.what, &carried.sources, &carried.comes);
+            warnings.extend(o.carries.placed(&carried.whose, &solver.sources_on(), dx)?);
+        }
         if o.init.disturbance > 0.0 && seed.is_none() {
             let middle = std::array::from_fn(|a| 0.5 * (mesh_lo[a] + mesh_hi[a]));
             let closed = closed_sides(solver.levels[0].solver.room(), &faces.kinds);
@@ -1231,16 +1327,22 @@ impl TunnelCase {
                 )
             }
             None if re_cap.is_some() => format!("simplified run: laminar, Re capped at {re:.0} (full case Re = {re_full:.0}), starting from the free stream"),
-            None => {
-                let from = match o.init.mode {
-                    InitMode::Rest => "initialised at rest, inlet speed ramped up",
-                    _ => "initialised with the free-stream velocity everywhere",
-                };
-                match o.init.disturbance.min(MOST_DISTURBANCE) {
-                    d if d > 0.0 => format!("{from}, with a swirl of {} % of it round the part", (1e4 * d).round() / 100.0),
-                    _ => from.into(),
+            None => match (o.carries.stirred(&faces, dx_fine), o.init.mode) {
+                (Some((speed, goes)), _) => {
+                    solver.set_equilibrium(|p| (1.0, goes(p).map(|v| v * to_lattice)));
+                    format!("initialised with still air that stirs at {speed:.2} m/s, so that what rises in it does not stay alike on all sides")
                 }
-            }
+                (None, mode) => {
+                    let from = match mode {
+                        InitMode::Rest => "initialised at rest, inlet speed ramped up",
+                        _ => "initialised with the free-stream velocity everywhere",
+                    };
+                    match o.init.disturbance.min(MOST_DISTURBANCE) {
+                        d if d > 0.0 => format!("{from}, with a swirl of {} % of it round the part", (1e4 * d).round() / 100.0),
+                        _ => from.into(),
+                    }
+                }
+            },
         };
         let cell_counts = solver.cells();
         if !zones.is_empty() {
@@ -1260,8 +1362,10 @@ impl TunnelCase {
             dt,
             tau,
             les,
+            les_name: les_name(o),
             wall_law,
             u_lat: u,
+            picture_speed: u.max(o.picture_top() / 1.6 * to_lattice) as f32,
             total_steps: (o.flow_throughs * dims[0] as f64 / u) as usize,
             step: 0,
             collected: 0,
@@ -1271,11 +1375,13 @@ impl TunnelCase {
             last_regrid: 0,
             sampling: 0,
             probes: vec![],
+            field_probes: vec![],
             surface_specs: vec![],
             surface_cover: vec![],
             wind: None,
             regrids: vec![],
             zones,
+            carries: if re_cap.is_none() { o.carries.clone() } else { Default::default() },
             is_precursor: re_cap.is_some(),
             init_note,
             warnings,
@@ -1396,6 +1502,11 @@ impl TunnelCase {
         &self.zones
     }
 
+    /// What the fluid carries, heat, gases and smoke, and how that is shown. Nothing in the simplified run before another.
+    pub fn carries(&self) -> &crate::carried::Carries {
+        &self.carries
+    }
+
     /// Go on with the zones at the step the case is at, with their saved `state` if there is one
     /// that fits them, or else with what the flow says.
     pub(crate) fn go_on_with_zones(&mut self, state: Option<&[f64]>) {
@@ -1448,7 +1559,7 @@ impl TunnelCase {
         let whole = self.sample_ends(self.step + k);
         if k > 0 {
             self.ask_zones(k);
-            let probing = !self.probes.is_empty() || self.wind.is_some();
+            let probing = !self.probes.is_empty() || !self.field_probes.is_empty() || self.wind.is_some();
             // refined grids draw their pictures from all levels at collect time (CPU state)
             if (planes.any() || probing) && self.levels() == 1 {
                 let mut cells = vec![];
@@ -1529,7 +1640,7 @@ impl TunnelCase {
         if let Some((cells, pops)) = &c.picked {
             let [nx, ny, nz] = self.dims;
             let q = self.sim.setup().lat.q;
-            let u = self.u_lat as f32;
+            let u = self.picture_speed;
             let mut at = 0;
             if planes.xy {
                 let n = nx * ny;
@@ -1556,7 +1667,7 @@ impl TunnelCase {
                 .map(|(f, v)| fluidcraft_case::Residual { field: f.into(), value: v })
                 .collect()
         });
-        Some((Sample { step: self.collected, time: self.collected as f64 * self.dt, force: f, moment: m, cd: self.cd(f[0]), probes, loads, courant: [f64::NAN; 2], surface_stats: vec![] }, pics, res))
+        Some((Sample { step: self.collected, time: self.collected as f64 * self.dt, force: f, moment: m, cd: self.cd(f[0]), probes, loads, courant: [f64::NAN; 2], surface_stats: self.field_values() }, pics, res))
     }
 
     /// The reports on named surfaces for a collected chunk: the rows each takes in, summed and scaled like
@@ -1627,6 +1738,16 @@ impl TunnelCase {
         self.probes.truncate(crate::case::MAX_PROBES);
     }
 
+    /// Read `probes` too at the end of every chunk from now on, as many as they are: the velocity, the pressure and what
+    /// the fluid carries. Of a field that the run does not have there is no value.
+    pub fn set_field_probes(&mut self, probes: Vec<FieldProbe>) {
+        let reads = |p: &FieldProbe| {
+            let flow = crate::case::ProbeQuantity::ALL.into_iter().find(|q| q.as_field() == p.field).map(Reads::Flow);
+            flow.or_else(|| self.carries.field(&p.field.name).map(Reads::Carried))
+        };
+        self.field_probes = probes.iter().filter_map(|p| Some((p.key, p.at, reads(p)?))).collect();
+    }
+
     /// Fill [`Sample::loads`] with the reports on named surfaces `specs` from now on (at most
     /// [`crate::case::MAX_SURFACE_REPORTS`]). Needs a part whose triangles name their surfaces, as
     /// [`read_surface`] gives them when the run starts: without, the values stay NaN. A report that no
@@ -1655,7 +1776,8 @@ impl TunnelCase {
     /// Per level, the cells the probes interpolate from (the eight around each point).
     fn probe_cells(&self) -> Vec<Vec<u32>> {
         let r = self.sim.levels_cached();
-        r.levels.iter().map(|lv| self.probes.iter().flat_map(|s| lv.solver.cells_around(s.at)).map(|c| c as u32).collect()).collect()
+        let at = || self.probes.iter().map(|s| s.at).chain(self.field_probes.iter().map(|p| p.1));
+        r.levels.iter().map(|lv| at().flat_map(|p| lv.solver.cells_around(p)).map(|c| c as u32).collect()).collect()
     }
 
     /// Measure the mean wind at `points` (m, in the axes of the parts) from now on: how fast the air goes there,
@@ -1713,22 +1835,30 @@ impl TunnelCase {
         w.mean.add(steps as f64, speeds.into_iter());
     }
 
-    /// The probes' values (physical units) from the populations the last chunk brought back.
-    fn probe_values(&self) -> [(u64, f64); crate::case::MAX_PROBES] {
-        if self.probes.is_empty() {
-            return [(0, f64::NAN); crate::case::MAX_PROBES];
-        }
-        let r = self.sim.levels_cached();
+    /// The velocity or the pressure at the point `at` (physical units), from the populations the last chunk brought back.
+    fn flow_at(&self, quantity: crate::case::ProbeQuantity, at: [f64; 3]) -> f64 {
+        let (rho, u) = self.sim.levels_cached().sample_moments(at);
         let us = self.speed / self.u_lat;
-        let values: Vec<f64> = self
-            .probes
-            .iter()
-            .map(|s| {
-                let (rho, u) = r.sample_moments(s.at);
-                s.quantity.of(u.map(|v| v * us), (rho - 1.0) / 3.0 * self.rho * us * us)
-            })
-            .collect();
+        quantity.of(u.map(|v| v * us), (rho - 1.0) / 3.0 * self.rho * us * us)
+    }
+
+    /// The values of the probes, from the last chunk.
+    fn probe_values(&self) -> [(u64, f64); crate::case::MAX_PROBES] {
+        let values: Vec<f64> = self.probes.iter().map(|s| self.flow_at(s.quantity, s.at)).collect();
         Sample::probe_slots(&self.probes, &values)
+    }
+
+    /// The values of the fields that are read at points, by their keys, from the last chunk.
+    fn field_values(&self) -> Vec<(u64, f64)> {
+        let levels = self.sim.levels_cached();
+        let value = |&(key, at, reads): &(u64, [f64; 3], Reads)| match reads {
+            Reads::Flow(q) => (key, self.flow_at(q, at)),
+            Reads::Carried(shown) => {
+                let has: Vec<f64> = (0..self.carries.things.len()).map(|k| levels.sample_amount(k, at)).collect();
+                (key, self.carries.value(shown, &has))
+            }
+        };
+        self.field_probes.iter().map(value).collect()
     }
 
     fn level_plane_cells(&self, planes: Planes) -> Vec<Vec<u32>> {
@@ -1762,7 +1892,7 @@ impl TunnelCase {
     /// `scale`).
     fn composite(&mut self, xz: bool, scale: usize, sync: bool) -> output::Image {
         let ([nx, ny, nz], [j, k]) = (self.dims, self.cuts);
-        let u = self.u_lat as f32;
+        let u = self.picture_speed;
         let r = if sync { self.sim.levels() } else { self.sim.levels_cached() };
         let g = r.levels[0].solver.grid;
         let f = (1usize << (r.levels.len() - 1)).min((2048 / nx).max(1));
@@ -1787,7 +1917,7 @@ impl TunnelCase {
         if self.levels() > 1 {
             return self.composite(false, scale, true);
         }
-        let (u, k) = (self.u_lat as f32, self.cuts[1]);
+        let (u, k) = (self.picture_speed, self.cuts[1]);
         let cells: Vec<usize> = self.plane_xy().into_iter().map(|c| c as usize).collect();
         output::speed_xy(self.sim.state_of(&cells), k, u, scale)
     }
@@ -1798,7 +1928,7 @@ impl TunnelCase {
         if self.levels() > 1 {
             return self.composite(true, scale, true);
         }
-        let (u, j) = (self.u_lat as f32, self.cuts[0]);
+        let (u, j) = (self.picture_speed, self.cuts[0]);
         let cells: Vec<usize> = self.plane_xz().into_iter().map(|c| c as usize).collect();
         output::speed_xz(self.sim.state_of(&cells), j, u, false, scale)
     }
@@ -1819,10 +1949,11 @@ impl TunnelCase {
             self.cells() as f64 / 1e6,
             self.dx,
             self.tau,
-            match (self.les, self.wall_law) {
-                (true, true) => "  → under-resolved, Smagorinsky LES with the law of the wall switched on (results are indicative only)",
-                (true, false) => "  → under-resolved, Smagorinsky LES switched on (results are indicative only)",
-                _ => "",
+            if self.les {
+                let law = if self.wall_law { " with the law of the wall" } else { "" };
+                format!("  → under-resolved, {}{law} switched on (results are indicative only)", self.les_name)
+            } else {
+                String::new()
             },
         ) + &self.refinement_note()
     }
@@ -1945,10 +2076,10 @@ pub fn read_surface(o: &TunnelOpts, plain: Option<(&str, &[String])>) -> Result<
     Ok(Surface { tris, tri_group, groups: names.into_iter().map(|n| format!("{part}/{n}")).collect(), ..Default::default() })
 }
 
-/// The part of the run `o`: by its surfaces ([`read_surface`]) where reports give forces on them (`loads`), or some of them move
-/// or are rough, and else as one piece ([`read_part_whole`]).
+/// The part of the run `o`: by its surfaces ([`read_surface`]) where reports give forces on them (`loads`), some of them move or
+/// are rough, or something comes out of them or goes through, and else as one piece ([`read_part_whole`]).
 pub fn read_for_run(o: &TunnelOpts, loads: bool, plain: Option<(&str, &[String])>) -> Result<crate::parts::Surface, String> {
-    if loads || !o.moving.is_empty() || !o.rough.is_empty() {
+    if loads || !o.moving.is_empty() || !o.rough.is_empty() || o.carries.by_surface() {
         read_surface(o, plain)
     } else {
         read_part_whole(o)
@@ -1985,7 +2116,7 @@ impl Sample {
 }
 
 /// What a lattice Boltzmann run of `c` leaves out that its settings ask for: the density
-/// changes and shock waves of a fast gas flow, and heat and passive scalars. Studio and agents
+/// changes and shock waves of a fast gas flow, and radiation. Studio and agents
 /// hear it from the advisor; this is for the command line.
 fn lattice_limits(c: &crate::case::Case) -> Vec<String> {
     use fluidcraft_case::regime::{gas_mach, INCOMPRESSIBLE_BELOW_MACH};
@@ -1996,8 +2127,8 @@ fn lattice_limits(c: &crate::case::Case) -> Vec<String> {
             U_LAT * 3f64.sqrt()
         ));
     }
-    for p in c.setup.physics.iter().filter(|p| p.energy.is_some() || !p.scalars.is_empty()) {
-        v.push(format!("physics \"{}\" has heat or passive scalars, which the lattice Boltzmann method ignores: the result is the flow alone", p.name));
+    for p in c.setup.physics.iter().filter(|p| p.energy.as_ref().is_some_and(|e| e.radiation.is_some())) {
+        v.push(format!("physics \"{}\" has radiation, which the lattice Boltzmann method ignores: it carries heat with the air and through it only", p.name));
     }
     v
 }
@@ -2309,10 +2440,15 @@ mod tests {
         c.tunnel.speed = 400.0;
         let w = lattice_limits(&c);
         assert!(w.len() == 1 && w[0].contains("Mach 1.18") && w[0].contains("lattice runs at Mach 0.09"), "{w:?}");
+        // the air carries heat, but it does not radiate
         c.tunnel.speed = 10.0;
-        c.setup.physics.0[0].energy = Some(fluidcraft_case::setup::Energy::at(293.15));
+        let mut heat = fluidcraft_case::setup::Energy::at(293.15);
+        c.setup.physics.0[0].energy = Some(heat.clone());
+        assert!(lattice_limits(&c).is_empty(), "{:?}", lattice_limits(&c));
+        heat.radiation = Some(fluidcraft_case::radiation::Radiation::new(Default::default()));
+        c.setup.physics.0[0].energy = Some(heat);
         let w = lattice_limits(&c);
-        assert!(w.len() == 1 && w[0].contains("ignores"), "{w:?}");
+        assert!(w.len() == 1 && w[0].contains("radiation") && w[0].contains("ignores"), "{w:?}");
     }
 
     /// Walls take the friction of the law of the wall where the cells are too large for the flow, from the Reynolds number at
@@ -2336,6 +2472,74 @@ mod tests {
         }
         let c = case(0.05, WallFunctions);
         assert!(!c.les && !c.wall_law && !c.summary().contains("law"), "{}", c.summary());
+    }
+
+    /// What comes in through the open sides of a room comes out of still air, and no layer holds it back, also where the part has
+    /// finer cells round it. In a wind it comes in with the wind, and every side has its damping layer.
+    #[test]
+    fn a_room_in_still_air_has_open_sides_of_its_own() {
+        let open = [[Face::Pressure; 2]; 3];
+        let still = TunnelFaces { kinds: open, free_stream: [0.0; 3], ..TunnelFaces::legacy(1.0) };
+        let shut = TunnelFaces { kinds: TUNNEL_FACES, velocity: [[[0.0; 3]; 2]; 3], free_stream: [0.0; 3], ..TunnelFaces::legacy(1.0) };
+        for (faces, calm) in [(still, true), (shut, true), (TunnelFaces::legacy(1.0), false), (TunnelFaces { kinds: open, ..TunnelFaces::legacy(1.0) }, false)] {
+            for (cells, mode) in [(8, RefineMode::default()), (16, RefineMode::Fixed)] {
+                let ball = crate::geometry::TriMesh::new(crate::stl::icosphere([0.0; 3], 0.5, 1));
+                let refinement = RefineOpts { mode, levels: 1, ..Default::default() };
+                let c = TunnelCase::new(ball, &TunnelOpts { cells, nu: 1e-3, faces: Some(faces.clone()), refinement, ..TunnelOpts::default() }, false).unwrap();
+                assert_eq!(c.levels(), cells / 8);
+                let s = &c.sim.levels_cached().levels[0].solver;
+                let strongest = s.nu_extra.iter().fold(0f32, |a, b| a.max(*b));
+                assert_eq!((s.calm, s.nu_extra.is_empty(), strongest > 0.05), (calm, calm, !calm), "{cells} cells, {:?}: {strongest}", faces.kinds);
+            }
+        }
+    }
+
+    /// Where a plume rises in still air, the turbulence model counts the strain by what it has over its mean in time, and the mean
+    /// follows as fast as the plume goes, not as fast as the speed that is there for reference only. In a wind, or where nothing rises,
+    /// the model counts all of the strain.
+    #[test]
+    fn a_plume_has_its_eddies_over_the_mean() {
+        use crate::carried::{Carries, Is, Thing};
+        let is = Is::Heat { reference: 293.15, ideal: true };
+        let heat = Thing { is, diffusivity: 2e-5, schmidt: 0.85, start: 0.0, lift: [0.0, 0.0, 0.03], level: 0.0, lighter: 1.0 / 293.15, range: [0.0, 100.0] };
+        let warm = Carries { things: vec![heat], peak: 5.0, ..Carries::default() };
+        let still = TunnelFaces { kinds: [[Face::Pressure; 2]; 3], free_stream: [0.0; 3], ..TunnelFaces::legacy(1.0) };
+        let case = |carries: &Carries, faces: &TunnelFaces, speed: f64| {
+            let ball = crate::geometry::TriMesh::new(crate::stl::icosphere([0.0; 3], 0.5, 1));
+            let o = TunnelOpts { cells: 8, speed, nu: 1.5e-5, faces: Some(faces.clone()), carries: carries.clone(), ..TunnelOpts::default() };
+            (TunnelCase::new(ball, &o, false).unwrap(), memory_of(1000, &o))
+        };
+        for speed in [0.1, 1.0] {
+            let (c, memory) = case(&warm, &still, speed);
+            let s = c.sim.levels_cached().finest();
+            assert!(c.les && c.summary().contains("Smagorinsky LES (shear-improved) switched on"), "{}", c.summary());
+            assert_eq!(s.steady_strain().len(), 6 * s.grid.n());
+            // (the plume goes a tenth of a cell in a step, and the ball is eight cells across)
+            let follows = 0.25 * std::f64::consts::TAU / 3f64.sqrt() * WIND_PEAK_LAT / 8.0;
+            assert!((s.steady.follows / follows - 1.0).abs() < 1e-9, "{speed} m/s: {} and not {follows}", s.steady.follows);
+            let cold = Carries { peak: 0.0, ..warm.clone() };
+            for (carries, faces) in [(&cold, &still), (&warm, &TunnelFaces::legacy(speed))] {
+                let (c, less) = case(carries, faces, speed);
+                assert!(c.les && c.summary().contains("Smagorinsky LES switched on"), "{}", c.summary());
+                assert_eq!((c.sim.levels_cached().finest().steady_strain().len(), memory - less), (0, 24_000));
+            }
+        }
+    }
+
+    /// The colours of the quick pictures end at 1.6 times the wind, and at the speed of the plume where that is more: in still air the wind
+    /// is there for reference only, and all of a plume would have the last colour.
+    #[test]
+    fn the_quick_pictures_show_how_fast_a_plume_rises() {
+        let ball = || crate::geometry::TriMesh::new(crate::stl::icosphere([0.0; 3], 0.5, 1));
+        for (speed, peak, top) in [(1.0, 0.0, 1.6), (1.0, 1.5, 1.6), (1.0, 5.0, 5.0), (0.1, 5.0, 5.0)] {
+            let o = TunnelOpts { cells: 8, speed, nu: 1e-3, carries: crate::carried::Carries { peak, ..Default::default() }, ..TunnelOpts::default() };
+            let mut c = TunnelCase::new(ball(), &o, false).unwrap();
+            let shown = 1.6 * c.picture_speed as f64 * speed / c.u_lat;
+            assert!(o.picture_top() == top && (shown / top - 1.0).abs() < 1e-6, "{speed} and {peak} m/s: {} and {shown}", o.picture_top());
+            // (the air starts with the speed of the wind, so that is the colour of the first cell)
+            let colour = output::sequential((speed / top) as f32);
+            assert_eq!(c.speed_slice_xz(1).rgb[..3], colour, "{speed} and {peak} m/s");
+        }
     }
 
     /// What `with_cpu_fallback` did with an `attempt` that works on the devices in `works_on` and that fails on the GPU
@@ -2703,6 +2907,55 @@ mod tests {
         however_the_steps_are_cut_up(true);
     }
 
+    /// The thrust of air that comes out of a part's surface while it comes up to speed is over the steps of its sample too,
+    /// however they are cut up.
+    fn what_blows_out_of_a_ball_is_cut_up(gpu: bool) {
+        let front = "Part/Front".to_string();
+        let mouth = crate::carried::Opens { name: front.clone(), surfaces: vec![(front, 0.5 * std::f64::consts::PI)], speed: 5.0, has: vec![] };
+        let carries = crate::carried::Carries { mouths: vec![mouth], ..Default::default() };
+        let still = InitOpts { mode: InitMode::Rest, ..Default::default() };
+        let one = TunnelOpts { cells: 8, carries, init: still, wall_treatment: WallTreatment::LowYPlus, ..Default::default() };
+        let finer = RefineOpts { mode: RefineMode::Fixed, levels: 1, wake: 1.0, ..Default::default() };
+        for o in [one.clone(), TunnelOpts { refinement: finer, ..one }] {
+            let run = |chunk: usize| {
+                let mut c = TunnelCase::new(named_ball(), &o, gpu).unwrap();
+                assert_eq!((c.sim.is_gpu(), c.wall_law), (gpu, false));
+                c.total_steps = 36;
+                c.sample_every(12);
+                c.set_surface_reports(on_each_half());
+                let mut samples = vec![];
+                while !c.done() || c.in_flight() > 0 {
+                    while c.in_flight() < 2 && c.submit(chunk, Planes::default()) > 0 {}
+                    let (s, ..) = c.collect(1).unwrap();
+                    if c.sample_ends(s.step) {
+                        samples.push([s.force[0], s.loads[0].1, s.loads[1].1]);
+                    }
+                }
+                samples
+            };
+            let whole = run(12);
+            assert_eq!(whole.len(), 3);
+            for chunk in [5, 1] {
+                for (a, b) in run(chunk).iter().zip(&whole) {
+                    // a graphics card adds the force up in single precision
+                    let near = if gpu { 2e-5 } else { 1e-12 } * b.iter().fold(0.0, |m: f64, v| m.max(v.abs()));
+                    assert!(a.iter().zip(b).all(|(a, b)| (a - b).abs() <= near), "{chunk} at a time: {a:?} against {b:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn what_blows_out_of_a_part_is_the_same_however_the_steps_are_cut_up() {
+        what_blows_out_of_a_ball_is_cut_up(false);
+    }
+
+    #[cfg(feature = "gpu")]
+    #[test]
+    fn what_blows_out_of_a_part_is_the_same_however_the_steps_are_cut_up_gpu() {
+        what_blows_out_of_a_ball_is_cut_up(true);
+    }
+
     /// A run that stops in the middle of a sample and goes on from its saved state gives the samples of the run that
     /// never stopped, on the whole part and on its surfaces: the steps before the stop count in the first one.
     fn a_sample_goes_on_after_a_stop(gpu: bool) {
@@ -2866,13 +3119,40 @@ mod tests {
                         let out = [(lo[a] - e[a][0] - g.origin[a]) / g.dx - inside[0], (last - lo[a] - size[a] - e[a][1]) / g.dx - inside[1]];
                         let still = if (a, ground) != (2, Face::Velocity) && a == 2 || e[a][0] < e[a][1] { Some(0) } else { (e[a][1] < e[a][0]).then_some(1) };
                         let said = format!("{lengths:?}, {side:?} on {ground:?}, {cells} cells, axis {a}: the sides are {out:?} cells further out");
+                        let wide = size[a] / g.dx;
                         if e[a] == [0.0; 2] {
                             assert!(out.iter().all(|o| (-0.5..1e-6).contains(o)), "{said}");
+                        } else if still.is_none() && (wide - wide.round()).abs() < 1e-9 {
+                            // (whole cells on each side of a part that is a whole number of them wide)
+                            let beside = e[a][0] / g.dx + out[0];
+                            assert!((out[0] - out[1]).abs() < 1e-9 && out[0].abs() < 0.5 + 1e-9 && (beside - beside.round()).abs() < 1e-9, "{said}");
                         } else {
                             assert!((out[0] + out[1]).abs() < 0.5 + 1e-9, "{said}");
                             assert!(still.map_or(out[0] - out[1], |s| out[s]).abs() < 1e-9, "{said}");
                         }
                     }
+                }
+            }
+        }
+    }
+
+    /// A part in the middle that is alike on both sides is so in the cells too, however many of them go across it and wherever the
+    /// domain has its sides: as many cells as it is wide, and as many beside it on each side.
+    #[test]
+    fn a_part_in_the_middle_is_alike_on_both_sides_in_the_cells() {
+        for cells in [5, 8, 9, 16] {
+            for beside in [0.8, 1.0, 1.31, 1.5, 1.7] {
+                let domain = fluidcraft_case::setup::Domain::part_lengths([1.0, 1.0, beside, beside, beside, beside]);
+                let (lo, hi) = ([0.3, -0.5, 1.2], [0.8, 0.5, 2.2]);
+                let mut faces = TunnelFaces::legacy(1.0);
+                faces.kinds[1..].copy_from_slice(&[[Face::Pressure; 2]; 2]);
+                let g = tunnel_lattice(lo, [0, 1, 2].map(|a| hi[a] - lo[a]), cells, Some(&domain), Some(&faces));
+                let solid = TriMesh::new(box_tris(lo, hi)).voxelize(&g);
+                for a in 1..3 {
+                    let at = solid.iter().map(|&i| g.coords3(i)[a]);
+                    let (first, last) = (at.clone().min().unwrap(), at.max().unwrap());
+                    let said = format!("{cells} cells, {beside} beside, axis {a}: cells {first} to {last} of {}", g.dims()[a]);
+                    assert_eq!((last + 1 - first, first), (cells, g.dims()[a] - 1 - last), "{said}");
                 }
             }
         }

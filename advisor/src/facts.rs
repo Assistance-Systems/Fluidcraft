@@ -39,6 +39,10 @@ pub struct Facts {
     pub mesh_quality: Option<crate::MeshQualityFacts>,
     /// The fluid domain around the body.
     pub domain: Option<DomainFacts>,
+    /// Nothing blows in through the sides of the domain, and no body moves in it: what flows there is made by what is warm, light or
+    /// heavy, or by a fan. There is no wake then that needs room, and no wind that a body could block.
+    #[serde(default)]
+    pub still_air: bool,
     /// The sea of a lifeboat drop or ship case, with its mesh plan.
     pub sea: Option<SeaFacts>,
     /// The first inlet's turbulence.
