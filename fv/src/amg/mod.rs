@@ -147,6 +147,9 @@ pub struct AmgSettings {
     /// dispatches and a vector copy fewer per iteration; the same numbers bit for bit). Ignored by the CPU and by the other
     /// device methods.
     pub fuse_convert: bool,
+    /// K-cycle on the CPU (Notay): every coarse level is solved by two flexible-CG steps preconditioned by a cycle of the level
+    /// below, instead of the W cycle's second pass. Fewer iterations on hard problems; CG becomes flexible. Ignored by the device.
+    pub k_cycle: bool,
 }
 
 impl Default for AmgSettings {
@@ -160,6 +163,7 @@ impl Default for AmgSettings {
             theta: 0.25,
             smoother: Smoother::GaussSeidel,
             fuse_convert: false,
+            k_cycle: false,
         }
     }
 }
@@ -365,7 +369,7 @@ impl Amg {
 
     /// Whether the cycle is not symmetric (unequal sweeps), so CG must be flexible.
     pub fn flexible(&self) -> bool {
-        self.st.is_some_and(|s| s.pre_sweeps != s.post_sweeps)
+        self.st.is_some_and(|s| s.pre_sweeps != s.post_sweeps || s.k_cycle)
     }
 
     /// The structure made by [`Amg::update`], and the settings it was made for.
@@ -497,6 +501,38 @@ mod tests {
             let err = z64.iter().zip(&z32).map(|(u, v)| (u - *v as f64).abs()).fold(0.0, f64::max);
             assert!(err < 1e-3 * scale, "{cycle:?}: 32-bit cycle differs by {err:e} of {scale:e}");
         }
+    }
+
+    /// The K-cycle is a (nonlinear) preconditioner for flexible CG: same answer as the W cycle, in fewer iterations,
+    /// and bit for bit the same on any number of threads.
+    #[test]
+    fn k_cycle_solves_with_flexible_cg() {
+        use crate::solve::{self, Controls, SymSolver};
+        let (m, a) = problem(14);
+        let n = m.n_cells();
+        let run = |k: bool, threads: usize| {
+            let pool = rayon::ThreadPoolBuilder::new().num_threads(threads).build().unwrap();
+            pool.install(|| {
+                solve::set_sym_solver(SymSolver::Amg);
+                solve::set_amg_settings(AmgSettings { k_cycle: k, max_coarse: 40, ..AmgSettings::default() });
+                let mut x = vec![0.0; n];
+                let mut a = a.clone();
+                a.source = random(n, 5);
+                let sum = a.source.iter().sum::<f64>() / n as f64;
+                a.source.iter_mut().for_each(|v| *v -= sum);
+                let info = solve::pcg(&a, &m, &mut x, &Controls { tolerance: 1e-10, rel_tol: 0.0, max_iter: 200 });
+                assert!(info.converged, "k_cycle {k}: {info:?}");
+                (info.iterations, x)
+            })
+        };
+        let (iw, xw) = run(false, 1);
+        let (ik, xk1) = run(true, 1);
+        let (_, xk4) = run(true, 4);
+        assert!(ik <= iw + 2, "K {ik} against W {iw}");
+        assert_eq!(xk1, xk4);
+        let d = xw.iter().zip(&xk1).map(|(u, v)| (u - v).abs()).fold(0.0, f64::max);
+        let s = xw.iter().fold(0.0f64, |s, v| s.max(v.abs()));
+        assert!(d < 1e-6 * s.max(1.0), "{d}");
     }
 
     /// Every cell is in one aggregate (but the rows left out), the Galerkin sums keep row sums

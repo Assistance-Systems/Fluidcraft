@@ -388,7 +388,7 @@ impl GpuSimple {
         let r_at = dev.cell_scalar("r_at")?;
         let rdiff = dev.cell_scalar("r_a-r_at")?;
         let r_at_f = dev.face_scalar("r_at-face")?;
-        let fv = dev.face_vector("hbya-face")?;
+        let fv: Vec<GpuArray> = (0..3).map(|i| dev.face_scalar(&format!("hbya-face{i}"))).collect::<Result<_, _>>()?;
         let flux_hbya = dev.face_scalar("flux-hbya")?;
         let div_hbya = dev.cell_scalar("div-hbya")?;
         let divc = dev.cell_scalar("div")?;
@@ -559,14 +559,14 @@ impl GpuSimple {
                     dev.op(
                         "k_flux_vf",
                         &[Own, Nbr, Fpat, Wt, Cc, Fc, Fcn],
-                        &[(Ia, &hbya[i].buf), (Ib, &bnd[i].buf), (Ic, &u[i].bc_table), (Id, &closed.buf), (Ie, &gtmp.buf), (Oa, &fv.buf)],
+                        &[(Ia, &hbya[i].buf), (Ib, &bnd[i].buf), (Ic, &u[i].bc_table), (Id, &closed.buf), (Ie, &gtmp.buf), (Oa, &fv[i].buf)],
                         &[],
                         &[i as u32, internal_zero],
                         nf,
                     ),
                 )?;
             }
-            dev.flux_of_faces(plan, &fv, &flux_hbya)?;
+            dev.flux_of_face_planes(plan, [&fv[0], &fv[1], &fv[2]], &flux_hbya)?;
         }
         // (a transient run's Rhie-Chow term goes between the two)
         let mut coefficients_tail = Plan::new();
@@ -633,14 +633,14 @@ impl GpuSimple {
                         dev.op(
                             "k_flux_vf",
                             &[Own, Nbr, Fpat, Wt, Cc, Fc, Fcn],
-                            &[(Ia, &olds[i].buf), (Ib, &bnd[i].buf), (Ic, &u[i].bc_table), (Id, &closed.buf), (Ie, &gtmp.buf), (Oa, &fv.buf)],
+                            &[(Ia, &olds[i].buf), (Ib, &bnd[i].buf), (Ic, &u[i].bc_table), (Id, &closed.buf), (Ie, &gtmp.buf), (Oa, &fv[i].buf)],
                             &[],
                             &[i as u32, (i >= dims) as u32],
                             nf,
                         ),
                     )?;
                 }
-                dev.flux_of_faces(&mut plan, &fv, &fu)?;
+                dev.flux_of_face_planes(&mut plan, [&fv[0], &fv[1], &fv[2]], &fu)?;
                 let fl = if level == 0 { &flux_old } else { &flux_old_old };
                 let add = dev.op("k_rc_add", &[], &[(Ia, &coef_f.buf), (Ib, &fl.buf), (Ic, &fu.buf), (Oa, &flux_hbya.buf)], &[0.0], &[], dev.n_internal())?;
                 plan.push(Step::Dispatch(add.clone()));
@@ -660,14 +660,14 @@ impl GpuSimple {
                     dev.op(
                         "k_flux_vf",
                         &[Own, Nbr, Fpat, Wt, Cc, Fc, Fcn],
-                        &[(Ia, &u[i].cells.buf), (Ib, &u[i].boundary.buf), (Ic, &u[i].bc_table), (Id, &closed.buf), (Ie, &gtmp.buf), (Oa, &fv.buf)],
+                        &[(Ia, &u[i].cells.buf), (Ib, &u[i].boundary.buf), (Ic, &u[i].bc_table), (Id, &closed.buf), (Ie, &gtmp.buf), (Oa, &fv[i].buf)],
                         &[],
                         &[i as u32, (i >= dims) as u32],
                         nf,
                     ),
                 )?;
             }
-            dev.flux_of_faces(&mut before, &fv, &fu)?;
+            dev.flux_of_face_planes(&mut before, [&fv[0], &fv[1], &fv[2]], &fu)?;
             let relaxed_share = dev.op("k_relaxed", &[], &[(Ib, &flux.buf), (Ic, &fu.buf), (Oa, &kept.buf)], &[1.0 - st.alpha_u], &[], dev.n_internal())?;
             before.push(Step::Dispatch(relaxed_share.clone()));
             step(&mut add, dev.op("k_add", &[], &[(Ia, &kept.buf), (Oa, &flux_hbya.buf)], &[], &[], dev.n_internal()))?;
@@ -907,6 +907,17 @@ impl GpuSimple {
             }
         }
         self.set_time_terms();
+        Ok(())
+    }
+
+    /// Give the boundary faces `first..first + v.len()` (indices among the boundary faces, [`FvMesh::n_internal`] less
+    /// the face index) the velocities `v`: the values of an inlet that follow time, written before a step. The face
+    /// fluxes of the step are made from them.
+    pub fn set_boundary_velocity(&self, first: usize, v: &[crate::V3]) -> Result<(), String> {
+        for i in 0..3 {
+            let comp: Vec<f64> = v.iter().map(|x| x[i]).collect();
+            self.u[i].set_boundary_range(first, &comp)?;
+        }
         Ok(())
     }
 

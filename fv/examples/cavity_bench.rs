@@ -47,6 +47,12 @@ fn main() {
         if let Some(f) = forced {
             solve::set_sym_solver(f);
         }
+        if env("KCYCLE").is_some() {
+            let mut a = solve::amg_settings();
+            a.k_cycle = true;
+            if env("KCYCLE").as_deref() == Some("v") { a.cycle = fluidcraft_fv::solve::Cycle::V; }
+            solve::set_amg_settings(a);
+        }
         println!("{} cells, threads {}", s.m.n_cells(), rayon::current_num_threads());
         let t = Instant::now();
         let (it, r) = s.solve(tol, max_it, |_, _| {});
@@ -56,5 +62,6 @@ fn main() {
         Some(k) => rayon::ThreadPoolBuilder::new().num_threads(k).build().unwrap().install(run),
         None => run(),
     };
+    println!("p solves {} p its {}", solve::PSOLVES.load(std::sync::atomic::Ordering::Relaxed), solve::PIT.load(std::sync::atomic::Ordering::Relaxed));
     println!("{it} iterations, {secs:.2} s, {:.2} ms/iteration, {r:?}", 1e3 * secs / it.max(1) as f64);
 }

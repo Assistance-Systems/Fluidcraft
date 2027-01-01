@@ -41,15 +41,15 @@ fn subv(a: V, b: V) -> V { return V(a.x - b.x, a.y - b.y, a.z - b.z); }
 fn scalev(a: V, s: real) -> V { return V(a.x * s, a.y * s, a.z * s); }
 fn negv(a: V) -> V { return V(-a.x, -a.y, -a.z); }
 
-fn sf_at(f: u32) -> V { return V(sf[f], sf[p.nf + f], sf[2u * p.nf + f]); }
-fn fc_at(f: u32) -> V { return V(fc[f], fc[p.nf + f], fc[2u * p.nf + f]); }
+fn sf_at(f: u32) -> V { return V(sf[f], sf1[f], sf2[f]); }
+fn fc_at(f: u32) -> V { return V(fc[f], fc1[f], fc2[f]); }
 // the centre of face f as cell c, one of its two cells, sees it: the neighbour of a periodic face sees it across the
 // period (`fcn` is the face centres themselves on a mesh without periodic faces)
 fn fcv_at(f: u32, c: u32) -> V {
     if (own[f] == c) { return fc_at(f); }
-    return V(fcn[f], fcn[p.nf + f], fcn[2u * p.nf + f]);
+    return V(fcn[f], fcn1[f], fcn2[f]);
 }
-fn dl_at(f: u32) -> V { return V(dlt[f], dlt[p.nf + f], dlt[2u * p.nf + f]); }
+fn dl_at(f: u32) -> V { return V(dlt[f], dlt1[f], dlt2[f]); }
 
 // d.S of a face for the diffusion terms and the forces that stand against the pressure's face difference
 // (ops::diffusion_ds): at least cos 88 deg |d| |S|, which only the faces of a folded cell come below.
@@ -443,6 +443,14 @@ fn k_flux_faces(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgr
     let f = gid(g, nw);
     if (f >= p.n) { return; }
     oa[f] = dotv(sf_at(f), V(ia[f], ia[p.nf + f], ia[2u * p.nf + f]));
+}
+
+// flux = S_f . u with u given on the faces as three arrays of nf.  ia, ib, ic the components; oa flux.
+@compute @workgroup_size(256)
+fn k_flux_face_planes(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+    let f = gid(g, nw);
+    if (f >= p.n) { return; }
+    oa[f] = dotv(sf_at(f), V(ia[f], ib[f], ic[f]));
 }
 
 // flux = S_f . u for the same u everywhere: sc[0..3].  oa flux.
