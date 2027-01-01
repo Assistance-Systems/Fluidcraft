@@ -121,21 +121,25 @@ impl BentLayers {
     /// the cell `o` behind the inner face `f`, as `c` sees it. Over a sharp edge the cell sees nothing but its own.
     pub(crate) fn slope(&self, m: &FvMesh, phi: &ScalarField, g: V3, c: usize, beyond: impl Fn(usize, usize) -> f64) -> V3 {
         let (own, nb, ni) = (m.mesh.owner(), m.mesh.neighbour(), m.n_internal());
+        self.by_faces(m, g, c, |f| {
+            if f >= ni {
+                return if *phi.bc_of(m, f) == Bc::Empty { 0.0 } else { phi.boundary[f - ni] - phi.cells[c] };
+            }
+            match own[f] == c {
+                _ if self.edges.as_ref().is_some_and(|e| e.goes_over(f)) => 0.0,
+                true => (1.0 - m.weight[f]) * (beyond(f, nb[f]) - phi.cells[c]),
+                false => -m.weight[f] * (beyond(f, own[f]) - phi.cells[c]),
+            }
+        })
+    }
+
+    /// The slope in the cell `c`, which lies in one of them, of a field that has `over(f)` more on its face `f` than in the cell, along the normal that the face has: what
+    /// these say along the layer, and across it what `g` says.
+    pub(super) fn by_faces(&self, m: &FvMesh, g: V3, c: usize, over: impl Fn(usize) -> f64) -> V3 {
         let (n, vol) = (self.across[c], m.mesh.cell_volumes()[c]);
         let mut s = [0.0; 3];
-        for &f in m.mesh.cell_faces(c).iter().filter(|f| **f >= ni || !self.edges.as_ref().is_some_and(|e| e.goes_over(**f))) {
-            // how much more the face has than the cell, along the outward normal
-            let over = if f >= ni {
-                if *phi.bc_of(m, f) == Bc::Empty {
-                    continue;
-                }
-                phi.boundary[f - ni] - phi.cells[c]
-            } else if own[f] == c {
-                (1.0 - m.weight[f]) * (beyond(f, nb[f]) - phi.cells[c])
-            } else {
-                -m.weight[f] * (beyond(f, own[f]) - phi.cells[c])
-            };
-            let a = m.area_seen_by(f, c);
+        for &f in m.mesh.cell_faces(c) {
+            let (over, a) = (over(f), m.area_seen_by(f, c));
             (0..3).for_each(|k| s[k] += over * a[k] / vol);
         }
         let off = dot(g, n) - dot(s, n);

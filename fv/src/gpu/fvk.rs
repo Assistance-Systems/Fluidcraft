@@ -285,6 +285,7 @@ impl FvKernels {
             ("STIFF", crate::ops::STIFF),
             ("NEAR", crate::ops::NEAR),
             ("SIDE", crate::grad::layers::SIDE),
+            ("LEAST_SENT", crate::grad::edges::LEAST),
             ("STEEP", crate::grad::walls::STEEP),
             ("TURNS", crate::grad::walls::TURNS),
             ("LENGTHWISE", crate::simple::walls::LENGTHWISE),

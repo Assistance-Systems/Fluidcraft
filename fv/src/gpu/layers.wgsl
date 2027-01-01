@@ -186,6 +186,59 @@ fn k_ways_hybrid(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workg
     }
 }
 
+// The owner's share in what comes over each inner face that a layer goes over a sharp edge through (Edges::senders); oa keeps what it has on the others.
+// own, nbr, sf, acr; ia, ib and ic the velocity; oa. One thread per inner face.
+@compute @workgroup_size(256)
+fn k_who_sends(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+    let f = gid(g, nw);
+    if (f >= p.n) { return; }
+    if (!over_edge(f)) { return; }
+    let s = sf_at(f);
+    let a = V(ia[own[f]], ib[own[f]], ic[own[f]]);
+    let b = V(ia[nbr[f]], ib[nbr[f]], ic[nbr[f]]);
+    let most = (sqrt(dotv(a, a)) + sqrt(dotv(b, b))) * sqrt(dotv(s, s));
+    var share = real(0.5);
+    if (most > real(0)) {
+        let sent = max(dotv(a, s), real(0)) / most;
+        let back = max(-dotv(b, s), real(0)) / most;
+        let least = LEAST_SENT * LEAST_SENT;
+        share = (sent * sent + real(0.5) * least) / (sent * sent + back * back + least);
+    }
+    oa[f] = share;
+}
+
+// How hard the pressure pushes the fluid in the cells beside the sharp edges (Edges::push_beside). lst and id the cells with their faces and the vectors of these
+// (Edges::pushes; 3 planes of p.i0), ia the pressure, ib its values on the boundary, ie its slope, ig the shares of k_who_sends; oa. One thread for every such cell.
+@compute @workgroup_size(256)
+fn k_push_beside(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+    let k = gid(g, nw);
+    if (k >= p.n) { return; }
+    let at = lst[k];
+    let c = lst[at];
+    let faces = lst[at + 1u];
+    let first = lst[at + 2u];
+    let n = push_vector(first);
+    let across = dotv(gr_at(c), n);
+    var push = V(across * n.x, across * n.y, across * n.z);
+    for (var i = 0u; i < faces; i = i + 1u) {
+        let behind = lst[at + 3u + 2u * i];
+        let side = lst[at + 4u + 2u * i];
+        var rise = -ia[c];
+        if (behind < p.nc) { rise = rise + ia[behind]; } else { rise = rise + ib[behind - p.nc]; }
+        if (side != 0xffffffffu) {
+            let share = ig[side >> 1u];
+            if ((side & 1u) == 1u) { rise = rise * share; } else { rise = rise * (real(1) - share); }
+        }
+        let v = push_vector(first + 1u + i);
+        push = V(push.x + rise * v.x, push.y + rise * v.y, push.z + rise * v.z);
+    }
+    oa[c] = push.x;
+    oa[p.nc + c] = push.y;
+    oa[2u * p.nc + c] = push.z;
+}
+
+fn push_vector(i: u32) -> V { return V(id[i], id[p.i0 + i], id[2u * p.i0 + i]); }
+
 // What passes the corners of the cells behind the sharp edges (Edges::passing). One thread goes through a stack of cells that hang together, from the wall out.
 // lst the stacks (Edges::stacks), ia, ib and ic the velocity, id the flux that carries it, p.i0 the number of lids; oa for every lid the share of what goes through it
 // and the velocity that this has, 4 planes.

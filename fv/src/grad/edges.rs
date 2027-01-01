@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Where a wall turns sharply away from the fluid, as at the back of a car or at the trailing edge of a wing, the thin cells on its two sides are not one layer.
+//! Where a wall turns sharply away from the fluid, as at the back of a car, at the front of a flat roof or at the trailing edge of a wing, the thin cells on its two
+//! sides are not one layer.
 //!
 //! The stream that comes along the one side does not follow the other. It goes straight on: through the side between the cells before the edge and those behind it,
 //! through a corner of these, and out through their lids. The cells behind the edge are up to hundreds of times as long as they are thick, and next to none of
@@ -9,7 +10,7 @@
 //! * The last cells before the edge saw a slope along the layer from the stream to the slow fluid, and what they sent over the edge had the mean of the two
 //!   velocities. A third of the stream was pressed out through their lids, and the pressure there was too high.
 //! * What goes through a face without the push of the pressure, HbyA (`Simple::face_flux_with`), was the mean of a stream along the wall and of a fluid that
-//!   next to stands still. The pressure had to draw the rest through: on the wall just behind the edge it was three times as low as it should be.
+//!   next to stands still. The pressure had to draw the rest through: on the wall just behind the edge it was more than twice as low as it should be.
 //! * What came over the edge was mixed with the slow fluid and went out through the lid with the velocity of that. The stream had lost most of its speed where it
 //!   left the wall.
 //!
@@ -17,30 +18,61 @@
 //!
 //! * no side sees the other. The slope along the layer counts the cell's own value there ([`super::layers::BentLayers::slope`]), and every scheme gives what goes
 //!   over the edge the value of the cell that it comes from;
-//! * HbyA goes out as the velocity of the one cell says and in as that of the other does, each for itself;
+//! * the velocity is that of the side which the stream comes from, by what each sends ([`Edges::senders`]);
+//! * and the pressure is that of the side which it goes to, by the same share ([`Edges::push_beside`]). Air that leaves a wall has the pressure of the still fluid that
+//!   it comes to, and feels it up to the edge. The fluid behind the edge is not pushed along the wall by what is before it. With one share in both, what the
+//!   pressure does to the fluid in the cells is what it takes from the fluxes, as it is with the mean of the two sides in both;
 //!
 //! and in the cells behind the edge, from the wall out, as much as came in over it, there or in the cells below, goes out through the lid with the velocity that it
 //! came with ([`Edges::passing`]). The rest has that of the cell.
 //!
-//! On a step down of 80 degrees with cells an eighth of its height along the wall the force on the step is 0.371 then, where it was 0.404. Cells that resolve the
-//! friction layer at the edge give 0.320. With layers an eighth as thick it is 0.382. On a ramp up of 85 degrees it is 1.34 and was 1.39, against 1.31. A section of
-//! a wing with a blunt trailing edge has a drag of 0.0092, and had 0.0102. Cells half as large give 0.0081 to 0.0085.
+//! The force of the pressure on ramps of these angles, over the dynamic pressure and the height, at a Reynolds number of a million (k-ω SST), with cells along the wall
+//! that are an eighth and a sixteenth as long as the ramp is high:
 //!
-//! Tried and left out: HbyA that goes to the faces of these cells by the slopes of the least squares, as in all other cells. It gave the step 0.330. But those slopes
-//! take what changes across the layer for a change along it, and the flow round a cube and a wing was lost in 30 iterations where the cells at the edge are a hundred
-//! times as long as thick and more.
+//! ```text
+//!                   no edges   an eighth   a sixteenth   the friction layer resolved
+//! up, 30 degrees       0.302       0.373                                       0.42
+//! up, 45               0.433       0.780         0.745                        0.747
+//! up, 60               0.836       1.048                                      0.991
+//! up, 85               1.22        1.48          1.32                1.26 to 1.31
+//! down, 35             0.245       0.324         0.319                        0.323
+//! down, 80             0.307       0.368         0.329                        0.306
+//! ```
+//!
+//! (The last number without edges is right by two errors that cancel: too weak a suction on the ramp, and far too strong a one on the two cells at its top.) With layers an
+//! eighth as thick at the wall the numbers are the same within 2 %, and 5 % on the last. A section of a wing with a blunt trailing edge has a drag of 0.0092, and had 0.0102:
+//! cells half as large give 0.0081 to 0.0085.
+//!
+//! Tried and left out:
+//!
+//! * The slopes of the least squares in these cells, for HbyA and for the push of the pressure. They take what changes across the layer for a change along it. With HbyA
+//!   so, the flow round a cube and a wing was lost in 30 iterations where the cells at the edge are a hundred times as long as thick and more. With the push so, both
+//!   cells at the edge felt the pressure of the other, and the stream followed a roof behind its front edge: the pressure there was five times as low as it should be, and
+//!   the roof of a cube in the wind had a third too little suction.
+//! * Out as the one side says and in as the other does, each for itself, whatever the other sends. On a part that turns that took the wrong side: who sends is a matter
+//!   of the velocity past the wall.
 
+use super::jumps::Jumps;
 use super::layers::BentLayers;
-use crate::field::ScalarField;
+use crate::field::{Bc, ScalarField};
 use crate::{FvMesh, V3};
 use fluidcraft_mesh::geom::{dot, norm};
 use fluidcraft_mesh::PatchKind;
 
-/// The wall turns away from the fluid at a sharp edge where the cosine between the normals of the widest faces of two thin cells beside each other is less than this:
-/// 62 degrees. Over an edge that turns less the layer goes on as one. A ramp up of 60 degrees has a force of 0.92 then, 0.77 with these rules, and 0.99 where the
-/// friction layer is resolved. At 75 degrees it is 1.22 as one layer and 1.11 with them, against 1.19, and at 85 degrees 1.39 and 1.34, against 1.31. With what
-/// passes the corner counted from 30 degrees on, the force on a ramp down of 35 swung between 0.18 and 0.45 without end.
-const EDGE: f64 = 0.47;
+/// Where the wall turns away from the fluid by more than this from one cell to the next, in degrees, it has a sharp edge.
+const SHARP: f64 = 62.0;
+
+/// So it has where it turns by more than this at one place, next to which it is straight: it turns by less than half as much on the far sides of the two cells. Else coarse
+/// cells on something round, 30 to 60 degrees each, would have an edge between every two. A ramp up of 30 degrees has a force of 0.40 with an edge, 0.34 without one,
+/// and 0.42 where the friction layer is resolved. At 20 degrees it is 0.30, 0.28 and 0.26, and on a ramp down of 25 degrees 0.26, 0.28 and 0.32.
+const BLUNT: f64 = 27.0;
+
+/// What a side counts as sending over an edge at the least, by the speeds of both: where the stream goes along the edge neither side sends anything to speak of, and the two
+/// share alike.
+pub(crate) const LEAST: f64 = 0.05;
+
+/// Fluid that goes along with a mesh has a speed of its own of much less than this times that of the mesh, by rounding: it sends nothing.
+const ROUNDS: f64 = 1e-6;
 
 /// The sharp edges of the walls under the thin cells of layers that bend ([`EDGE`]).
 #[derive(Clone, Debug)]
@@ -98,11 +130,28 @@ impl Edges {
                 }
             }
         }
+        // by how many degrees the wall turns from the cell `c` to the one behind its side `f`
+        let turn = |c: usize, f: usize| {
+            let o = other(f, c);
+            let cos = match super::layers::thin(m, o) {
+                Some(_) if up[o] != 0 => dot(out(&up, c), out(&up, o)),
+                Some((wide, _)) => (dot(m.area_seen_by(wide, o), layers.normal(c)) / norm(m.mesh.face_areas()[wide])).abs(),
+                None => 1.0,
+            };
+            cos.clamp(-1.0, 1.0).acos().to_degrees()
+        };
+        let straight_beyond = |c: usize, f: usize, turned: f64| {
+            let over = m.delta_from(f, c);
+            let far = |g: usize| {
+                let way = m.delta_from(g, c);
+                dot(way, over) < -0.5 * norm(way) * norm(over)
+            };
+            inside(c).filter(|&g| g != f && far(g)).all(|g| turn(c, g) < 0.5 * turned)
+        };
         // (the layer goes on down the other side of the edge, seen from the wall)
         let turns = |c: usize, f: usize| {
-            let o = other(f, c);
-            let down = dot(m.delta_from(f, c), out(&up, c)) < 0.0;
-            down && super::layers::thin(m, o).is_some_and(|(wide, _)| dot(m.area_seen_by(wide, o), layers.normal(c)).abs() < EDGE * norm(m.mesh.face_areas()[wide]))
+            let (down, turned) = (dot(m.delta_from(f, c), out(&up, c)) < 0.0, turn(c, f));
+            down && (turned > SHARP || turned > BLUNT && straight_beyond(c, f, turned) && straight_beyond(other(f, c), f, turned))
         };
         let mut over = vec![false; ni];
         stacks.retain(|&c| {
@@ -148,6 +197,39 @@ impl Edges {
         self.over[f]
     }
 
+    /// The owner's share in what comes over each inner face, where the fluid has the velocity `u`, and the faces of a mesh that moves, or of its frame, sweep `sweeps` (volume by
+    /// time): its part of the momentum that the two sides send there. ½ where no layer goes over an edge.
+    pub(crate) fn senders(&self, m: &FvMesh, u: &[ScalarField; 3], sweeps: Option<&[f64]>) -> Vec<f64> {
+        let (own, nb, sf) = (m.mesh.owner(), m.mesh.neighbour(), m.mesh.face_areas());
+        // (as the wall sees it, which goes with the mesh, and how fast that goes)
+        let at = |c: usize| -> (V3, f64) {
+            let goes = sweeps.map_or([0.0; 3], |s| speed_of_mesh(m, c, s));
+            (std::array::from_fn(|i| u[i].cells[c] - goes[i]), norm(goes))
+        };
+        let share = |f: usize| {
+            let ((first, goes), (second, goes_too)) = (at(own[f]), at(nb[f]));
+            share_of_first(first, second, sf[f], ROUNDS * (goes + goes_too))
+        };
+        crate::team::map(self.over.len(), crate::par::MIN_LEN, |f| if self.over[f] { share(f) } else { 0.5 })
+    }
+
+    /// Put into `push` how hard the pressure `p` pushes the fluid in the cells beside the edges: along the layer through their faces, and across it by its `slope`. On a face over an
+    /// edge the pressure is that of the cell which the stream there goes to, by the shares `from` of the owners ([`Edges::senders`]). `rise` is how much it rises by over each face.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn push_beside(&self, m: &FvMesh, p: &ScalarField, rise: &[f64], slope: &[V3], jumps: Option<Jumps>, from: &[f64], push: &mut [V3]) {
+        let Some(layers) = m.bent_layers() else { return };
+        let (own, ni) = (m.mesh.owner(), m.n_internal());
+        for c in self.cells.iter().map(|beside| beside.cell) {
+            push[c] = layers.by_faces(m, slope[c], c, |f| {
+                if f >= ni {
+                    return if *p.bc_of(m, f) == Bc::Empty { 0.0 } else { rise[f] };
+                }
+                let part = if self.over[f] { from[f] } else { jumps.map_or_else(|| 1.0 - m.weight[f], |j| j.over(m, f)) };
+                rise[f] * if own[f] == c { part } else { 1.0 - part }
+            });
+        }
+    }
+
     /// The faces that what passes goes out through.
     #[cfg(feature = "gpu")]
     pub(crate) fn lids(&self) -> &[usize] {
@@ -186,6 +268,42 @@ impl Edges {
             row.extend(self.lids[lids.clone()].iter().map(|f| side(*f)));
         }
         stacks.into_values().collect()
+    }
+
+    /// What [`Edges::push_beside`] needs on the device, in whole numbers and in vectors. First where each cell begins. Then for every cell its number, how many faces it has and the
+    /// number of its first vector, and for each of these faces what lies behind it, a cell or after the last cell a face of the boundary, and, where a layer goes over an edge
+    /// through it, twice its number and one more where the cell owns it, else `u32::MAX`. The first vector of a cell is the normal of its layer. The others say how hard a
+    /// pressure that is 1 higher behind the face pushes along the layer.
+    #[cfg(feature = "gpu")]
+    pub(crate) fn pushes(&self, m: &FvMesh) -> (Vec<u32>, Vec<V3>) {
+        let (own, nb, ni) = (m.mesh.owner(), m.mesh.neighbour(), m.n_internal());
+        let layers = m.bent_layers().expect("the edges lie under layers that bend");
+        let (mut begins, mut rows, mut vectors) = (vec![], vec![], vec![]);
+        for c in self.cells.iter().map(|beside| beside.cell) {
+            let n = layers.normal(c);
+            let faces: Vec<usize> = m.mesh.cell_faces(c).iter().copied().filter(|&f| f < ni || m.boundary_kind(f) != PatchKind::Empty).collect();
+            begins.push(self.cells.len() + rows.len());
+            rows.extend([c, faces.len(), vectors.len()]);
+            vectors.push(n);
+            for f in faces {
+                let (mine, edge) = (own[f] == c, f < ni && self.over[f]);
+                let part = match mine {
+                    _ if edge || f >= ni => 1.0,
+                    true => 1.0 - m.weight[f],
+                    false => m.weight[f],
+                };
+                let (a, out) = (m.area_seen_by(f, c), if mine { part } else { -part } / m.mesh.cell_volumes()[c]);
+                let off = dot(a, n);
+                vectors.push([0, 1, 2].map(|k| out * (a[k] - off * n[k])));
+                let behind = match mine {
+                    true if f >= ni => m.n_cells() + f - ni,
+                    true => nb[f],
+                    false => own[f],
+                };
+                rows.extend([behind, if edge { 2 * f + usize::from(mine) } else { u32::MAX as usize }]);
+            }
+        }
+        (begins.into_iter().chain(rows).map(|x| x as u32).collect(), vectors)
     }
 
     /// What passes the corners of the cells behind the edges, where `flux` carries the velocity `u`.
@@ -233,25 +351,60 @@ impl Edges {
     }
 }
 
+/// The share of the first of two sides in what comes through the face with the area vector `s`, which points from it to the second, where they have these velocities. None
+/// under `nothing` counts.
+fn share_of_first(first: V3, second: V3, s: V3, nothing: f64) -> f64 {
+    let most = (norm(first) + norm(second) + nothing) * norm(s);
+    if most == 0.0 {
+        return 0.5;
+    }
+    let [sent, back] = [dot(first, s), -dot(second, s)].map(|x| (x.max(0.0) / most).powi(2));
+    (sent + 0.5 * LEAST * LEAST) / (sent + back + LEAST * LEAST)
+}
+
+/// How fast a mesh that moves, or its frame, goes in the cell `c`, by what the faces sweep: what a velocity that does not spread is in the mean, ∫v dV, is ∮x v·dS.
+fn speed_of_mesh(m: &FvMesh, c: usize, sweeps: &[f64]) -> V3 {
+    let (centre, vol) = (m.mesh.cell_centres()[c], m.mesh.cell_volumes()[c]);
+    let mut speed = [0.0; 3];
+    for &f in m.mesh.cell_faces(c) {
+        let (at, out) = match m.mesh.owner()[f] == c {
+            true => (m.mesh.face_centres()[f], sweeps[f]),
+            false => (m.mesh.coupled_face(f).map_or(m.mesh.face_centres()[f], |o| o.centre), -sweeps[f]),
+        };
+        (0..3).for_each(|i| speed[i] += out * (at[i] - centre[i]) / vol);
+    }
+    speed
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::field::Bc;
     use fluidcraft_mesh::block::BlockMesh;
 
     /// Eight thin rows of cells and a thick one over a wall that turns by `turn` degrees half-way along, away from the fluid where that is more than 0; with `lid` a
     /// second wall lies on the eight thin rows.
     fn round_an_edge(turn: f64, lid: bool) -> FvMesh {
+        round_edges(&[turn], lid)
+    }
+
+    /// The same over a wall that makes all of these `turns`, one after the other from cell to cell.
+    fn round_edges(turns: &[f64], lid: bool) -> FvMesh {
         let rows = if lid { 8 } else { 9 };
         let mut mesh = BlockMesh::new_2d(16, rows, [0.0; 2], [1.0; 2], 0.1).build().unwrap();
-        let half = 0.5 * turn.to_radians();
+        // where the wall is at the ends of the cells, and the way out from there, which halves the angle
+        let (mut wall, mut at, mut up) = (vec![], [0.0; 2], 0.5 * turns.iter().sum::<f64>().to_radians());
+        for i in 0..=16 {
+            let half = 0.5 * (i + turns.len() / 2).checked_sub(8).and_then(|k| turns.get(k)).map_or(0.0, |t| t.to_radians());
+            let halfway = up - half;
+            wall.push((at, [-halfway.sin() / half.cos(), halfway.cos() / half.cos()]));
+            up -= 2.0 * half;
+            at = [at[0] + up.cos() / 8.0, at[1] + up.sin() / 8.0];
+        }
         let points = mesh.points().iter().map(|p| {
-            let (i, j) = ((p[0] * 16.0).round() - 8.0, (p[1] * rows as f64).round());
+            let (i, j) = ((p[0] * 16.0).round() as usize, (p[1] * rows as f64).round());
             let height = 5e-4 * (1.2f64.powf(j.min(8.0)) - 1.0) / 0.2 + if j > 8.0 { 0.1 } else { 0.0 };
-            // (seen from the edge, with the line that halves it straight up)
-            let (side, along) = (i.signum(), i.abs() / 8.0);
-            let out = if i == 0.0 { [0.0, 1.0 / half.cos()] } else { [side * half.sin(), half.cos()] };
-            [side * along * half.cos() + height * out[0], -along * half.sin() + height * out[1], p[2]]
+            let (at, out) = wall[i];
+            [at[0] + height * out[0], at[1] + height * out[1], p[2]]
         });
         let points = points.collect();
         mesh.set_points(points);
@@ -270,10 +423,13 @@ mod tests {
     #[test]
     fn a_layer_goes_over_a_sharp_edge_through_the_sides_between_its_two_columns() {
         // (by how much the wall turns, whether another wall lies on the thin rows, and how many of them are at the edge)
-        for (turn, lid, rows) in [(90.0, false, 8), (65.0, false, 8), (60.0, false, 0), (20.0, false, 0), (-90.0, false, 0), (90.0, true, 4), (-90.0, true, 4)] {
+        let turns = [(150.0, false, 5), (90.0, false, 8), (60.0, false, 8), (30.0, false, 8), (20.0, false, 0), (-90.0, false, 0), (90.0, true, 4), (-90.0, true, 4)];
+        for (turn, lid, rows) in turns {
             let m = round_an_edge(turn, lid);
             let case = format!("the wall turns by {turn}, another on top {lid}");
-            assert!((0..m.n_cells()).all(|c| m.in_bent_layer(c) == ((7..9).contains(&(c % 16)) && c / 16 < 8)), "{case}");
+            // (round 150 degrees the thick cells over the thin ones are so long that they are thin too: the upper rows belong to the other side of the mesh then)
+            let thin = if turn > 140.0 { 9 } else { 8 };
+            assert!((0..m.n_cells()).all(|c| m.in_bent_layer(c) == ((7..9).contains(&(c % 16)) && c / 16 < thin)), "{case}");
             // between two walls that go round a corner together the edge belongs to the one that stands out, and the rows nearest to that
             let at = |row: usize| if turn > 0.0 { row < rows } else { (8 - rows..8).contains(&row) };
             assert_eq!(m.edges().is_some(), rows > 0, "{case}");
@@ -287,6 +443,108 @@ mod tests {
             for (k, beside) in edges.cells.iter().enumerate() {
                 let from_the_wall = if turn > 0.0 { beside.cell / 16 } else { 7 - beside.cell / 16 };
                 assert_eq!((from_the_wall, beside.over.len(), beside.below.len(), beside.lids.len()), (k / 2, 1, usize::from(k > 1), 1), "{case}, cell {}", beside.cell);
+            }
+        }
+    }
+
+    #[test]
+    fn something_round_in_coarse_cells_has_no_edges() {
+        // (the turns of the wall from cell to cell, and which of them are edges)
+        let cases: [(&[f64], &[usize]); 6] =
+            [(&[40.0], &[0]), (&[40.0, 40.0], &[]), (&[40.0, 40.0, 40.0], &[]), (&[15.0, 40.0, 15.0], &[1]), (&[25.0, 40.0, 25.0], &[]), (&[65.0, 65.0], &[0, 1])];
+        for (turns, sharp) in cases {
+            let m = round_edges(turns, false);
+            let first = 7 - turns.len() / 2;
+            let edges: Vec<usize> =
+                (0..m.n_internal()).filter(|&f| m.edges().is_some_and(|e| e.goes_over(f)) && m.mesh.owner()[f] < 16).map(|f| m.mesh.owner()[f] - first).collect();
+            assert_eq!(edges, sharp, "turns of {turns:?}");
+        }
+    }
+
+    #[test]
+    fn the_stream_over_an_edge_is_that_of_the_side_which_sends_it() {
+        let m = round_an_edge(90.0, false);
+        let edges = m.edges().unwrap();
+        let share = |before: V3, behind: V3, sweeps: Option<&[f64]>| {
+            let senders = edges.senders(&m, &velocity(&m, before, behind), sweeps);
+            assert!((0..m.n_internal()).all(|f| edges.goes_over(f) || senders[f] == 0.5));
+            let of: Vec<f64> = (0..m.n_internal()).filter(|f| edges.goes_over(*f)).map(|f| senders[f]).collect();
+            assert!(of.iter().all(|w| (w - of[0]).abs() < 1e-9), "{of:?}");
+            of[0]
+        };
+        // the wall goes up by 45 degrees to the edge and down by 45 behind it: what comes straight through the face between the two sides goes along x
+        let cases = [
+            ("a stream from before the edge, and slow fluid behind", [1.0, 1.0, 0.0], [-0.1, 0.1, 0.0], 0.98..1.0),
+            ("the same from behind", [0.1, 0.1, 0.0], [-1.0, 1.0, 0.0], 0.0..0.02),
+            ("two streams that meet at the edge", [1.0, 1.0, 0.0], [-1.0, 1.0, 0.0], 0.5..0.5),
+            ("two that leave it", [-1.0, -1.0, 0.0], [1.0, -1.0, 0.0], 0.5..0.5),
+            ("one along the edge", [0.0, 0.0, 1.0], [0.0, 0.0, 0.9], 0.5..0.5),
+            ("nothing that moves", [0.0; 3], [0.0; 3], 0.5..0.5),
+        ];
+        for (case, before, behind, range) in cases {
+            let w = share(before, behind, None);
+            assert!(w > range.start - 1e-9 && w < range.end + 1e-9, "{case}: {w}");
+            // and on a mesh that goes with any speed, where the fluid goes that much faster
+            let speed = [30.0, -20.0, 5.0];
+            let sweeps: Vec<f64> = m.mesh.face_areas().iter().map(|s| dot(speed, *s)).collect();
+            let with = |v: V3| [0, 1, 2].map(|i| v[i] + speed[i]);
+            let moving = share(with(before), with(behind), Some(&sweeps));
+            assert!((moving - w).abs() < 1e-6, "{case}, on a mesh that moves: {moving} for {w}");
+        }
+    }
+
+    #[test]
+    fn the_pressure_over_an_edge_is_that_of_the_side_which_the_stream_goes_to() {
+        let m = round_an_edge(90.0, false);
+        let edges = m.edges().unwrap();
+        let (before, behind) = (3.0, 1.0);
+        let mut p = ScalarField::uniform(&m, "p", 0.0, Bc::ZeroGradient);
+        p.cells.iter_mut().enumerate().for_each(|(c, x)| *x = if c % 16 < 8 { before } else { behind });
+        p.update_boundary(&m, None);
+        let (rise, steep) = (crate::grad::rises(&m, &p), vec![[7.0, 8.0, 0.0]; m.n_cells()]);
+        for from_before in [1.0, 0.25, 0.0] {
+            let mut push = vec![[0.0; 3]; m.n_cells()];
+            edges.push_beside(&m, &p, &rise, &steep, None, &vec![from_before; m.n_internal()], &mut push);
+            for beside in &edges.cells {
+                let (c, f) = (beside.cell, beside.over[0]);
+                let n = m.bent_layers().unwrap().normal(c);
+                let part = if c % 16 == 7 { from_before } else { 1.0 - from_before };
+                let through = m.mesh.face_areas()[f].map(|s| part * (behind - before) * s / m.mesh.cell_volumes()[c]);
+                let along = |v: V3| [0, 1, 2].map(|i| v[i] - dot(v, n) * n[i]);
+                let (is, should) = (along(push[c]), along(through));
+                assert!((0..3).all(|i| (is[i] - should[i]).abs() < 1e-6), "cell {c}, {from_before}: {is:?} along the layer and not {should:?}");
+                assert!((dot(push[c], n) - dot(steep[c], n)).abs() < 1e-9, "cell {c}, {from_before}: across the layer its slope pushes it");
+            }
+            assert!((0..m.n_cells()).filter(|c| edges.cells.iter().all(|b| b.cell != *c)).all(|c| push[c] == [0.0; 3]), "the others have nothing of this");
+        }
+    }
+
+    #[test]
+    fn a_pressure_that_falls_evenly_along_the_wall_pushes_both_sides_of_an_edge_along_it() {
+        for turn in [90.0, 130.0] {
+            let m = round_an_edge(turn, false);
+            // (each column has an eighth of the wall, and at the edge its cells are longer further out)
+            let falls = 2.0;
+            let mut p = ScalarField::uniform(&m, "p", 0.0, Bc::ZeroGradient);
+            p.cells.iter_mut().enumerate().for_each(|(c, x)| *x = -falls * ((c % 16) as f64 - 7.5) / 8.0);
+            p.update_boundary(&m, None);
+            let rise = crate::grad::rises(&m, &p);
+            for from_before in [0.5, 1.0, 0.0] {
+                let mut push = vec![[0.0; 3]; m.n_cells()];
+                let none = vec![[0.0; 3]; m.n_cells()];
+                m.edges().unwrap().push_beside(&m, &p, &rise, &none, None, &vec![from_before; m.n_internal()], &mut push);
+                // from the middle between two cells to where the pressure over the edge is: half a cell on, or a whole one, or none
+                for (column, up, part) in [(7, 0.5 * turn, from_before), (8, -0.5 * turn, 1.0 - from_before)] {
+                    let along = [up.to_radians().cos(), up.to_radians().sin(), 0.0];
+                    for row in 0..8 {
+                        let (c, beyond) = (16 * row + column, 16 * row + 3 * column - 15);
+                        let side = (0..m.n_internal()).find(|&f| [m.mesh.owner()[f], m.mesh.neighbour()[f]] == [c.min(beyond), c.max(beyond)]).unwrap();
+                        let long = m.mesh.cell_volumes()[c] / norm(m.mesh.face_areas()[side]);
+                        let (is, should) = (push[c], -falls * (0.5 + part) * 0.125 / long);
+                        let off = (0..3).map(|i| (is[i] - should * along[i]).abs()).fold(0.0, f64::max);
+                        assert!(off < 0.05 * falls, "a turn of {turn}, {from_before} from before the edge, column {column}, row {row}: {is:?} and not {should} along {along:?}");
+                    }
+                }
             }
         }
     }

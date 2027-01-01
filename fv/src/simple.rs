@@ -236,6 +236,8 @@ pub struct Simple {
     /// Boundary faces (index face − n_internal) of symmetry planes and slip walls: no flow
     /// through them, whatever the normal velocity component's condition.
     pub(crate) no_flux: Vec<bool>,
+    /// The owner's share in what comes over every inner face, where a layer goes over a sharp edge through some of them ([`grad::edges::Edges::senders`]); else empty.
+    senders: Vec<f64>,
     /// Transported scalars (temperature, passive scalars, species), solved after the flow in
     /// every outer iteration ([`crate::scalar`]).
     pub scalars: Vec<crate::scalar::Transported>,
@@ -499,6 +501,7 @@ impl Simple {
             turbulence: None,
             kinds,
             no_flux,
+            senders: vec![],
             motion: None,
             moving_walls,
             openings,
@@ -879,11 +882,19 @@ impl Simple {
             c.update_boundary(&self.m, None);
         }
         let v: Vec<Vec<f64>> = (0..3).map(|i| self.u[i].cells.clone()).collect();
+        self.see_who_sends();
         self.flux = self.face_flux(&v);
         // (the first iteration after a velocity was set would carry nothing along otherwise)
         if let Some(d) = self.density.as_mut() {
             d.reset_mass_flux(&self.flux);
         }
+    }
+
+    /// See with the latest velocity from which side the stream comes over every sharp edge.
+    pub(crate) fn see_who_sends(&mut self) {
+        let mesh = self.motion.as_ref().map(|mm| &mm.mesh_flux);
+        let sweeps = mesh.into_iter().chain(&self.frame_flux).cloned().reduce(|a, b| a.iter().zip(&b).map(|(a, b)| a + b).collect());
+        self.senders = self.m.edges().map_or(vec![], |e| e.senders(&self.m, &self.u, sweeps.as_deref()));
     }
 
     /// Fluxes S_f · v_f of a cell vector field, using the velocity boundary values on fixed
@@ -1000,7 +1011,7 @@ impl Simple {
                     (vp[i], vn[i]) = (v[i][p] + dot(grads[i][p], xp), v[i][n] + dot(grads[i][n], xn));
                 }
                 if edges.is_some_and(|e| e.goes_over(f)) {
-                    return dot(vp, sf[f]).max(0.0) + dot(vn, sf[f]).min(0.0);
+                    return self.senders[f] * dot(vp, sf[f]) + (1.0 - self.senders[f]) * dot(vn, sf[f]);
                 }
                 std::array::from_fn(|i| w * vp[i] + (1.0 - w) * vn[i])
             } else {
@@ -1048,7 +1059,11 @@ impl Simple {
         let jumps = self.jumps();
         let slope = slopes_of_pressure(m, walls::not_given(&self.p), &rise, &self.walls, jumps);
         let slope = grad::held_to_rises(m, &self.p, |c, f| jumps.map_or(rise[f], |j| j.most(m, c, f, rise[f])), slope);
-        grad::through_faces_of(m, &self.p, &rise, &slope, jumps)
+        let mut push = grad::through_faces_of(m, &self.p, &rise, &slope, jumps);
+        if let Some(edges) = m.edges() {
+            edges.push_beside(m, &self.p, &rise, &slope, jumps, &self.senders, &mut push);
+        }
+        push
     }
 
     /// The densities of the cells, where what goes on between two of them has to go by these ([`jumps_of`]).
@@ -1134,6 +1149,7 @@ impl Simple {
         let inflows = self.breathe();
         self.adjust_outlet_targets();
         let mut src = self.prepare_sources();
+        self.see_who_sends();
         if let (Some(terms), Some(rises)) = (src.as_mut(), self.balanced_rises()) {
             // these forces are whole in the cells: what the cells get of them once more, through the faces, goes off again (per unit mass, as they are)
             let through = ways::in_cells(&self.m, &self.p, &rises);
@@ -2052,15 +2068,6 @@ impl Simple {
         let olds = self.old_flux_levels();
         let before: Vec<Option<Vec<f64>>> = olds.iter().map(|v| v.as_ref().map(|v| self.face_flux(v))).collect();
         self.m.set_points(points);
-        let after: Vec<Option<Vec<f64>>> = olds.iter().map(|v| v.as_ref().map(|v| self.face_flux(v))).collect();
-        let t = self.transient.as_mut().unwrap();
-        for (level, (b, a)) in [&mut t.flux_old, &mut t.flux_old_old].into_iter().zip(before.into_iter().zip(after)) {
-            if let (Some(fl), Some(b), Some(a)) = (level.as_mut(), b, a) {
-                for f in 0..nf {
-                    fl[f] += a[f] - b[f];
-                }
-            }
-        }
         let bdf2 = scheme == ops::TimeScheme::Bdf2 && self.u[0].old_old.is_some();
         let mm = self.motion.as_mut().unwrap();
         let prev = mm.swept_old.as_deref();
@@ -2071,6 +2078,16 @@ impl Simple {
             })
             .collect();
         mm.swept = Some(swept);
+        self.see_who_sends();
+        let after: Vec<Option<Vec<f64>>> = olds.iter().map(|v| v.as_ref().map(|v| self.face_flux(v))).collect();
+        let t = self.transient.as_mut().unwrap();
+        for (level, (b, a)) in [&mut t.flux_old, &mut t.flux_old_old].into_iter().zip(before.into_iter().zip(after)) {
+            if let (Some(fl), Some(b), Some(a)) = (level.as_mut(), b, a) {
+                for f in 0..nf {
+                    fl[f] += a[f] - b[f];
+                }
+            }
+        }
         let fc_new = self.m.mesh.face_centres().to_vec();
         let vel: Vec<V3> = fc_old.iter().zip(&fc_new).map(|(a, b)| [0, 1, 2].map(|i| (b[i] - a[i]) / dt)).collect();
         for &k in &self.moving_walls {

@@ -289,6 +289,8 @@ pub struct GpuSimple {
     /// The largest Courant number of the last iteration's flux (transient solvers).
     courant: f64,
     // plans
+    /// From which side the stream comes over each sharp edge, at the start of every iteration.
+    who_sends: Plan,
     assemble: [Plan; 2],
     /// HbyA and the flux of HbyA, and (after the transient terms of the flux, see
     /// [`GpuSimple::coefficients_plan`]) the divergence, the face coefficient and the pressure to start from.
@@ -476,6 +478,9 @@ impl GpuSimple {
         let mut ddts: Vec<(usize, Ddt)> = Vec::new();
         let mut relax_ops = Vec::new();
         let mut assemble = [Plan::new(), Plan::new()];
+        // (from which side the stream comes over each sharp edge: all that goes to the faces in an iteration goes by it)
+        let mut who_sends = Plan::new();
+        dev.see_who_sends(&mut who_sends, &u)?;
         // the momentum is carried by the volume flux, a gas's by its mass flux
         let conv_flux = gas.as_ref().map_or(&flux, |g| &g.mass).clone();
         for (lim, plan) in assemble.iter_mut().enumerate() {
@@ -880,6 +885,7 @@ impl GpuSimple {
             nu,
             tr,
             courant: 0.0,
+            who_sends,
             assemble,
             coefficients,
             coefficients_tail,
@@ -1307,10 +1313,13 @@ impl GpuSimple {
         p
     }
 
-    /// In a relaxed run in time what the fluxes have over the velocity the iteration starts from (before the assembly gives that
-    /// velocity new boundary values), and the assembly of the momentum matrices.
+    /// From which side the stream comes over the sharp edges, in a relaxed run in time what the fluxes have over the velocity the iteration starts from (before the
+    /// assembly gives that velocity new boundary values), and the assembly of the momentum matrices.
     fn momentum_plan(&self) -> Plan {
-        let mut p = self.tr.as_ref().filter(|_| self.settings.alpha_u < 1.0).map_or_else(Plan::new, |t| t.relaxed[0].clone());
+        let mut p = self.who_sends.clone();
+        if let Some(t) = self.tr.as_ref().filter(|_| self.settings.alpha_u < 1.0) {
+            p.extend(&t.relaxed[0]);
+        }
         p.extend(&self.assemble[self.limit_convection as usize]);
         p
     }

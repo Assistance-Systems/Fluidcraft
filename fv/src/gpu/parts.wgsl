@@ -162,7 +162,7 @@ fn k_given_sides(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workg
 //
 // These put a flux together component by component. p.i0 is the component and p.i4 = 1 says that the mesh has layers that bend. The two cells of a face
 // count by their shares of the way (simple/coefficient.rs). Where a layer goes over a sharp edge (grad::edges) each of them has its whole flux instead, in an array of
-// its own of two planes, and k_parts_over_edges puts out what goes out by the one and comes in by the other.
+// its own of two planes, and k_parts_over_edges puts out what the side that the stream comes from sends.
 
 // whether a velocity goes to inner face f with the slopes that are held in the cells that overreach, and HbyA by its parts
 fn by_parts(f: u32) -> bool {
@@ -249,13 +249,13 @@ fn k_parts_values(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_work
     }
 }
 
-// The flux oa where a layer goes over a sharp edge: out as the owner's velocity says and in as the neighbour's does.  ia what k_parts_values and
+// The flux oa where a layer goes over a sharp edge, by the shares ib of the owners in what comes over it (Edges::senders).  ia what k_parts_values and
 // k_parts_slopes have put in ob. One thread per inner face.
 @compute @workgroup_size(256)
 fn k_parts_over_edges(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
     let f = gid(g, nw);
     if (f >= p.n) { return; }
-    if (over_edge(f)) { oa[f] = max(ia[f], real(0)) + min(ia[p.ni + f], real(0)); }
+    if (over_edge(f)) { oa[f] = ib[f] * ia[f] + (real(1) - ib[f]) * ia[p.ni + f]; }
 }
 
 // The boundary faces' share of the flux oa.  fpat, sf; ia the boundary values, ic the conditions, id 1 on the closed faces. One thread per boundary face.

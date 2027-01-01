@@ -50,6 +50,18 @@ impl Simple {
         let fc_old = self.m.mesh.face_centres().to_vec();
         let ni_old = self.m.n_internal();
         self.m = m;
+        let bdf2 = scheme == TimeScheme::Bdf2 && self.u[0].old_old.is_some();
+        let mm = self.motion.as_mut().unwrap();
+        mm.swept_old = mm.swept_old.as_ref().map(|v| (0..nf).map(|f| from[f].map_or(0.0, |o| v[o])).collect());
+        mm.mesh_flux = (0..nf)
+            .map(|f| match (bdf2, mm.swept_old.as_deref()) {
+                (true, Some(p)) => (1.5 * swept[f] - 0.5 * p[f]) / dt,
+                _ => swept[f] / dt,
+            })
+            .collect();
+        mm.swept = Some(swept.to_vec());
+        mm.reference = self.m.mesh.points().to_vec();
+        self.see_who_sends();
         let after: Vec<Option<Vec<f64>>> = olds.iter().map(|v| v.as_ref().map(|v| self.face_flux(v))).collect();
         let now: Vec<Vec<f64>> = self.u.iter().map(|c| c.cells.clone()).collect();
         let fresh = self.face_flux(&now);
@@ -65,17 +77,6 @@ impl Simple {
                 _ => (0..nf).map(|f| from[f].map_or(fresh[f], |o| fl[o])).collect(),
             };
         }
-        let bdf2 = scheme == TimeScheme::Bdf2 && self.u[0].old_old.is_some();
-        let mm = self.motion.as_mut().unwrap();
-        mm.swept_old = mm.swept_old.as_ref().map(|v| (0..nf).map(|f| from[f].map_or(0.0, |o| v[o])).collect());
-        mm.mesh_flux = (0..nf)
-            .map(|f| match (bdf2, mm.swept_old.as_deref()) {
-                (true, Some(p)) => (1.5 * swept[f] - 0.5 * p[f]) / dt,
-                _ => swept[f] / dt,
-            })
-            .collect();
-        mm.swept = Some(swept.to_vec());
-        mm.reference = self.m.mesh.points().to_vec();
         let fc_new = self.m.mesh.face_centres();
         let vel: Vec<V3> = match wall {
             Some(w) => w.to_vec(),
@@ -114,6 +115,7 @@ impl Simple {
             t.flux_old = None;
             t.flux_old_old = None;
         }
+        self.see_who_sends();
     }
 
     /// Make the face fluxes from the cell velocities again (as [`Simple::set_velocity`] does),

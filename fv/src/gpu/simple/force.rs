@@ -4,7 +4,7 @@
 //! The pressure pushes a cell through its faces, so that what it does to one cell it takes from the next ([`crate::grad`],
 //! `through_faces`). That takes the slope of the pressure in every cell, fitted with a row along the normal of each face
 //! where nobody gives the pressure, or made of what stands on the faces in crushed stacks; the slopes held in the cells that give way; the pressure on every face; the sum over the
-//! faces; and what the faces that are not flat push aside. The kernels are in `force.wgsl`.
+//! faces; and what the faces that are not flat push aside. The kernels are in `force.wgsl`. The cells beside sharp edges come last ([`FvDevice::push_beside`]).
 //!
 //! What the pressure has on the closed sides of its own (`Simple::walls`) lies here, as every part of the iteration that asks
 //! the pressure's force asks it too.
@@ -82,7 +82,7 @@ impl GpuForce {
             let io = [(Ie, &slope.buf), (Ig, w.more.as_ref().unwrap_or(&dev.dummy)), (Oa, &out.buf)];
             step(dev.op("k_force_warped", &[Own, Nbr, Cst, Cfc, Vol, Wt, Mrk, Wpl, Wsk], &io, &[], &[w.more.is_some() as u32], n))?;
         }
-        Ok(())
+        dev.push_beside(plan, p, slope, out)
     }
 }
 
@@ -103,12 +103,19 @@ mod tests {
                 let closed = s.p.bcs[s.m.face_patch[b]] == crate::field::Bc::ZeroGradient;
                 s.walls[b] = if closed { 0.1 * x } else { 0.0 };
             }
+            s.see_who_sends();
             let want = s.net_gradient(None);
             for &prec in &precisions {
-                let dev = device_of(&ctx, &s.m, prec);
+                let mut dev = device_of(&ctx, &s.m, prec);
+                dev.attach_edges(&s.m).unwrap();
                 let (p, force) = (dev.field_from(&s.p).unwrap(), GpuForce::new(&dev, &s).unwrap());
                 let (slope, out) = (dev.cell_vector("slope").unwrap(), dev.cell_vector("force").unwrap());
-                dev.exec(|plan| force.plan(&dev, plan, &p, &slope, &out)).unwrap();
+                let u = [0, 1, 2].map(|i| dev.field_from(&s.u[i]).unwrap());
+                dev.exec(|plan| {
+                    dev.see_who_sends(plan, &u)?;
+                    force.plan(&dev, plan, &p, &slope, &out)
+                })
+                .unwrap();
                 same_vectors(&out.download_vectors().unwrap(), &want, if prec == Precision::F64 { 1e-11 } else { 1e-4 }, &format!("{name}, {prec:?}"));
                 seen |= dev.geom.marked | if dev.geom.warped.as_ref().is_some_and(|w| w.more.is_some()) { 1 << 20 } else { 0 };
             }

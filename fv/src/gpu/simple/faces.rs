@@ -59,7 +59,6 @@ struct Parts {
     layers: u32,
     /// What the owners and the neighbours send, each for itself, where a layer goes over a sharp edge (two planes of the inner faces; not used on a mesh without).
     apart: GpuArray,
-    edges: bool,
     /// The slopes of the latest velocity in the flux, from the owners and from the neighbours, times what the equations keep of it.
     latest: GpuArray,
     /// What the fluid and time bring into the cells, and a share of the diagonal, one number for every cell each.
@@ -79,7 +78,6 @@ impl ToFaces {
             How::Parts(Parts {
                 layers: u32::from(layers),
                 apart: GpuArray::new(&dev.ctx, dev.prec, "flux-over-edges", if s.m.edges().is_some() { dev.n_internal() } else { 1 }, 2)?,
-                edges: s.m.edges().is_some(),
                 latest: GpuArray::new(&dev.ctx, dev.prec, "flux-of-the-latest-slopes", dev.n_internal(), 2)?,
                 brought: dev.cell_scalar("brought-in")?,
                 share: dev.cell_scalar("share-of-hbya")?,
@@ -229,8 +227,10 @@ impl ToFaces {
         }
         match &self.how {
             How::Plain([x, y, z]) => dev.flux_of_face_planes(plan, [x, y, z], out),
-            How::Parts(parts) if parts.edges => put(plan, dev.op("k_parts_over_edges", &[Acr], &[(Ia, &parts.apart.buf), (Oa, &out.buf)], &[], &[], ni)),
-            How::Parts(_) => Ok(()),
+            How::Parts(parts) => match dev.senders() {
+                Some(senders) => put(plan, dev.op("k_parts_over_edges", &[Acr], &[(Ia, &parts.apart.buf), (Ib, &senders.buf), (Oa, &out.buf)], &[], &[], ni)),
+                None => Ok(()),
+            },
         }
     }
 
