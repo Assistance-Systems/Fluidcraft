@@ -212,7 +212,7 @@ Cases (`not-validated` but the first; the quick tier runs the smoke tests below)
 
 * [`vof-laplace-droplet`](../../validation/vof-laplace-droplet/README.md) (`partial`) — a drop at
   rest, Δp = σ/R in 2D (2σ/R in 3D), and the spurious currents (Brackbill et al. 1992; Francois
-  et al. 2006). On 5, 10, 20 and 40 cells across the radius the jump is 1.5 % high, then 1.4, 2.2
+  et al. 2006). On 5, 10, 20 and 40 cells across the radius the jump is 1.3 % high, then 1.6, 2.3
   and 2.4 % low.
 * [`vof-rising-bubble-hysing`](../../validation/vof-rising-bubble-hysing/README.md) — the
   rising bubble benchmark of Hysing et al. (2009), test cases 1 and 2: centre of mass, rise

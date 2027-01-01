@@ -330,7 +330,7 @@ resolved, and a RANS-quality grid in the boundary layers (Spalart 2001).
 * `validation/fv-les-cylinder-re3900` (Parnaudeau et al. 2008) and `validation/fv-ddes-backstep` (Driver & Seegmiller 1985) are skeletons whose quick tier runs the
   smoke tests in `fv/tests/les_des.rs`.
 * With a free surface: `validation/vof-standing-wave-viscous-decay` (exact viscous decay of a standing wave, Lamb; Chandrasekhar; Prosperetti) runs every model on a
-  laminar wave: each leaves the decay of the run without a model alone (0.04 %), but the run without a model misses the exact decay by −37 % (see
+  laminar wave: each leaves the decay of the run without a model alone (0.14 %), and with the full viscous stress at the interface that is the exact one (see
   [free-surface-des.md](free-surface-des.md)).
 
 The models' unit tests are in `fv/src/turbulence/les.rs` and `des.rs` (Smagorinsky viscosity in linear shear, WALE zero in pure shear, DDES shielding of an

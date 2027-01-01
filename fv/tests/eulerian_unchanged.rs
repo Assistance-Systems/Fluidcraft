@@ -146,8 +146,11 @@ fn fingerprints() -> [u64; 3] {
 /// cell beside a wall, a symmetry plane or an inlet takes the part of its velocity that goes across them
 /// from the fluxes (`vof_walls.rs`). The velocities moved by 0.020 m/s of 0.20 (root mean squares), 74 % of
 /// the square of that in the cells at the inlet, the pressure by 13 Pa of 1084 at most and the fraction of
-/// water by 0.035 at most.
-const BEFORE: [u64; 3] = [0x277b7e301810a78f, 0x220073d8e04a343e, 0x6dae5531e41bd269];
+/// water by 0.035 at most. And once more the same day (it was 0x6dae5531e41bd269), for the changes of 2026-12-31:
+/// the rules for the surface between water and air (`vof_faces.rs`), and what convection takes to the faces of the
+/// cells on the floor (`vof_walls.rs`). The velocities moved by 0.027 m/s, the pressure by 28 Pa at most and the
+/// fraction of water by 0.069 at most.
+const BEFORE: [u64; 3] = [0x277b7e301810a78f, 0x220073d8e04a343e, 0xc16770c644b529c9];
 
 #[test]
 fn runs_without_the_eulerian_model_are_unchanged_bit_for_bit() {

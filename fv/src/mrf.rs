@@ -353,6 +353,36 @@ pub fn frame_flux(m: &FvMesh, spin: &Spin, inside: &[bool], turning: &[bool]) ->
     (flux, defect)
 }
 
+/// How fast the frame's `flux` ([`frame_flux`]) goes round the axis in each of `cells`, over how fast the frame does: 1 in cells of plane
+/// faces, but for those along a zone's surface that the mesh follows in steps. There the corrected flux goes past the corners, and the
+/// frame's force has to go by it ([`crate::vof::rotation`]).
+pub(crate) fn rates(m: &FvMesh, spin: &Spin, cells: &[usize], flux: &[f64]) -> Vec<f64> {
+    let (cc, fc, sf) = (m.mesh.cell_centres(), m.mesh.face_centres(), m.mesh.face_areas());
+    // the mean velocity in a cell, times its volume, of what goes through its faces and makes up for itself: the sum of flux times the way to the face. Of `flux`, and of the
+    // frame's own
+    let mut mean = vec![[[0.0; 3]; 2]; m.n_cells()];
+    for f in 0..m.mesh.n_faces() {
+        let through = [flux[f], dot(spin.velocity(fc[f]), sf[f])];
+        let sides = [Some((m.mesh.owner()[f], 1.0)), m.mesh.neighbour().get(f).map(|c| (*c, -1.0))];
+        for (c, out) in sides.into_iter().flatten() {
+            let at = m.mesh.face_centre_seen_by(f, c);
+            for (mean, through) in mean[c].iter_mut().zip(through) {
+                (0..3).for_each(|i| mean[i] += out * through * (at[i] - cc[c][i]));
+            }
+        }
+    }
+    let rate = |c: &usize| {
+        let [corrected, own] = mean[*c];
+        let square = dot(own, own);
+        if square > 0.0 {
+            dot(corrected, own) / square
+        } else {
+            1.0
+        }
+    };
+    cells.iter().map(rate).collect()
+}
+
 /// The case boundary of mesh patch `patch` in region `reg`, as the solver binds them (by name,
 /// or by a surface it lists).
 fn boundary_of<'a>(reg: &'a Region, patch: &str) -> Option<&'a Boundary> {

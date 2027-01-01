@@ -37,6 +37,10 @@ pub struct PorousFacts {
     pub twine_re: Option<f64>,
     /// The zone as the case has it (without provenance), for fixes (`zone.set`).
     pub zone_json: serde_json::Value,
+    /// The run has a free surface: its solver puts the resistance on the cells' faces, and no
+    /// part of the pressure drop is lost where the resistance jumps.
+    #[serde(default)]
+    pub free_surface: bool,
     /// The solver of the case when it does not include porous zones and nets ("the density-based
     /// solver"); None when the zone acts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -94,7 +98,9 @@ pub(crate) fn rules(f: &Facts, v: &mut Vec<Issue>) {
             screen_range(p, v);
         } else {
             units(p, v);
-            cell_loss(p, v);
+            if !p.free_surface {
+                cell_loss(p, v);
+            }
         }
         if steady && !p.net {
             if let Some(k) = p.loss.filter(|k| *k > RESISTIVE) {
@@ -144,7 +150,8 @@ fn cells_across(p: &PorousFacts, v: &mut Vec<Issue>) {
 /// the dynamic pressures per cell, is fitted to the pressure difference across a uniform zone
 /// in a channel (validation/fv-packed-bed-ergun): 0.4 cells at λ = 0.5, 1 at λ = 2, 1.5 at λ = 8;
 /// the zone's reported pressure drop (power over flow rate) misses a little less (1.2 cells at
-/// λ = 8).
+/// λ = 8). The free-surface solver has the resistance on the faces and loses nothing
+/// (fv/tests/vof_filters.rs).
 fn cell_loss(p: &PorousFacts, v: &mut Vec<Issue>) {
     let (Some(loss), Some(across), Some(cell)) = (p.loss, p.across, p.cell) else { return };
     if !(across > 0.0 && cell > 0.0) {

@@ -121,9 +121,9 @@ The [changelog](CHANGELOG.md) has the rest.
 **Alpha.** FluidCraft works end to end, but it is young: expect rough edges, missing features
 and changes to the case file format. Bug reports are very welcome.
 
-**What has been checked.** The [catalogue](validation/README.md) lists 254 cases. Of these, 77 are
+**What has been checked.** The [catalogue](validation/README.md) lists 254 cases. Of these, 78 are
 verified against exact or manufactured solutions, 27 are validated against published data,
-46 are partial matches and 104 await validation or miss their targets.
+45 are partial matches and 104 await validation or miss their targets.
 [VALIDATION.md](VALIDATION.md) reports the results and the misses.
 
 **Written by AI: do not trust it, test it.** The code was written by AI agents directed by one
@@ -205,9 +205,9 @@ checked in an example, not yet a case that `cargo xtask validate` reruns.
 | Taylor's vortices between a shaft and its casing (Jones; Moser et al.; Marcus) | FV, laminar, a wall that turns, rotational periodic slice | Speed of the rings within 0.4 % (1.6 % just above the threshold), torque within 0.2 % | Validated |
 | Disk turning in a closed casing (Daily & Nece) | FV RANS, SST | Torque −1 to +7 % at Re 10⁶–10⁷, four gaps | Validated |
 | Supersonic flow: shock tube (Sod), oblique shock at Mach 2, bow shock on a cylinder at Mach 3 (Billig) | FV, density-based | Exact shock relations within 0.02 %; stagnation pressure within 0.6 % and temperature within 0.2 %; stand-off of the bow shock 7.5 % beyond Billig's correlation | Partial |
-| Dam break (Martin & Moyce) | FV, VOF | Water front within 4–5 % (time origin fitted, as in the paper) | Validated |
-| Wedge water entry, 30° (Zhao & Faltinsen) | FV, VOF | Peak pressure and force within 10 % on three grids | Validated |
-| Wedge drop tests (Zhao, Faltinsen & Aarsnes; TalTech 3D wedge) | FV, VOF, motion | Force and keel pressure rise with the measured shape and timing, but peaks are too high (1.7 to 1.8 times the measured force in the 2D drop) | Partial |
+| Dam break (Martin & Moyce) | FV, VOF | Water front within 4 % over the first four column widths, and at most 8 % ahead over fourteen (time origin fitted, as in the paper) | Validated |
+| Wedge water entry, 30° (Zhao & Faltinsen) | FV, VOF | Peak pressure within 5 % and force within 3 % on three grids | Validated |
+| Wedge drop tests (Zhao, Faltinsen & Aarsnes; TalTech 3D wedge) | FV, VOF, motion | Force and keel pressure rise with the measured shape and timing, but peaks are too high (1.4 to 1.5 times the measured force in the 2D drop) | Partial |
 | Single impacts (Chung & Ooi, Tests 1–2) | DEM | Contact time, largest overlap and force within 0.01 % of Hertz for four materials; the paper's Tests 3–8 not run as it sets them | Partial |
 | Silo discharge (Beverloo) | DEM | 55 125 spheres: fitted C = 0.591 and k = 1.83, inside the literature's range; flow rates 7–19 % below the central curve | Partial |
 | Fluidised bed (Ergun; Wen & Yu) | FV with DEM | Fluidises at 3.0 times Ergun's velocity, because the flow equations carry no volume fraction yet; momentum conserved to 0.2 % | Not yet |

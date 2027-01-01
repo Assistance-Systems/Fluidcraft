@@ -1809,7 +1809,7 @@ a panels object whose panels would make more is left out, and the run says so. T
 the panels with the highest peaks, with the time of the peak, its 10–90 % rise time and the
 wetted area then, and warns when the time steps or the mesh do not resolve the worst peak or the
 record misses part of the run. Slamming is not validated either (in the wedge drop test the peak
-force is 1.7 to 1.8 times the measurement), so the panel pressures are for information only.
+force is 1.4 to 1.5 times the measurement), so the panel pressures are for information only.
 
 ## What the lattice Boltzmann solver does
 
@@ -1895,6 +1895,11 @@ and leaves at the other, with air above it:
   stream passes through it and the water stays. A pressure outlet has the same pressure from top to
   bottom, and the water that stands against it runs out: that suits an edge the water falls over, or
   the open air at the top.
+* A stream that runs into something standing on its bed (a flood wave against a house, a dam break
+  against a wall) wants a turbulence model and a few thin cells along the bed, the first of them at
+  y⁺ up to about 200. The bed slows down the lowest of the stream, and that makes the pool of slow
+  water in front of the house. Without the pool the stream turns up along the wall, and the pressure
+  on it falls off upwards about twice as fast as it should.
 
 Such a run starts with the stream in it. Wave damping zones hold the water level and let the stream
 pass. The check before the run warns when water comes in above the calm water, when an outlet drains

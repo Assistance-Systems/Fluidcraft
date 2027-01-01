@@ -219,7 +219,7 @@
 //!
 //! The kernels name their buffers by *role* (the owner array, the face areas, the first input, ...):
 //! each role has one binding number and a kernel's layout holds only the roles it uses, so no
-//! kernel binds more than 13 storage buffers. The device's limit per stage (the adapter's own
+//! kernel binds more than 15 arrays, in 19 storage buffers (a face vector takes one for each of its planes). The device's limit per stage (the adapter's own
 //! limits are requested; the WebGPU default of 8 would be too few) is checked when a pipeline is
 //! made, with an error that names the kernel.
 //!
@@ -266,8 +266,8 @@
 //! pressure boundary, the turbulence models but k-ω SST, and level gravity without its module), uploads the mesh
 //! and the state ([`GpuTwoPhase::load`]), and [`GpuTwoPhase::to_host`] brings the state back, so a run can go from the CPU to the
 //! device and back at any step (BDF2's previous level and the mass-error monitor go with it). The gravity flux is
-//! [`GravityFlux`]: `Plain` (the CPU's with `Settings::level_gravity` off) or `Level`, the level potential of a free
-//! surface from a module that implements [`LevelGravityPlan`] (`GpuLevelGravity`; [`GpuTwoPhaseOptions::level_gravity`]
+//! [`GravityFlux`]: `Plain` (the CPU's with `Settings::level_gravity` off) or `Level`, with the water level in
+//! its cell, from a module that implements [`LevelGravityPlan`] (`GpuLevelGravity`; [`GpuTwoPhaseOptions::level_gravity`]
 //! makes it for a case with the setting on, which is refused without it).
 //!
 //! A step is one submission and one read-back for the phase fraction (the old levels, the Courant numbers, the boundary
@@ -390,19 +390,16 @@
 //! # The level gravity flux (work package 6c1)
 //!
 //! [`GpuLevelGravity`] is the CPU's `TwoPhase::level_gravity_flux` on the device: for every cut cell
-//! (`1e-10 < α < 1 − 1e-10`) the local level of the horizontal plane that holds the water of the cell and of its face
-//! neighbours above and below (`cut_level` and [`group_level`](crate::vof::init::group_level): regula falsi with the
-//! Illinois step on the water volume, every cell of the group clipped exactly by the plane, on any cell shape), then on
-//! every internal face the flux `(Φ_n − Φ_o) |S|²/(d·S) rAUf` of the hydrostatic potentials of the two cells for the face's
-//! level (the mean of the cut cells' levels, or the α = ½ crossing between the centres). Two kernels, `k_lg_level` (the
+//! (`1e-10 < α < 1 − 1e-10`) how high its water stands when it lies still at the bottom of the cell
+//! ([`group_level`](crate::vof::init::group_level) of the one cell: regula falsi with the Illinois step, the cell clipped
+//! exactly by the plane, on any cell shape), then on every internal face the weight between the two centres, each half of the
+//! way in its own cell, as a flux. Two kernels, `k_lg_level` (the
 //! cut cells of a workgroup are gathered into its first threads by a scan in shared memory: no atomics, and a thin
 //! free surface through a large mesh does not leave warps running for one cell in thirty) and `k_lg_face`, encoded into
 //! the caller's command encoder ([`GpuLevelGravity::plan`]) or as a [`Plan`] to append ([`GpuLevelGravity::steps`]):
-//! no submission, no read-back, the bind groups made once per set of buffers. The groups, the cells' height ranges and
+//! no submission, no read-back, the bind groups made once per set of buffers. The cells' height ranges and
 //! the volumes of the tetrahedra the clipping decomposes each cell into are made on the host once per mesh (the device
-//! holds no points). A group lives in private arrays of at most [`LEVEL_MAX_GROUP`] distinct cells: a mesh with a larger
-//! one is refused by naming the cell. Not on the device: overset (frozen) cells, which the CPU's `cut_level` treats
-//! as boundaries; gravity zero (use the plain gravity flux). The tests (`gpu_levelgrav`) compare the flux with the
+//! holds no points). Not on the device: gravity zero (use the plain gravity flux). The tests (`gpu_levelgrav`) compare the flux with the
 //! CPU's on flat, tilted, curved and slotted surfaces and noisy fields over hexahedra (uniform, graded, skewed,
 //! rotated), tetrahedra, polyhedra and prisms with gravity along an axis and tilted: 3e-15 of the largest face flux in
 //! 64-bit numbers, 5e-7 in 32-bit numbers; a flat surface gives every cut cell its plane's height (1e-14 of a cell
@@ -581,8 +578,8 @@
 //!   `k_tp_psrc` reads the base). The numbers are the same ones.
 //! - The k and ω equations assembled two matrices of zero, upwind convection and Laplacian only for their boundary source:
 //!   [`FvDevice::plain_boundary_source`] (`k_plain_src`) makes that source in one dispatch, the same numbers.
-//! - The force reconstruction (`k_tp_recon_i`) reads the faces' areas and the inverse of the cells' matrices it kept, and the
-//!   forces after turbulence reuse the model's velocity gradients (the same inputs).
+//! - The reconstruction of what the cells gain (`k_tp_recon_i`) reads the inverse of the cells' matrices it kept, but for the cells that the
+//!   surface cuts, whose matrix follows the water in them, and the forces after turbulence reuse the model's velocity gradients (the same inputs).
 //!
 //! The counts of the plans of a profiled step (kernel dispatches, then the modelled MiB), before and after, on a software
 //! device (nothing here was timed on a real card):
@@ -605,9 +602,9 @@
 //! Counted and not done:
 //! - The three momentum components share their off-diagonals and, where the conditions are the same, the diagonal: about
 //!   4 % of the bytes, for an assembly that would then differ by component; not done.
-//! - The kernels of the correctors that bind many arrays (`k_tp_hbya`, `k_tp_askew`, `k_tp_ddtcorr`) are held to the 13
-//!   storage buffers a stage may bind: `k_tp_ddtcorr` binds 13, and one kernel for the three components of `k_tp_hbya`
-//!   needs more than a stage has.
+//! - The kernels of the correctors that bind many arrays (`k_tp_hbya`, `k_tp_push`, `k_tp_ddtcorr`) are held to about the 13
+//!   arrays of the others: `k_tp_ddtcorr` binds 13, and `k_tp_push` and `k_tp_walls` 15, and one kernel for the three components of
+//!   `k_tp_hbya` needs far more.
 //! - The kept inverse for the phase fraction's gradient (`k_a_grad`, 3 calls, 45 MiB) was tried and left out: it needs the
 //!   boundary values in a dispatch of its own, which makes 7 dispatches a sub-step where `gpu_alpha` counts 6, for the matrix
 //!   it saves.
@@ -1626,6 +1623,7 @@ mod geom;
 mod kernels;
 mod krylov;
 mod ke;
+mod leaning;
 mod les;
 mod levelgrav;
 mod mesh;
@@ -1651,7 +1649,7 @@ pub use geom::{coupled_check, geom_key, GeomKey, GpuGeom};
 pub use kernels::{slot, Kernels, N_SCALARS};
 pub use krylov::DeviceMethod;
 pub use les::GpuLes;
-pub use levelgrav::{AsBuf, GpuLevelGravity, MAX_GROUP as LEVEL_MAX_GROUP};
+pub use levelgrav::{AsBuf, GpuLevelGravity};
 pub use mesh::{mesh_key, Chunk, GpuMesh, MeshKey};
 pub use ke::GpuKe;
 pub use sa::GpuSa;

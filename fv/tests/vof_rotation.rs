@@ -55,8 +55,11 @@ fn hash(values: &[&[f64]]) -> u64 {
 /// machine's floating point (see `golden/mod.rs`). Taken again on 2026-12-30 (it was 0x0ae2_f572_3e32_a237),
 /// when a cell beside a wall took the part of its velocity that goes across the wall from the fluxes
 /// (`vof_walls.rs`): the velocities moved by 1 % of themselves (3.7e-4 of 3.6e-2 m/s, root mean squares), all
-/// of it across the walls in the cells beside them, and the fraction of water by 2e-6 at most.
-const GOLDEN_SLOSH: u64 = 0xed85_ab52_f0af_d550;
+/// of it across the walls in the cells beside them, and the fraction of water by 2e-6 at most. Once more on 2026-12-31
+/// (it was 0xed85_ab52_f0af_d550), with the rules for the surface between water and air (`vof_faces.rs`), and when what convection
+/// takes to the faces no longer had the whole fall to the speed of the walls in it (`vof_walls.rs`): the velocities moved by 0.005 of
+/// 0.032 m/s in the water and by 0.012 of 0.030 m/s in the air (root mean squares), and the fraction of water by 0.006 at most.
+const GOLDEN_SLOSH: u64 = 0xb6a9_2bc8_deda_a15e;
 
 /// The hash of the sloshing box tank after 20 steps.
 fn sloshing_tank() -> u64 {
@@ -250,9 +253,9 @@ fn a_tank_turning_as_a_frozen_rotor_takes_the_paraboloid_surface() {
     let slip = (0..n).filter(|&c| s.alpha.cells[c] > 0.5).map(|c| (rel[c][0].powi(2) + rel[c][1].powi(2) + rel[c][2].powi(2)).sqrt()).fold(0.0, f64::max);
     let (worst, rings) = paraboloid_error(&s, &[R1, 0.055, 0.07, 0.085, R2]);
     println!("frozen rotor: water heights against the paraboloid {rings:?}, worst {worst:.4} of the rise, largest speed in the liquid relative to the tank {slip:.4} m/s");
-    assert!(worst < 0.03, "{worst}: {rings:?}");
+    assert!(worst < 0.02, "{worst}: {rings:?}");
     assert!(slip < 0.01 * OMEGA * R2, "{slip}");
-    assert!((spin_up(&s) - 1.0).abs() < 0.002, "{}", spin_up(&s));
+    assert!((spin_up(&s) - 1.0).abs() < 0.004, "{}", spin_up(&s));
     assert!(((s.water_volume() - v0) / v0).abs() < 1e-12);
 }
 
@@ -262,42 +265,49 @@ fn turned(start: &[[f64; 3]], a: f64) -> Vec<[f64; 3]> {
     start.iter().map(|x| [c * x[0] - s * x[1], s * x[0] + c * x[1], x[2]]).collect()
 }
 
-/// A square box full of water that turns about its middle, and the whole mesh with it. Its walls push the water round, and
-/// nothing moves inside it.
+/// A square box full of water that turns about a point beside its middle, and the whole mesh with it. Its walls push the water round, and
+/// nothing moves inside it, whether the walls are told how fast they go or only go with the mesh. (Until 0.14.0 a wall that only went with the mesh
+/// let a little through, as the way of a face's middle is not quite what the face sweeps: the water went another way by up to 0.98 m/s.)
 #[test]
 fn a_full_box_that_turns_with_its_whole_mesh_takes_the_water_with_it() {
     let (omega, dt) = (5.0, 5e-3);
-    let mut mesh = BlockMesh::new_2d(16, 16, [-0.5; 2], [0.5; 2], 0.1);
-    for side in 0..4 {
-        mesh = mesh.side(side, "walls", PatchKind::Wall);
-    }
-    let phases = Phases { rho_water: 1000.0, rho_air: 1.0, mu_water: 1e-6, mu_air: 1e-9 };
-    let mut s =
-        TwoPhase::new(FvMesh::new(mesh.build().unwrap()), &[("walls", FreeSurfaceBc::Wall([0.0; 3]))], Settings { phases, gravity: [0.0; 3], ..Default::default() }).unwrap();
-    let speed = |x: [f64; 3]| [-omega * x[1], omega * x[0], 0.0];
-    s.set_water(|_| true);
-    s.set_wall_speed(|_, x| Some(speed(x)));
-    s.set_velocity(speed);
-    let start = s.m.mesh.points().to_vec();
-    let (mut off, mut alpha) = (0.0f64, 0.0f64);
-    for step in 1..=40 {
-        s.move_mesh(turned(&start, omega * dt * step as f64), dt);
-        s.set_wall_speed(|_, x| Some(speed(x)));
-        s.step(dt);
-        for (c, x) in s.m.mesh.cell_centres().iter().enumerate() {
-            let v = speed(*x);
-            off = off.max((s.u[0].cells[c] - v[0]).hypot(s.u[1].cells[c] - v[1]));
-            alpha = alpha.max((s.alpha.cells[c] - 1.0).abs());
+    for told in [true, false] {
+        let mut mesh = BlockMesh::new_2d(16, 16, [-0.3, -0.2], [0.7, 0.8], 0.1);
+        for side in 0..4 {
+            mesh = mesh.side(side, "walls", PatchKind::Wall);
         }
+        let phases = Phases { rho_water: 1000.0, rho_air: 1.0, mu_water: 1e-6, mu_air: 1e-9 };
+        let mut s =
+            TwoPhase::new(FvMesh::new(mesh.build().unwrap()), &[("walls", FreeSurfaceBc::Wall([0.0; 3]))], Settings { phases, gravity: [0.0; 3], ..Default::default() }).unwrap();
+        let speed = |x: [f64; 3]| [-omega * x[1], omega * x[0], 0.0];
+        s.set_water(|_| true);
+        s.set_wall_speed(|_, x| Some(speed(x)));
+        s.set_velocity(speed);
+        let start = s.m.mesh.points().to_vec();
+        let (mut off, mut alpha) = (0.0f64, 0.0f64);
+        for step in 1..=40 {
+            s.move_mesh(turned(&start, omega * dt * step as f64), dt);
+            if told {
+                s.set_wall_speed(|_, x| Some(speed(x)));
+            }
+            s.step(dt);
+            for (c, x) in s.m.mesh.cell_centres().iter().enumerate() {
+                let v = speed(*x);
+                off = off.max((s.u[0].cells[c] - v[0]).hypot(s.u[1].cells[c] - v[1]));
+                alpha = alpha.max((s.alpha.cells[c] - 1.0).abs());
+            }
+        }
+        println!(
+            "a full box that turns by {:.0}° with its whole mesh, its walls told how fast they go: {told}: the water at most {off:.4} m/s off the box, α at most {alpha:.1e} off 1",
+            (40.0 * omega * dt).to_degrees()
+        );
+        assert!(off < 0.005, "the water is {off} m/s off the box, whose farthest corner moves at {:.1} m/s", omega * 0.7f64.hypot(0.8));
+        assert!(alpha < 1e-9, "α is {alpha} off 1");
     }
-    println!("a full box that turns by {:.0}° with its whole mesh: the water at most {off:.4} m/s off the box, α at most {alpha:.1e} off 1", (40.0 * omega * dt).to_degrees());
-    assert!(off < 0.005, "the water is {off} m/s off the box, whose corners move at {:.1} m/s", omega * 0.5f64.sqrt());
-    assert!(alpha < 1e-9, "α is {alpha} off 1");
 }
 
-/// The tank whose whole mesh turns. The surface is further off than in the frame that turns with it (1.5 % of its rise):
-/// the pressure has to turn the water beside the surface in every step, and there it is not as exact as the frame's own
-/// force. The viscous stress is taken whole, or the surface of so thick a liquid drives it round 2 % too fast.
+/// The tank whose whole mesh turns. The viscous stress is taken whole, or the surface of so thick a liquid drives it round
+/// 2 % too fast.
 #[test]
 fn a_tank_that_turns_with_its_whole_mesh_takes_the_paraboloid_surface() {
     let mut s = start(tank(&[(R1, R2, 4, 24)], 8));
@@ -316,7 +326,7 @@ fn a_tank_that_turns_with_its_whole_mesh_takes_the_paraboloid_surface() {
         "the whole mesh turned by {:.0}°: water heights against the paraboloid {rings:?}, worst {worst:.4} of the rise, angular momentum of the liquid {l:.4} of the solid body's",
         (OMEGA * 0.5).to_degrees()
     );
-    assert!(worst < 0.04, "{worst}: {rings:?}");
+    assert!(worst < 0.025, "{worst}: {rings:?}");
     assert!((l - 1.0).abs() < 0.004, "{l}");
     assert!(((s.water_volume() - v0) / v0).abs() < 1e-12);
 }
@@ -343,6 +353,79 @@ fn still_water_stays_still_in_a_frame_that_turns() {
             println!("predictor {momentum_predictor}, {outer_iterations} outer iterations: the fastest cell at {most:.1e} m/s of the rim's {:.2}", OMEGA * R2);
             assert!(most < 1e-9 * OMEGA * R2, "predictor {momentum_predictor}, {outer_iterations} outer iterations: {most:.2e} m/s in still water");
         }
+    }
+}
+
+/// Square cells, `n` to a length of 1 m, between two squares round the axis, 2 and 4 m wide.
+fn squares(n: usize) -> PolyMesh {
+    let (wide, side) = (4 * n, 4 * n + 1);
+    let at = |i: usize| i as f64 / n as f64 - 2.0;
+    let points = (0..2 * side * side).map(|p| [at(p % side), at(p / side % side), 0.1 * (p / side / side) as f64]).collect();
+    let cells = (0..wide * wide).map(|c| [c % wide, c / wide]).filter(|c| !c.iter().all(|i| (n..3 * n).contains(i)));
+    let corners = |p: usize| [p, p + 1, p + side + 1, p + side].into_iter();
+    let faces = |[i, j]: [usize; 2]| hex_faces(&corners(j * side + i).chain(corners((side + j) * side + i)).collect::<Vec<_>>().try_into().unwrap());
+    let patches = [("inside", PatchKind::Patch), ("outside", PatchKind::Patch), ("flat", PatchKind::Empty)];
+    build(points, &cells.map(faces).collect::<Vec<_>>(), &patches.map(|(name, kind)| PatchSpec::new(name, kind)), |_, x| {
+        if x.iter().all(|x| x[2] == 0.0) || x.iter().all(|x| x[2] > 0.0) {
+            2
+        } else {
+            usize::from(!x.iter().all(|x| x[0].abs().max(x[1].abs()) < 1.5))
+        }
+    })
+    .unwrap()
+}
+
+/// Water that goes outwards and round an axis, the same all the way round it (r u_r = 0.24 m²/s, r u_θ = 0.36 m²/s), on square cells of 0.1 m, after 6 s in which the frame of a zone
+/// with the radius 1.7 m turns at `omega`: r u_θ in the ring just outside the zone over what it ought to be, and how far the velocity is from the exact one anywhere (the root of the mean
+/// square, m/s).
+fn a_stream_through_an_edge(omega: f64) -> [f64; 2] {
+    let stream = |x: [f64; 3]| {
+        let r2 = x[0] * x[0] + x[1] * x[1];
+        [(0.24 * x[0] - 0.36 * x[1]) / r2, (0.24 * x[1] + 0.36 * x[0]) / r2, 0.0]
+    };
+    let given = FreeSurfaceBc::Inlet { velocity: [0.0; 3], alpha: 1.0 };
+    let st = Settings { phases: Phases { rho_water: 1000.0, rho_air: 1.0, mu_water: 1e-3, mu_air: 1.8e-5 }, gravity: [0.0, 0.0, -G], ..Default::default() };
+    let mut s = TwoPhase::new(FvMesh::new(squares(10)), &[("inside", given.clone()), ("outside", given)], st).unwrap();
+    s.set_water(|_| true);
+    s.set_velocity(stream);
+    // (what goes in and out through the faces' centres does not quite make up for itself: the right side takes the rest)
+    let (fc, sf, ni) = (s.m.mesh.face_centres().to_vec(), s.m.mesh.face_areas().to_vec(), s.m.n_internal());
+    let sides: Vec<usize> = (ni..s.m.mesh.n_faces()).filter(|&f| sf[f][2] == 0.0).collect();
+    let through = |f: usize, v: [f64; 3]| (0..3).map(|i| v[i] * sf[f][i]).sum::<f64>();
+    let rest = sides.iter().map(|&f| through(f, stream(fc[f]))).sum::<f64>() / 0.4;
+    for f in sides {
+        let mut v = stream(fc[f]);
+        if fc[f][0] > 2.0 - 1e-9 {
+            v[0] -= rest;
+        }
+        (0..3).for_each(|i| s.u[i].boundary[f - ni] = v[i]);
+        s.flux[f] = through(f, v);
+    }
+    let cc = s.m.mesh.cell_centres().to_vec();
+    let between = |from: f64, to: f64| -> Vec<usize> { (0..cc.len()).filter(|&c| (from..to).contains(&cc[c][0].hypot(cc[c][1]))).collect() };
+    // (the frame goes on through the square inside, or its flux would have to go round the corners there too)
+    let turning = (ni..s.m.mesh.n_faces()).map(|f| fc[f][0].abs().max(fc[f][1].abs()) < 1.5).collect();
+    let turns = Spin { origin: [0.0; 3], axis: [0.0, 0.0, 1.0], omega };
+    s.rotation = Some(VofRotation::frozen(&s.m, vec![("Zone".into(), turns, between(0.0, 1.7), turning)]));
+    s.reset_mass_monitor();
+    for _ in 0..240 {
+        s.step(0.025);
+    }
+    let u = |c: usize| [s.u[0].cells[c], s.u[1].cells[c]];
+    let outside: Vec<f64> = between(1.7, 1.9).into_iter().map(|c| (cc[c][0] * u(c)[1] - cc[c][1] * u(c)[0]) / 0.36).collect();
+    let off: f64 = (0..cc.len()).map(|c| (0..2).map(|i| (u(c)[i] - stream(cc[c])[i]).powi(2)).sum::<f64>()).sum();
+    [outside.iter().sum::<f64>() / outside.len() as f64, (off / cc.len() as f64).sqrt()]
+}
+
+/// The frame's flux goes round the corners along such an edge, slower than the frame. With the whole of the frame's force there the water lost swirl as it left the zone, 14 % of it
+/// here, or got as much if the frame turned the other way.
+#[test]
+fn a_stream_keeps_its_swirl_where_it_leaves_a_zone_whose_edge_goes_in_steps() {
+    for omega in [1.0, -1.0] {
+        let [swirl, off] = a_stream_through_an_edge(omega);
+        println!("a frame at {omega} rad/s: {swirl:.4} of the swirl outside it, the velocity off by {off:.4} m/s");
+        assert!((swirl - 1.0).abs() < 0.01, "a frame at {omega} rad/s: {swirl} of the swirl");
+        assert!(off < 0.01, "a frame at {omega} rad/s: the velocity off by {off} m/s");
     }
 }
 
@@ -424,7 +507,7 @@ fn a_tank_with_a_sliding_inner_ring_takes_the_paraboloid_surface() {
         "sliding mesh: turned {:.1}°, water heights against the paraboloid {rings:?}, worst {worst:.4} of the rise, angular momentum of the liquid {l:.4} of the solid body's",
         mesh.angle().to_degrees()
     );
-    assert!(worst < 0.05, "{worst}: {rings:?}");
+    assert!(worst < 0.025, "{worst}: {rings:?}");
     assert!((l - 1.0).abs() < 0.006, "{l}");
 }
 

@@ -96,6 +96,11 @@ From one answer to a choice: runs side by side, studies of any number in the cas
 - **A momentum predictor in a free-surface run with a rotating zone has the whole force of the frame.** It had the centrifugal force without the
   Coriolis force, so still water in a frame that turns ran at 3 % of the rim's speed, and a stirrer in long time steps took a quarter too much
   power. Only programs that use the library and switch `Settings::momentum_predictor` on meet this: no case does.
+- **Water that leaves a rotating zone keeps its swirl, with a free surface.** Where the mesh follows the zone's edge in steps, as every automatic
+  mesh does, the force of a frozen rotor's frame in the outermost cells was larger than what its flux carries away there. Water that went out
+  through the edge of an empty zone lost 14 % of its swirl on cells of a seventeenth of the zone's radius and 7 % on cells half as large, and
+  gained as much where the frame turned the other way. Now it keeps it to 0.6 %. Grids of plane faces that
+  follow the edge give what they did.
 - **A propeller disk on its blade elements loses lift at the tips as Glauert meant it.** Prandtl's factor multiplied the whole force there. That
   kept the direction of the disk's flow and lost the drag, so a wind turbine took too much power: NTNU's model turbine 8 % at its design point,
   17 % at a third more speed and 43 % at two thirds more. Now the blades near the tips meet more of what their own lift induces, and it is
@@ -118,6 +123,56 @@ From one answer to a choice: runs side by side, studies of any number in the cas
   with the body, the flow of the step before the last stayed on the faces as they had been. Water in a full box that turned by 57° with its whole
   mesh came 1.3 m/s out of step with the box, and cells held up to 38 % too much or too little of it. Now it stays within 1.4 mm/s. The faster a
   body turned, the more it met; bodies that only rise and sink never did.
+- **Water that meets air gets the push that it should.** Between a cell of water and one of air the solver took the way between their centres as
+  if all of it were air. The last cell of water got about half of its push, and the pressure in the water was that of a surface half a cell off.
+  Waves lost height and ran too fast, steep vortices went flat, and a body that hits water met too much force. Now water and air count with
+  their share of the way each, also inside a cell that the surface cuts, whose water lies at one end. Regular waves along a tank with 50 cells per wavelength lose 3 % of their height instead of 6.5, and a standing wave
+  on 64 cells dies out at a ninth of the rate. The force on a wedge that enters water at constant speed is within 3 % of the exact one on 60 to 180 cells
+  a side (before 4 to 6 % over it), and the wedge of the drop test meets the force that theory gives a wedge without ends, to
+  within 1 % (before 2 to 3 % over it). Every run with a free surface moves, on the graphics card too.
+- **Spray and thin films fall, and bubbles rise.** Water spread thinly in the air had no weight: in cells that held a tenth of water it hung where it was, and
+  with a third it fell at two thirds of its speed. The solver weighed it from a level plane through a cell and its neighbours above and below, which
+  lies below every centre there. Now the water of each cell lies at the bottom of that cell. Spray falls with 97 to 100 % of its
+  weight, and air that is stirred into water comes out of it again: a basin that filled through an open side kept 3 cm of it for good. Still
+  water stays as still as before, on cells that lean too.
+- **The waves of a thick liquid die out at the right rate with the full viscous stress at the surface.** With that option on, a standing wave died out
+  10 % too slowly on fine cells, because a cell on the surface took the slip between liquid and gas for a shear. Now it is within 1.7 % of
+  the exact answer on 16 to 128 cells per wavelength. Runs without the option do not change by this.
+- **A very thick liquid over very thin cells is no longer lost.** A dam of a liquid of 100 Pa·s on a slippery floor with cells a tenth of a millimetre high ran
+  away within six steps. The way between liquid and gas, above, was the cause. Now it spreads as it does without those cells, to within 2 %.
+- **A thick liquid stays still in cells much higher than they are wide.** In long steps, in such cells as the wedges round a shaft, oil of 1 Pa·s that
+  stands still under an open side was thrown about: in cells 0.1 mm wide and 9 mm high the smallest disturbance grew fivefold in every step, and the run
+  was lost. The same went for a thick liquid with bubbles or drops in it under an outlet. Now what little moves dies out. Water and other thin liquids
+  were never touched by this.
+- **A jet of oil beside very thin cells goes on as it should.** The thin layers at the walls of a nozzle end on a wall where the mesh takes them on into the
+  jet. Beside cells 10 µm thin a jet of oil of 1 m/s was thrown about at 5 m/s, and the run was lost where those cells lean. Now it stays under 1.2 m/s.
+  Water and other thin liquids were never touched by this.
+- **Water keeps its speed along walls that its cells lean on.** The push of a wall came out short, or too large, where the sides of the cells beside it do not
+  stand square to it, and beside polygons. A whirl round a shaft, on cells that lean by 30°, lost a third of its speed at the shaft in a twentieth of
+  a second, and is now within 3 %. Water in a box that is pushed goes with the box to within half a per cent on every shape of cell.
+- **A tank that turns with its mesh keeps its water.** This is for programs that use the solver as a library, and only tell a tank with a free surface to go with
+  its mesh. Where such a wall turns it let a little through, and in a full box that turns at 5.3 m/s in its farthest corner the water went up to 1 m/s another way
+  than the box. Now it stays within 2 mm/s. Runs from a project tell their walls how fast they go, and never had this.
+- **Water that leaves through a side with a given speed takes its own speed with it.** A stream that goes along that side, where the side says nothing of
+  it, piled up in the last row of cells and went five times as fast there. And where the speed at an inlet grows, as with a wave maker or a gust, the
+  first cells keep pace with it: they got half of the gain.
+- **Water that rises from a floor, or falls along a wall, keeps its own speed.** A wall holds back a layer of water that is far thinner than most cells, but the
+  solver took the wall's own speed for the slope of the flow in the whole cell beside it. What left through the top of that cell got half as much speed again. Where
+  water meets a wall head on, the cells along the wall were 22 % of the stream's speed off; now it is 0.2 %, as on a wall without friction. The front of
+  a dam break follows the measured one more closely while it is deep (within 2.4 % instead of 3.5 on 16 cells across the dam), and runs 2 to 8 % ahead
+  of it later, where the film is too thin for the cells to see the floor's friction. Layers that the cells do resolve keep their slopes. In front of
+  a box or a wall that a stream runs into, the pool of slow water now comes only when the mesh has room for the layer that the floor slows down:
+  a few thin cells along the floor, with a turbulence model. Coarse cells made one by the error.
+- **Water that shoots past a sharp edge leaves what is behind it dry, on thin cells too.** Layers of thin cells fan out round the edges of a box or a hull,
+  and a stream that goes past an edge crosses only the ends of the long cells behind it. The solver gave all that is in such a cell one velocity, so the water drew
+  the air along, and the pressure that had to bring that air sucked at the wall. The square stern of a hull was sucked at with 9 to 62 % of the stream's
+  pressure (½ρU²) on cells of 1 to 4 mm, and is now with 1 to 2 %. On top of a box that a dam break runs into it was 1.1 kPa and is 0.2, where the experiment
+  shows none.
+- **A filter, a net or plants under a free surface take their whole pressure drop.** They held back the water in the cells that they fill, and where
+  they end half of that was lost. So a tight filter took 3 to 5 % too little of the pressure, and in a stream of 1 m/s the cells at its ends were 1.3 to 2.7 m/s
+  off. Now they act on the faces between the cells, as the pressure does: the pressure drop is right on every shape of cell, the stream stays even, and
+  water that seeps through a dam is within 0.3 % of the exact flow. The advisor no longer asks for finer cells in such a filter when the run has a free
+  surface.
 - **On a graphics card the lattice solver gives the forces that the processor gives.** When the card needs more than about a tenth of a second for the steps that a value is the mean of, as on a fine grid or a slow card, they are run in pieces. 0.14.0 took two parts of the force from the last piece alone: what the law of the wall changes, and what a moving wall pushes with. After 400 steps the wing of the start page had a drag of 227 N on a slow card, where it has 182 N. Runs on the processor were right.
 - **A part that you turn half round in its file is meshed again.** A car stands the wrong way, so you turn it by 180° in CAD and save it to the same file: FluidCraft took it for the part it had. The next run used the old mesh and gave the old answer, for a car that still drove backwards, and nothing said so. A study of the wind comfort did the same for two of its directions when *Y axis points to* was set the other way round. A mesh that an older FluidCraft made is made once more, and says why.
 - **The wake of a ball, a mast or a box swings again in a lattice Boltzmann run.** 0.14.0 lays the lattice evenly about the part. A part that is the same on both sides then kept an even wake through the whole of a Draft run, where 0.13.0 had it swing: *Wind past a ball* on the start page showed no vortices, and its drag was too low for the developed flow. A real wind is never quite even, so a new case starts with a weak swirl round the part, 2 % of the wind's speed, and the ball's wake is swinging after 10 diameters. *Start disturbance* among the initial conditions sets it, and 0 turns it off. A case you have saved runs as it did.

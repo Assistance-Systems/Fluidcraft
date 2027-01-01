@@ -243,7 +243,7 @@ impl<T: Real> Ctx<'_, T> {
         matvec(sl, ln, &w.x, &mut w.v);
         let rho1 = dot(&w.x, &w.v);
         let alpha1 = dot(&w.x, &w.b);
-        if !(rho1 > 0.0) || !alpha1.is_finite() {
+        if rho1.is_nan() || rho1 <= 0.0 || !alpha1.is_finite() {
             return;
         }
         let a1 = alpha1 / rho1;
@@ -264,7 +264,7 @@ impl<T: Real> Ctx<'_, T> {
         let beta = dot(&w.e, &w.u);
         let alpha2 = dot(&w.e, &w.r);
         let rho2 = beta - gamma * gamma / rho1;
-        if !(rho2 > 0.0) || !alpha2.is_finite() {
+        if rho2.is_nan() || rho2 <= 0.0 || !alpha2.is_finite() {
             for x in w.x.iter_mut() {
                 *x = T::from_f64(a1 * x.to_f64());
             }

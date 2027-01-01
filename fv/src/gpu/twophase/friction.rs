@@ -4,16 +4,17 @@
 //!
 //! The plans are made with the first step that needs them, so a case of water and air never compiles their kernels. They
 //! work in arrays that the correctors have no more use for by then and that the next step makes again; their own are
-//! only the zeros the potential has on the boundary.
+//! only how the cells count on the faces, what the fluxes have more than the mean of the cells while the pressure is made,
+//! and the zeros the potential has on the boundary.
 
 use super::*;
 use crate::vof::inter::friction::velocity_tolerance;
 
 /// The plans of [`GpuTwoPhase::finish_friction`] and what its solves work on.
 pub(super) struct Friction {
-    /// How much of the velocity on the inner faces is the neighbours', once per outer iteration.
-    pub share: Plan,
-    /// The start of a corrector, with what the flux of the step is off the mean of the two cells' velocities.
+    /// How much of the fluxes goes on from what they are, and what they have of the old levels', once per outer iteration.
+    pub goes_on: Plan,
+    /// The start of a corrector, with the fluxes that go on from what they were.
     pub corrector: Plan,
     /// The whole matrix of each velocity component with the forces of the last corrector, and the starts `found` of its solves.
     velocities: Plan,
@@ -31,26 +32,52 @@ pub(super) struct Friction {
 impl Friction {
     pub fn new(g: &GpuTwoPhase) -> Result<Friction, String> {
         let dev = &g.dev;
-        let (n, nf, ni, dims, each) = (dev.n_cells(), dev.n_faces(), dev.n_internal(), g.dims, g.r_a.len());
-        // The old levels' part of the flux is made before the first corrector: its coefficients on the faces are free then.
-        let (share_f, off) = (&g.ddt_coef_f, &g.coef_prev_f);
-        let mut share = Plan::new();
-        for (a, s) in g.a[..each].iter().zip(&g.hbya) {
-            push(&mut share, dev.op("k_tp_share", &[Own, Cst, Cfc], &[(Ia, &a.upper.buf), (Ib, &a.lower.buf), (Ic, &a.diag.buf), (Oa, &s.buf)], &[], &[], n))?;
+        let (n, nf, dims, each) = (dev.n_cells(), dev.n_faces(), g.dims, g.r_a.len());
+        // The old levels' part of the flux is made before the first corrector: its coefficients on the faces are free then, for how much of
+        // a flux goes on and what it has of the old levels'.
+        let (on, of_old) = (&g.ddt_coef_f, &g.coef_prev_f);
+        let face = |name: &str| GpuArray::new(&dev.ctx, dev.prec, name, nf, 1);
+        let (shares, off) = (face("thick-shares")?, face("off-the-mean")?);
+        let mut goes_on = Plan::new();
+        g.faces.shares_of_the_way(dev, &mut goes_on, &g.r_a, &shares)?;
+        for weigh in [true, false] {
+            for (by, out) in [(&g.ddt_coef, on), (&g.coef_prev, of_old)] {
+                through_faces(dev, &mut goes_on, by, OnFaces::ByShares(&shares), &g.faces, out)?;
+            }
+            if weigh {
+                push(&mut goes_on, dev.op("k_tp_strong", &[Wt], &[(Ia, &on.buf), (Ib, &of_old.buf), (Oa, &shares.buf)], &[], &[], dev.n_internal()))?;
+            }
         }
-        through_faces(dev, &mut share, &g.hbya[..each], false, share_f)?;
+        push(&mut goes_on, dev.op("k_tp_goeson", &[], &[(Ia, &g.flux_old.buf), (Ib, &g.flux_prev.buf), (Oa, &on.buf), (Ob, &of_old.buf)], &[], &[], nf))?;
 
+        // (what friction does by itself stands in the place of the last corrector's gains, which are in the velocities by then)
         let mut corrector = g.plans.corrector.clone();
         let divergence = corrector.steps.pop().ok_or("a corrector starts with nothing")?;
+        for i in 0..dims {
+            let (u, k) = (&g.u[i], i.min(each - 1));
+            let levels = [(Ic, &g.ddt_coef[k].buf), (Id, &u.old.buf), (Ie, &g.coef_prev[k].buf), (Ig, &u.old_old.buf)];
+            let buffers = [&[(Ia, &g.hbya[i].buf), (Ib, &u.cells.buf)][..], &levels, &[(Oa, &g.gained.buf)]].concat();
+            push(&mut corrector, dev.op("k_tp_byitself", &[], &buffers, &[], &[i as u32], n))?;
+        }
         push(
             &mut corrector,
             dev.op(
                 "k_tp_offmean",
-                &[Own, Nbr, Wt, Sf],
-                &[(Ia, &g.u[0].cells.buf), (Ib, &g.u[1].cells.buf), (Ic, &g.u[2].cells.buf), (Id, &g.flux.buf), (Ie, &share_f.buf), (Oa, &off.buf), (Ob, &g.phi_hbya.buf)],
+                &[Own, Nbr, Fpat, Sf],
+                &[
+                    (Ia, &g.gained.buf),
+                    (Ib, &g.phig.buf),
+                    (Ic, &g.p_rgh.bc_table),
+                    (Id, &g.flux.buf),
+                    (Ie, &shares.buf),
+                    (Ig, &on.buf),
+                    (Ih, &of_old.buf),
+                    (Oa, &off.buf),
+                    (Ob, &g.phi_hbya.buf),
+                ],
                 &[],
                 &[],
-                ni,
+                nf,
             ),
         )?;
         corrector.push(divergence);
@@ -59,7 +86,7 @@ impl Friction {
         let mut velocities = Plan::new();
         let found = g.hbya[..dims].to_vec();
         for i in 0..dims {
-            whole_matrix(dev, &mut velocities, i, &g.a[i], &g.u[i], [&g.fc, &g.tc], &g.bp[i])?;
+            whole_matrix(dev, &mut velocities, i, &g.a[i], &g.u[i], [&g.gained, &g.tc], &g.bp[i])?;
             dev.copy(&mut velocities, &g.u[i].cells, &found[i])?;
         }
         // The answer w to a force that is the same everywhere, in the arrays of the matrices just solved.
@@ -79,7 +106,7 @@ impl Friction {
         for (r, w) in g.r_a.iter().zip(&w) {
             push(&mut potential, dev.op("k_tp_atleast", &[], &[(Ia, &r.buf), (Oa, &w.buf)], &[], &[], n))?;
         }
-        through_faces(dev, &mut potential, &w, true, w_f)?;
+        through_faces(dev, &mut potential, &w, OnFaces::EvenCoefficient, &g.faces, w_f)?;
         // (in 2D the third component stays what it was: nothing)
         let gain = [0, 1, 2].map(|i| if i < dims { &g.bp[i].source } else { &g.hbya[i] });
         for i in 0..dims {
@@ -106,6 +133,7 @@ impl Friction {
         if !g.pressure_fixed {
             push(&mut potential, dev.op("k_pin", &[], &[(Ia, &g.p_ref.buf), (Oa, &g.ap.source.buf), (Ob, &g.ap.diag.buf)], &[], &[1], 1))?;
         }
+        g.beside_walls.what_comes(dev, &mut potential)?;
         dev.copy(&mut potential, &g.p_rgh.cells, before)?;
         dev.fill(&mut potential, &g.phig, 0.0)?;
 
@@ -113,27 +141,28 @@ impl Friction {
         let mut finish = Plan::new();
         dev.laplacian_flux(&mut finish, &g.p_flux, w_f, &psi, None)?;
         push(&mut finish, dev.op("k_tp_diff", &[], &[(Ia, &g.phi_hbya.buf), (Ib, &g.p_flux.buf), (Oa, &g.flux.buf)], &[], &[], nf))?;
-        if let (true, Some(net)) = (dev.geom.poor, &g.net_force) {
-            net.steps(dev, &mut finish, &g.phig, w_f, &psi)?;
+        if let (true, Some(net)) = (dev.geom.poor, &g.net_gain) {
+            net.steps(dev, &mut finish, &g.phig, w_f, &psi, (&g.faces, false))?;
         }
-        g.in_the_cells.steps(dev, &mut finish, [&g.phig, &g.p_flux, w_f], &g.fc)?;
-        hold_at_walls(dev, &mut finish, [&g.flux.buf, &g.p_rgh.bc_table], [0, 1, 2].map(|i| found.get(i).unwrap_or(&g.hbya[i])), [0, 1, 2].map(|i| &w[i.min(each - 1)]), &g.fc)?;
+        g.in_the_cells.steps(dev, &mut finish, [&g.phig, &g.p_flux], false, &g.gained)?;
+        let h = [0, 1, 2].map(|i| found.get(i).unwrap_or(&g.hbya[i]));
+        g.beside_walls.over_the_edges(dev, &mut finish)?;
+        g.beside_walls.hold(dev, &mut finish, h, &g.in_the_cells.rough, &g.gained)?;
         for i in 0..dims {
-            let w = &w[i.min(each - 1)];
-            push(&mut finish, dev.op("k_tp_ucorr", &[], &[(Ia, &found[i].buf), (Ib, &w.buf), (Ic, &g.fc.buf), (Oa, &g.u[i].cells.buf)], &[], &[i as u32], n))?;
+            push(&mut finish, dev.op("k_tp_ucorr", &[], &[(Ia, &found[i].buf), (Ic, &g.gained.buf), (Oa, &g.u[i].cells.buf)], &[], &[i as u32], n))?;
             dev.update_boundary(&mut finish, &g.u[i], None)?;
         }
         push(&mut finish, dev.op("k_tp_sum", &[], &[(Ia, &before.buf), (Ib, &psi.cells.buf), (Oa, &g.p_rgh.cells.buf)], &[], &[], n))?;
         dev.update_boundary(&mut finish, &g.p_rgh, None)?;
         let finish = Ends::new(finish, &g.plans.report, &g.plans.outputs);
-        Ok(Friction { share, corrector, velocities, found, answers, answer, potential, psi: psi.cells, finish })
+        Ok(Friction { goes_on, corrector, velocities, found, answers, answer, potential, psi: psi.cells, finish })
     }
 
     /// The plans with how many times a step of `outers` outer iterations with `correctors` correctors runs each, as
     /// [`GpuTwoPhase::plans`] gives them. The corrector's are run in place of the others.
     pub fn plans(&self, outers: usize, correctors: usize) -> Vec<(&'static str, Plan, usize)> {
         vec![
-            ("thick fluid: the neighbours' share", self.share.clone(), outers),
+            ("thick fluid: how the fluxes go on", self.goes_on.clone(), outers),
             ("thick fluid: corrector start", self.corrector.clone(), outers * correctors),
             ("thick fluid: velocities", self.velocities.clone(), 1),
             ("thick fluid: answers", self.answers.clone(), 1),

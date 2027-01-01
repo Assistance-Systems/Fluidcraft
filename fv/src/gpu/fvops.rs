@@ -280,6 +280,9 @@ pub struct FvDevice {
     pub lsq_kept: bool,
     /// The first face and the number of faces of every patch, from [`FvDevice::attach_topology`].
     patch_faces: Vec<(usize, usize)>,
+    /// The cells on walls whose slopes hold the wall against what the cells around foretell ([`FvDevice::attach_leaning`]);
+    /// None without any.
+    pub(super) leaning: Option<super::leaning::GpuLeaning>,
 }
 
 /// The geometry of the least-squares gradient ([`grad::least_squares`](crate::grad::least_squares)) kept on the device: the
@@ -368,6 +371,7 @@ impl FvDevice {
             lsq: OnceLock::new(),
             lsq_kept: prec == Precision::F64,
             patch_faces: Vec::new(),
+            leaning: None,
         })
     }
 
@@ -789,7 +793,7 @@ impl FvDevice {
     /// the kept least-squares geometry unavailable, or without the host's copy of the mesh topology, it is the full
     /// gradient. A mesh with no boundary cell that has a non-empty boundary face costs no dispatch.
     pub fn grad_least_squares_again(&self, plan: &mut Plan, phi: &GpuField, out: &GpuArray) -> Result<(), String> {
-        let (Some(l), Some(topo)) = (self.lsq_for(phi), self.topology.as_ref()) else {
+        let (Some(_), Some(topo)) = (self.lsq_for(phi), self.topology.as_ref()) else {
             return self.grad_least_squares(plan, phi, out);
         };
         self.expect_field(phi)?;
@@ -812,16 +816,26 @@ impl FvDevice {
             return Ok(());
         }
         let list = self.ctx.storage_from("ls-boundary-cells", &pack(self.prec, &cells.iter().map(|&c| c as f64).collect::<Vec<_>>()));
+        self.grad_least_squares_in(plan, phi, &list, cells.len(), out).map(|_| ())
+    }
+
+    /// The least-squares gradient of `phi` in the `n` cells of `list` only (whole numbers in reals); the rest of `out` stays as it is.
+    /// False, and nothing done, without the kept least-squares geometry.
+    pub(super) fn grad_least_squares_in(&self, plan: &mut Plan, phi: &GpuField, list: &wgpu::Buffer, n: usize, out: &GpuArray) -> Result<bool, String> {
+        let Some(l) = self.lsq_for(phi) else { return Ok(false) };
+        self.expect_field(phi)?;
+        self.expect("gradient", out, self.n_cells(), 3)?;
         let op = self.op(
             "k_grad_lsl",
             &[Own, Nbr, Cst, Cfc, Fpat],
-            &[(Ia, &phi.cells.buf), (Ib, &phi.boundary.buf), (Ic, &phi.bc_table), (Id, &l.wd.buf), (Ie, &l.inv.buf), (Ig, &list), (Oa, &out.buf)],
+            &[(Ia, &phi.cells.buf), (Ib, &phi.boundary.buf), (Ic, &phi.bc_table), (Id, &l.wd.buf), (Ie, &l.inv.buf), (Ig, list), (Oa, &out.buf)],
             &[],
             &[],
-            cells.len(),
+            n,
         );
         self.push(plan, op)?;
-        self.gradient_by_faces(plan, phi, out)
+        self.gradient_by_faces(plan, phi, out)?;
+        Ok(true)
     }
 
     /// The Green-Gauss gradient of `phi` ([`grad::green_gauss`](crate::grad::green_gauss)).

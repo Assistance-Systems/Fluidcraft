@@ -645,6 +645,7 @@ impl Properties {
             old: self.delta_cells(flow, ti, 1),
             old_old: self.delta_cells(flow, ti, 2),
             shut: Vec::new(),
+            carried: tf.carried,
         };
         let g = grad::least_squares(m, &field);
         let gl = grad::cell_limited(m, &field, &g);

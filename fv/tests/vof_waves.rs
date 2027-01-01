@@ -123,7 +123,7 @@ fn tank(
             3 => fluidcraft_fv::ops::Convection::LimitedLinear,
             _ => fluidcraft_fv::ops::Convection::LinearUpwind,
         },
-        // Level-potential gravity term (default); LG=0 for the face mixture term.
+        // The water level in its cell for gravity (default); LG=0 with it spread over the cell.
         level_gravity: env("LG", 1.0) > 0.5,
         correctors: env("NCORR", 3.0) as usize,
         time_scheme: if env("TS", 2.0) > 1.5 {
@@ -258,7 +258,7 @@ fn regular_waves_cross_the_tank_and_are_absorbed() {
     );
     let _ = k.wave.wave.crest();
     assert!(k.s.mass_error().abs() < 1e-9, "volume balance {}", k.s.mass_error());
-    // 50 cells per λ, 8 per H: −6.5 %, Kr 2.3 %, RMS 3.5 % (80 and 12: −3.3 %, 1.8 %, 1.7 %).
+    // 50 cells per λ, 8 per H: −3.0 %, Kr 0.8 %, RMS 2.3 % (80 and 12: −1.4 %, 0.6 %, 1.2 %).
     assert!((hmean / h - 1.0).abs() < 0.10, "wave height {hmean} vs {h}");
     assert!(kr < 0.05, "reflection {kr}");
     assert!(rms < 0.06, "surface error {rms}");

@@ -1,8 +1,14 @@
-# fv/tests/vof_kleefsman.rs, 80 mm grid, 0.7 s. Status partial: these hold today's level so a
+# fv/tests/vof_kleefsman.rs, 80 mm grid, no-slip walls, 0.7 s. Status partial: these hold today's level so a
 # change is noticed; they are not accuracy claims.
 [h80]
-front_arrival_h2_error_s = 0.03     # H2 above 0.05 m, measured 0.406 s (today -0.006)
-reservoir_h4_error_s = 0.03         # H4 below 0.40 m, measured 0.585 s (today -0.001)
-p1_peak_ratio = [0.6, 1.0]          # front sensor 21 mm up, 20 ms mean (today 0.71)
-p3_peak_ratio = [0.3, 0.8]          # front sensor 101 mm up
+front_arrival_h2_error_s = 0.03     # H2 above 0.05 m, measured 0.406 s (today -0.024)
+reservoir_h4_error_s = 0.03         # H4 below 0.40 m, measured 0.585 s (today +0.013)
+p1_peak_ratio = [0.6, 1.0]          # front sensor 21 mm up, 20 ms mean (today 0.78)
+p3_peak_ratio = [0.4, 0.95]         # front sensor 101 mm up (today 0.76)
 volume_change = 1e-9
+
+# In two dimensions, cells of 40 mm, k-omega SST: how much the pressure falls from 21 to 141 mm up the front of the box
+# between 0.6 and 0.7 s, over what it does in still water. Measured in the tank: 0.9.
+[pool-2d]
+fall_without_thin_cells = [1.4, 9.9]    # no pool in front of the box (today 1.74)
+fall_with_thin_cells = [-9.9, 1.0]      # 4 mm cells along the floor and the box (today 0.07)

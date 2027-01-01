@@ -15,7 +15,7 @@ zone_strength = "2 omega"
 max_courant = 0.5
 max_interface_courant = 0.25
 periods = 8
-gravity_term = "level potential (default)"
+gravity_term = "water level in its cell (default)"
 time_scheme = "bdf2"
 
 [harness]

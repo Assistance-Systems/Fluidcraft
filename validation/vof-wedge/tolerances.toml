@@ -1,18 +1,18 @@
-# Brief: peak pressure within 10 % on a three-grid family. The force on the wedge within 10 % too.
-[n60]
-max_relative_cp_max_error = 0.10
-max_relative_force_error = 0.10
-max_eta_max_error = 0.10
-volume_change = 1e-9
-
+# Brief: peak pressure within 10 % on a three-grid family. The force on the wedge within 5 %.
 [n90]
 max_relative_cp_max_error = 0.10
-max_relative_force_error = 0.10
+max_relative_force_error = 0.05
 max_eta_max_error = 0.10
 volume_change = 1e-9
 
 [n120]
 max_relative_cp_max_error = 0.10
-max_relative_force_error = 0.10
+max_relative_force_error = 0.05
+max_eta_max_error = 0.10
+volume_change = 1e-9
+
+[n180]
+max_relative_cp_max_error = 0.10
+max_relative_force_error = 0.05
 max_eta_max_error = 0.10
 volume_change = 1e-9

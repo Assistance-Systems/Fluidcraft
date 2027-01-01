@@ -5,13 +5,18 @@
 //! arrival of the water at the probes H2 and H4 and the first pressure peaks with the measurements
 //! in `validation/vof-kleefsman-dambreak/reference.csv` (Pa and m, 1 kHz).
 //!
+//! A second test has the same dam break in two dimensions and shows what the thin layer of water that the floor slows down does in front of the box.
+//!
 //! `cargo test -p fluidcraft-fv --release --test vof_kleefsman -- --nocapture`
 
 #![allow(dead_code)]
 
+#[path = "common/box_in_a_tank.rs"]
+mod box_in_a_tank;
 #[path = "../examples/dambreak_box.rs"]
 mod dambreak_box;
 
+use fluidcraft_fv::turbulence::{Inflow, Model, WallTreatment};
 use std::path::PathBuf;
 
 /// Columns of a CSV by name.
@@ -74,6 +79,9 @@ fn kleefsman_dambreak_box_80mm() {
         noslip: true,
         mesh_only: false,
         gpu: false,
+        layers: None,
+        floor_only: false,
+        sst: false,
     };
     dambreak_box::simulate(&a);
     let sim = read(&out.join("history_h80.0.csv"));
@@ -106,4 +114,33 @@ fn kleefsman_dambreak_box_80mm() {
     assert!(ratios[2] > 0.4 && ratios[2] < 0.95, "P3 peak ratio {}", ratios[2]);
     let mass = col(&sim, "mass_error").iter().fold(0.0f64, |m, v| m.max(v.abs()));
     assert!(mass < 1e-9, "water volume changed by {mass}");
+}
+
+/// 0.2 s after the first blow the pressure up the front of the box falls off as in still water in the experiment: a pool of slow water stands
+/// there, for the floor has slowed down the lowest of the water, and that comes to rest in front of the box while the rest goes over it. Cells of
+/// 40 mm have no room for the floor's layer. The stream then turns up along the box, and the pressure falls off more than one and a half times as fast.
+/// With thin cells along the floor and the box the pool is there.
+#[test]
+fn the_floor_makes_a_pool_in_front_of_the_box() {
+    let fall = |thin: Option<f64>| -> f64 {
+        let mut s = box_in_a_tank::behind_the_door(0.25 * box_in_a_tank::HEIGHT, thin);
+        s.enable_turbulence(Model::KOmegaSst, WallTreatment::AllYPlus, Inflow::from_intensity(1.0, 0.01, 1.0, 1e-6), &[]).unwrap();
+        let (mut dt, mut sum, mut time) = (1e-4f64, 0.0, 0.0);
+        while s.time < 0.7 {
+            dt = s.stable_dt(0.5, 0.25, (1.2 * dt).min(1e-3));
+            s.settings.alpha_substeps = s.auto_alpha_substeps(dt, 0.25, 8);
+            s.step(dt);
+            if s.time > 0.6 {
+                // between the lowest and the highest of the four sensors
+                sum += dt * (box_in_a_tank::pressure_on_the_front(&s, 0.021) - box_in_a_tank::pressure_on_the_front(&s, 0.141));
+                time += dt;
+            }
+        }
+        sum / time
+    };
+    let still = 998.2 * 9.81 * 0.12;
+    let (plain, layers) = (fall(None) / still, fall(Some(4e-3)) / still);
+    println!("from 21 to 141 mm up the front of the box the pressure falls by {plain:.2} times what it does in still water, with 4 mm cells along the walls by {layers:.2}");
+    assert!(plain > 1.4, "{plain:.3} times still water without thin cells");
+    assert!(layers < 1.0, "{layers:.3} times still water with thin cells");
 }
