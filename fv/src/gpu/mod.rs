@@ -219,7 +219,7 @@
 //!
 //! The kernels name their buffers by *role* (the owner array, the face areas, the first input, ...):
 //! each role has one binding number and a kernel's layout holds only the roles it uses, so no
-//! kernel binds more than 14 storage buffers. The device's limit per stage (the adapter's own
+//! kernel binds more than 15 storage buffers. The device's limit per stage (the adapter's own
 //! limits are requested; the WebGPU default of 8 would be too few) is checked when a pipeline is
 //! made, with an error that names the kernel.
 //!

@@ -118,7 +118,8 @@ impl TwoPhase {
             let n = [0, 1, 2].map(|i| sf[ni + wall][i] / norm(sf[ni + wall]));
             for &first in over {
                 let (mut c, mut f) = (own[ni + wall], first);
-                loop {
+                // (no way goes on for longer than there are cells)
+                for _ in 0..m.n_cells() {
                     let share = dot(sf[f], n).abs() / norm(sf[f]);
                     if !(LEANS[0]..LEANS[1]).contains(&share) {
                         break;
