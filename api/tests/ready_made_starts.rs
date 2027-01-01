@@ -13,14 +13,17 @@ use fluidcraft_case::setup::{AxisDirection, BoundaryKind, Domain, HeatSource, Tu
 use fluidcraft_report::study::{Design, Parameter};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn run(s: &mut Session, id: &str, p: Value) -> Value {
     execute(s, id, p).unwrap_or_else(|e| panic!("{id}: {e}")).json
 }
 
-/// A folder of the test's own with a block of `size` in it, one corner in the origin, as `<name>.stl`.
+/// A folder of the test's own with a block of `size` in it, one corner in the origin, as `<name>.stl`. (Two tests that run at
+/// the same time may call theirs the same.)
 fn block(name: &str, size: [f64; 3]) -> (PathBuf, PathBuf) {
-    let dir = std::env::temp_dir().join(format!("fluidcraft-ready-{name}-{}", std::process::id()));
+    static MADE: AtomicUsize = AtomicUsize::new(0);
+    let dir = std::env::temp_dir().join(format!("fluidcraft-ready-{name}-{}-{}", std::process::id(), MADE.fetch_add(1, Ordering::Relaxed)));
     std::fs::create_dir_all(&dir).unwrap();
     let corner = |i: usize| [0, 1, 2].map(|a| if i >> a & 1 == 1 { size[a] } else { 0.0 });
     let faces = [[0, 4, 6, 2], [1, 3, 7, 5], [0, 1, 5, 4], [2, 6, 7, 3], [0, 2, 3, 1], [4, 5, 7, 6]];
