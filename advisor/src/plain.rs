@@ -185,7 +185,7 @@ const PLAIN: &[(&str, &str)] = &[
     ("bp.mesh.thin_part", "The part is thin and long, and the cells on it are too large to have its shape. Make them smaller, or do not trust its lift and drag."),
     ("bp.mesh.invalid_geometry", "The mesh has a broken cell or face. Repair the geometry and check the mesh again before running."),
     ("bp.mesh.volume_change", "Two cells sharing a face differ in volume by at least a factor of 100. Find the jump in Check mesh and refine the coarse side locally."),
-    ("bp.mesh.layer_transition", "The last layer of cells along the wall is much thinner than the next cell. Smooth that transition while keeping the first layer at its target thickness."),
+    ("bp.mesh.layer_transition", "The last layer of cells along the wall is much thinner than the next cell, as on most trimmed meshes. A larger prism ratio makes the step smaller."),
     ("bp.mesh.pressure_solver", "The pressure solver you picked is slow for this mesh size. Let FluidCraft choose."),
     ("bp.mesh.two_d_chord", "This is a 2D mesh, but FluidCraft cannot tell which wall is the body. The force coefficients would divide by 1 square metre. Import the mesh again, or set the reference area by hand."),
     ("bp.physics.two_d_scale_resolving", "A 2D case cannot hold the swirling eddies that large-eddy simulation is made to resolve. Use the k-omega SST model in 2D."),

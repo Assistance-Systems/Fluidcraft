@@ -1359,9 +1359,11 @@ fn trimmed(
                     None => mesh,
                 };
                 if !adaptive {
-                    r.handoff = fluidcraft_mesh::optimise::transition::handoff::measure(&out.mesh, &spec.patches, &r);
+                    // (a surface that another part covers has no faces, and so no stacks to follow)
+                    let walls: Vec<String> = spec.patches.iter().filter(|p| out.mesh.patch(p).is_some_and(|p| p.len > 0)).cloned().collect();
+                    r.handoff = fluidcraft_mesh::optimise::transition::handoff::measure(&out.mesh, &walls, &r);
                     if r.prism_cells > 0 && r.unlayered_faces == 0 && r.handoff.is_none() {
-                        warnings.push("Could not verify complete prism columns with positive cap and core heights. Inspect the wall mesh before solving.".into());
+                        warnings.push("the step from the prism layers to the next cell could not be measured on every wall (two stacks meet, or a cell leans into one): look at the mesh in narrow gaps and corners before you run".into());
                     }
                 }
                 // every layered wall face carries `layers` prism cells
@@ -1385,22 +1387,22 @@ fn trimmed(
                 if let Some(h) = r.handoff {
                     if h.below_target > 0 {
                         warnings.push(format!(
-                            "At {} of {} wall faces the last prism is less than 20% as thick as the wall cell above it. The worst ratio is {:.4} at wall face {} ({} / {}). Refine the core near the wall and check first-layer spacing before changing the stack.",
-                            h.below_target, h.columns, h.min_ratio, h.worst_wall, m(h.last_height), m(h.core_height)
+                            "on {} of the wall faces ({} of {}) the last prism layer is less than a fifth as thick as the next cell, at worst {} beside {}, as on most trimmed meshes: {}",
+                            share(h.below_target, h.columns),
+                            h.below_target,
+                            h.columns,
+                            m(h.last_height),
+                            m(h.core_height),
+                            smaller_step(plan)
                         ));
                     }
                 } else if last < 0.2 * above {
-                    // letting FluidCraft choose the count only helps when it was set by hand
-                    let fix = if plan.prism_layers.is_auto() {
-                        "use a smaller base size"
-                    } else {
-                        "let FluidCraft choose the layer count (0)"
-                    };
                     warnings.push(format!(
-                        "the last prism layer ({}) is {:.0} times thinner than the wall cell above it ({}): {fix}, or use a larger target y⁺ with wall functions",
+                        "the last prism layer ({}) is {:.0} times thinner than the wall cell above it ({}): {}",
                         m(last),
                         above / last,
-                        m(above)
+                        m(above),
+                        smaller_step(plan)
                     ));
                 }
                 if r.unlayered_faces > 0 {
@@ -1448,6 +1450,17 @@ pub fn bad_cells_told(n: usize, past: Option<f64>) -> String {
     let layers = past.map_or(String::new(), |deg| format!(": the prism layers stand at up to {deg:.0}° there, the best of the stacks tried"));
     let cells = if n == 1 { "1 cell has".to_string() } else { format!("{n} cells have") };
     format!("{cells} a face above 70° non-orthogonality or no volume{layers}")
+}
+
+/// What makes the step from the last prism layer to the next cell smaller: the automatic count of layers where yours is
+/// set by hand, and else a larger ratio. Smaller cells make it larger: the first layer stays as thin as its y⁺ asks for,
+/// so the layers then grow more slowly. A pipe bend's last layer was at worst 0.12, 0.09 and 0.07 of the next cell at
+/// Draft, Standard and Final, and 0.13 at Standard with the ratio 1.5.
+fn smaller_step(plan: &MeshPlan) -> &'static str {
+    match plan.prism_layers.is_auto() {
+        true => "a larger prism ratio (up to 1.5) makes the step smaller",
+        false => "let FluidCraft choose the layer count (0)",
+    }
 }
 
 /// The share `n` of `of` is, in words: "12%", and "under 1%" where the whole number would say none.
@@ -1714,8 +1727,7 @@ fn offset_layers(plan: &MeshPlan, spec: &OctreeSpec, progress: &Progress) -> Res
     if let Some(&above) = above.get(above.len() / 2) {
         let last = stack.first * stack.ratio.powi(stack.layers as i32 - 1);
         if last < 0.2 * above {
-            let fix = if plan.prism_layers.is_auto() { "use a smaller base size" } else { "let FluidCraft choose the layer count (0)" };
-            warnings.push(format!("the last prism layer ({}) is {:.0} times thinner than the wall cell above it ({}): {fix}, or use a larger target y⁺ with wall functions", m(last), above / last, m(above)));
+            warnings.push(format!("the last prism layer ({}) is {:.0} times thinner than the wall cell above it ({}): {}", m(last), above / last, m(above), smaller_step(plan)));
         }
     }
     Ok(Offset::Made(Box::new(mesh), report, warnings))
@@ -1847,8 +1859,7 @@ fn grow_layers_on_cut(plan: &MeshPlan, mesh: PolyMesh, progress: &Progress, warn
     let last = first * ratio.powi(kept as i32 - 1);
     let above = h - stack(first, ratio, kept).min(0.5 * h);
     if last < 0.2 * above {
-        let fix = if plan.prism_layers.is_auto() { "use a smaller base size" } else { "let FluidCraft choose the layer count (0)" };
-        warnings.push(format!("the last prism layer ({}) is {:.0} times thinner than the wall cell above it ({}): {fix}, or use a larger target y⁺ with wall functions", m(last), above / last, m(above)));
+        warnings.push(format!("the last prism layer ({}) is {:.0} times thinner than the wall cell above it ({}): {}", m(last), above / last, m(above), smaller_step(plan)));
     }
     if r.unlayered_faces > 0 {
         // every layered wall face carries `layers` prism cells
@@ -2252,11 +2263,7 @@ mod tests {
         // five prism layers on every wall face; at y⁺ = 1 the last is far thinner than the cell
         let wall = a.mesh.patch("Part/surface").unwrap().len;
         assert_eq!(a.layers.prism_cells, 5 * wall, "{:?}", a.layers);
-        assert!(
-            a.warnings.iter().any(|w| w.contains("less than 20% as thick as the wall cell")),
-            "{:?}",
-            a.warnings
-        );
+        assert!(a.warnings.iter().any(|w| w.contains("less than a fifth as thick as the next cell")), "{:?}", a.warnings);
         assert!(a.snap.snapped > 0, "{:?}", a.snap);
         // the cube is cut out
         let fluid = (p.max[0] - p.min[0]) * (p.max[1] - p.min[1]) * (p.max[2] - p.min[2]) - 0.16;
@@ -2730,8 +2737,7 @@ mod tests {
         let measured = a.layers.handoff.unwrap();
         assert_eq!((measured.columns, measured.below_target), (wall, wall));
         assert!((measured.min_ratio - 0.1296).abs() < 1e-4);
-        assert!(a.warnings.iter().any(|w| w.contains("less than 20% as thick as the wall cell")
-            && w.contains(&format!("{wall} of {wall}"))), "{:?}", a.warnings);
+        assert!(a.warnings.iter().any(|w| w.contains("less than a fifth as thick as the next cell") && w.contains(&format!("{wall} of {wall}"))), "{:?}", a.warnings);
         assert!(
             a.quality.min_volume > 0.0 && a.quality.max_non_orthogonality < 89.0,
             "{:?}",
@@ -2741,6 +2747,20 @@ mod tests {
             "{:?} {:?} y+ {} ratio {} {:?}",
             p.prism_layers.value, a.layers, p.y_plus.value, p.prism_ratio.value, a.quality
         );
+    }
+
+    /// A surface that another part covers has no faces, and keeps nobody from measuring how the layers on the others meet
+    /// the cells next to them.
+    #[test]
+    fn layers_are_measured_where_another_part_covers_a_surface() {
+        let (under, rest): (Vec<_>, Vec<_>) = cube([0.0; 3], [1.0, 0.4, 0.4]).into_iter().partition(|t| t.iter().all(|p| p[2] == 0.0));
+        let board = cube([-0.5, -0.5, -0.25], [1.5, 0.9, 0.0]);
+        let parts = vec![("Block/Under".to_string(), under), ("Block/Rest".to_string(), rest), ("Board/Surface".to_string(), board)];
+        let a = generate(&plan(&parts, &domain(), 0.25, 0, air()).unwrap()).unwrap();
+        let faces = |name: &str| a.mesh.patch(name).unwrap().len;
+        assert_eq!((faces("Block/Under"), a.layers.unlayered_faces), (0, 0), "{:?}", a.layers);
+        assert_eq!(a.layers.handoff.map(|h| h.columns), Some(faces("Block/Rest") + faces("Board/Surface")), "{:?}", a.layers);
+        assert!(!a.warnings.iter().any(|w| w.contains("could not be measured")), "{:?}", a.warnings);
     }
 
     /// A cylinder along Z (radius `r`, from z = 0 to `h`) as `n` strips with end caps.

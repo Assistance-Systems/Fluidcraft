@@ -451,7 +451,7 @@ pub fn layer_rows(l: &LayerReport) -> Vec<QualityRow> {
             },
             ok: v >= 0.2,
             limit: "at least 0.2",
-            hint: "Minimum last prism thickness divided by the adjacent core height. Complete trimmed stacks use twice the normal distance from the cap to the core cell centre. Check wall coverage and refine the near-wall core when below 0.2.",
+            hint: "Minimum last prism thickness divided by the adjacent core height. Complete trimmed stacks use twice the normal distance from the cap to the core cell centre. Most trimmed meshes are below 0.2: a larger prism ratio (up to 1.5) makes the step smaller, smaller cells do not.",
         },
     ]
 }
