@@ -439,9 +439,9 @@ fn turning() -> Value {
     json!({"type": "rotating", "rpm": RPM, "origin": [0.0, 0.0, 0.0], "axis": [0.0, 0.0, 1.0]})
 }
 
-/// Run to a steady state; the cell fields `names` (None where the run has no such field) and the
-/// run's summary lines.
-fn run(s: &Setup, names: &[&str]) -> (Vec<Option<Vec<f64>>>, Vec<String>) {
+/// Run to a steady state; the cell fields `names` (None where the run has no such field), the
+/// run's summary lines, and the angular momentum r u_θ of the eight rings of cells from the inner cylinder out, over that of its wall when it turns.
+fn run(s: &Setup, names: &[&str]) -> (Vec<Option<Vec<f64>>>, Vec<String>, Vec<f64>) {
     let mut solver = FvSolver::new(s, "Gap", annulus(32, 8)).unwrap();
     assert!(solver.warnings().is_empty(), "{:?}", solver.warnings());
     for _ in 0..300 {
@@ -457,7 +457,9 @@ fn run(s: &Setup, names: &[&str]) -> (Vec<Option<Vec<f64>>>, Vec<String>) {
             })
         })
         .collect();
-    (fields, solver.report_lines())
+    let (cc, u) = (solver.flow.m.mesh.cell_centres(), &solver.flow.u);
+    let momentum: Vec<f64> = cc.iter().enumerate().map(|(c, x)| (x[0] * u[1].cells[c] - x[1] * u[0].cells[c]) / (RPM * PI / 30.0 * R1 * R1)).collect();
+    (fields, solver.report_lines(), momentum.chunks(32).map(mean).collect())
 }
 
 fn mean(v: &[f64]) -> f64 {
@@ -469,34 +471,24 @@ fn share(v: &[f64], keep: impl Fn(f64) -> bool) -> f64 {
     v.iter().filter(|x| keep(**x)).count() as f64 / v.len() as f64
 }
 
-// The core of the flow with the inner cylinder turning keeps its angular momentum r u_θ nearly
-// constant: there the vorticity is close to zero and changes sign from ring to ring, and the SST
-// form of the correction (whose r̃ is divided by the vorticity) jumps between its limits 0 and
-// 1.25 with that sign. So these tests ask for the side most of the cells, and for the turbulent
-// viscosity to follow where the correction raises the production, not for every cell and not for
-// the mean over the gap: that mean follows the two rings of the core, whose factor changes from
-// 0.64 and 0.16 to 0.24 and 0.16 with the smallest change of the flow (the cell mean of SST's ω
-// sources next to walls, 2026-12-19), which took the gap's mean factor from 1.036 to 0.986 and the
-// difference of its mean ν_t from +6.4 % to −0.2 % while the rings the correction acts on (factor
-// 1.24 to 1.25) kept a ν_t that is 11 % and 5.9 % higher with it.
+// With the inner cylinder turning, turbulent flow evens out the angular momentum r u_θ in the core of the gap, at half of what the cylinder has. In the direct numerical
+// simulation of S. Dong (J. Fluid Mech. 587, 2007, 373–393) that core is 80 % of a gap whose radii are one to two, as here, at a Reynolds number of 8000, half of
+// the one here, and Smith & Townsend (J. Fluid Mech. 123, 1982, 187–217) measured such cores. An eddy viscosity has no stress where the fluid turns like a
+// solid body, so by itself it makes a core whose angular momentum rises outwards. The SST form of the correction makes the even one: it raises the production in the
+// layers along the two walls, which are unstable, and takes the eddies out of the core. (Up to 0.14.0 half of the turbulent stress was missing, and the
+// core came out even without the correction.)
+//
+// The vorticity of an even core is close to zero and changes sign from ring to ring, and the SST form, whose r̃ is divided by the vorticity, jumps between its
+// limits 0 and 1.25 with that sign. So its factor is asked for in the two rings beside each wall alone.
 #[test]
 fn turning_the_inner_cylinder_stirs_turbulence_up_and_turning_the_outer_one_damps_it() {
     const F: &str = "Curvature correction factor";
     const NUT: &str = "Turbulent viscosity";
     for model in ["k_omega_sst", "spalart_allmaras"] {
-        for (rotor, casing, raised) in [
-            (turning(), Value::Null, true),
-            (Value::Null, turning(), false),
-        ] {
-            let (plain, lines) = run(
-                &setup(model, rotor.clone(), casing.clone(), json!([]), false),
-                &[F, NUT],
-            );
-            assert!(
-                plain[0].is_none() && !lines.iter().any(|l| l.starts_with("curvature correction")),
-                "{model}: {lines:?}"
-            );
-            let (on, lines) = run(&setup(model, rotor, casing, json!([]), true), &[F, NUT]);
+        for (rotor, casing, raised) in [(turning(), Value::Null, true), (Value::Null, turning(), false)] {
+            let (plain, lines, momentum0) = run(&setup(model, rotor.clone(), casing.clone(), json!([]), false), &[F, NUT]);
+            assert!(plain[0].is_none() && !lines.iter().any(|l| l.starts_with("curvature correction")), "{model}: {lines:?}");
+            let (on, lines, momentum) = run(&setup(model, rotor, casing, json!([]), true), &[F, NUT]);
             let (f, nut, nut0) = (
                 on[0].as_deref().unwrap(),
                 mean(on[1].as_deref().unwrap()),
@@ -523,7 +515,14 @@ fn turning_the_inner_cylinder_stirs_turbulence_up_and_turning_the_outer_one_damp
                 "{model}: factor {} on average, ν_t {nut} against {nut0} without ({nut_raised} against {nut0_raised} where the factor is above one)",
                 mean(f)
             );
-            if raised {
+            if raised && model == "k_omega_sst" {
+                let what = format!("inner cylinder, {what}, r u_θ from ring to ring {momentum:.3?}, without {momentum0:.3?}");
+                println!("{what}");
+                assert!(f[..64].iter().chain(&f[192..]).all(|x| *x > 1.2), "{what}");
+                // how far the rings of the core are apart, over what they have on average
+                let uneven = |l: &[f64]| (l[1..7].iter().fold(f64::MIN, |a, b| a.max(*b)) - l[1..7].iter().fold(f64::MAX, |a, b| a.min(*b))) / mean(&l[1..7]);
+                assert!(uneven(&momentum) < 0.03 && uneven(&momentum0) > 0.1, "{what}");
+            } else if raised {
                 assert!(
                     share(f, |x| x > 1.0) > 0.5 && nut_raised > nut0_raised,
                     "inner cylinder, {what}"
@@ -547,7 +546,7 @@ fn a_rotating_frame_around_the_cylinder_sees_the_same_correction() {
     let mut fields = vec![];
     for (rotor, zones) in [(turning(), json!([])), (with_zone, zone)] {
         let s = setup("k_omega_sst", rotor, Value::Null, zones, true);
-        let (f, _) = run(&s, &["Curvature correction factor"]);
+        let (f, ..) = run(&s, &["Curvature correction factor"]);
         fields.push(f.into_iter().next().flatten().unwrap());
     }
     // the two rings next to the turning cylinder (the cells are numbered round first, then out)

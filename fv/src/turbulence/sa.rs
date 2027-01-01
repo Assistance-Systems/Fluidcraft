@@ -404,7 +404,7 @@ impl SpalartAllmaras {
     /// `bcs` has one entry per patch, in patch order; `start` starts the field; `nu` is the
     /// kinematic viscosity (m²/s), needed to turn k/ω into ν̃.
     pub fn new(m: &FvMesh, bcs: &[TurbBc], start: Inflow, nu: f64) -> SpalartAllmaras {
-        let mut nu_tilde = ScalarField::uniform(m, "nu_tilde", inflow_nu_tilde(start, nu), Bc::ZeroGradient);
+        let mut nu_tilde = ScalarField::carried(m, "nu_tilde", inflow_nu_tilde(start, nu), Bc::ZeroGradient);
         let ni = m.n_internal();
         for (p, (patch, bc)) in m.mesh.patches().iter().zip(bcs).enumerate() {
             match *bc {
@@ -499,7 +499,7 @@ impl RansModel for SpalartAllmaras {
             }
         }
         let g0 = grad::least_squares(m, &self.nu_tilde);
-        self.nu_tilde.update_boundary(m, Some(&g0));
+        flow.carry(&mut self.nu_tilde, &g0);
         let g = grad::least_squares(m, &self.nu_tilde);
 
         // Diffusivity (ν + ν̃)/σ on the faces, boundary faces at their boundary value.

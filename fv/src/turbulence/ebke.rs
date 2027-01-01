@@ -205,9 +205,9 @@ impl EllipticBlending {
     pub fn new(m: &FvMesh, bcs: &[TurbBc], start: Inflow, nu: f64) -> EllipticBlending {
         let k0 = start.k.max(K_FLOOR);
         let e0 = inflow_epsilon(start, nu);
-        let mut k = ScalarField::uniform(m, "k", k0, Bc::ZeroGradient);
-        let mut epsilon = ScalarField::uniform(m, "epsilon", e0, Bc::ZeroGradient);
-        let mut phi = ScalarField::uniform(m, "phi", PHI_ISOTROPIC, Bc::ZeroGradient);
+        let mut k = ScalarField::carried(m, "k", k0, Bc::ZeroGradient);
+        let mut epsilon = ScalarField::carried(m, "epsilon", e0, Bc::ZeroGradient);
+        let mut phi = ScalarField::carried(m, "phi", PHI_ISOTROPIC, Bc::ZeroGradient);
         let mut blending = ScalarField::uniform(m, "elliptic_blending", 1.0, Bc::ZeroGradient);
         let ni = m.n_internal();
         for (p, (patch, bc)) in m.mesh.patches().iter().zip(bcs).enumerate() {
@@ -334,7 +334,7 @@ impl RansModel for EllipticBlending {
 
         // k: production P; dissipation ε and the near-wall sink E, both linearised in k
         let gk0 = grad::least_squares(m, &self.k);
-        self.k.update_boundary(m, Some(&gk0));
+        flow.carry(&mut self.k, &gk0);
         let gk = grad::least_squares(m, &self.k);
         let gam_k: Vec<f64> = (0..n).map(|c| 0.5 * nu(c) + self.nut[c] / SIGMA_K).collect();
         let gam_kf = ops::interpolate(m, &gam_k);
@@ -374,7 +374,7 @@ impl RansModel for EllipticBlending {
             sp_e[c] = C_EPS2 / t;
         }
         let ge0 = grad::least_squares(m, &self.epsilon);
-        self.epsilon.update_boundary(m, Some(&ge0));
+        flow.carry(&mut self.epsilon, &ge0);
         let ge = grad::least_squares(m, &self.epsilon);
         let gam_e: Vec<f64> = (0..n).map(|c| 0.5 * nu(c) + self.nut[c] / SIGMA_EPS).collect();
         let gam_ef = ops::interpolate(m, &gam_e);
@@ -405,7 +405,7 @@ impl RansModel for EllipticBlending {
             sp_p[c] = prod[c] / k + (1.0 - a3) * 0.5 * e / k + a3 * homogeneous;
         }
         let gp0 = grad::least_squares(m, &self.phi);
-        self.phi.update_boundary(m, Some(&gp0));
+        flow.carry(&mut self.phi, &gp0);
         let gp = grad::least_squares(m, &self.phi);
         let gam_p: Vec<f64> = (0..n).map(|c| 0.5 * nu(c) + self.nut[c] / SIGMA_PHI).collect();
         let gam_pf = ops::interpolate(m, &gam_p);

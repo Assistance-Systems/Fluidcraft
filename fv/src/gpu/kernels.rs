@@ -57,7 +57,15 @@ slots! {
     RZO = 27,
     // the number of cells (the mean of the start vector on the device)
     NCELL = 28,
-    COUNT = 32,
+    // BiCGStab: the lowest residual of a solution that was put aside, 1 while that is still to be done; the residual it last began
+    // with (the true one), and the highest since then
+    BEST = 29,
+    KEEP = 30,
+    FROM = 31,
+    PEAK = 32,
+    // the sum of the sizes of the diagonal (what an even field's residual is measured by)
+    DSUM = 33,
+    COUNT = 36,
 }
 
 /// Number of scalars on the device.
@@ -139,11 +147,13 @@ impl Kernels {
                 ctx.adapter_name, ctx.limits.max_storage_buffers_per_shader_stage, ctx.limits.max_bind_groups
             ));
         }
-        let (tiny, real) = match prec {
-            Precision::F32 => ("1e-30", "f32"),
-            Precision::F64 => ("1e-300", "f64"),
+        // (LOST: one over the precision's rounding)
+        let (tiny, lost, real) = match prec {
+            Precision::F32 => ("1e-30", "8388608.0", "f32"),
+            Precision::F64 => ("1e-300", "4503599627370496.0", "f64"),
         };
-        let head = format!("alias real = {real};\nconst TINY: real = {tiny};\n{}", slot_consts());
+        let even = crate::matrix::EVEN;
+        let head = format!("alias real = {real};\nconst TINY: real = {tiny};\nconst LOST: real = {lost};\nconst EVEN: real = {even:e};\n{}", slot_consts());
         let src = format!("{head}{}", include_str!("kernels.wgsl"));
         let device = &ctx.device;
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("fv-kernels"), source: wgpu::ShaderSource::Wgsl(src.into()) });

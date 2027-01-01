@@ -440,9 +440,10 @@ fn closed_box(fluid: &str, n: usize, mixture: serde_json::Value) -> FvSolver {
 }
 
 /// A round cloud of dust too fine to slip, R times as heavy as the air round it, starts to fall with g (R − 1)/(R + 1)
-/// (its own mass and that of the air it pushes aside, which for a cylinder is as much again), and the air passes it with
-/// twice its speed at most. In 0.13.0 a cloud 23 times as heavy as air had 840 m/s in it after 0.04 s, and one 430
-/// times as heavy was lost in the first step.
+/// (its own mass and that of the air it pushes aside, which for a cylinder is as much again), and no air goes faster than the
+/// cloud. In 0.13.0 a cloud 23 times as heavy as air had 840 m/s in it after 0.04 s, and one 430 times as heavy was lost in the
+/// first step. In 0.14.0 the air at the edge of that one went 44 times as fast as the cloud after half a millisecond, and 2.1 times as
+/// fast after these 0.04 s (`grad/jumps.rs`).
 #[test]
 fn a_heavy_cloud_starts_to_fall_as_potential_flow_says() {
     let n = 32;
@@ -457,19 +458,26 @@ fn a_heavy_cloud_starts_to_fall_as_potential_flow_says() {
                 json!({"region": {"type": "box", "min": [0.5 - half, y - 0.5 * d, -1.0], "max": [0.5 + half, y + 0.5 * d, 1.0]}, "fraction": fraction_in})
             })
             .collect();
-        let mut s = closed_box("Air", n, json!({"dispersed": {"type": "particles", "name": "Dust", "density": 2650.0}, "diameter": 1e-7, "start": rows}));
+        let cloud = || closed_box("Air", n, json!({"dispersed": {"type": "particles", "name": "Dust", "density": 2650.0}, "diameter": 1e-7, "start": rows}));
+        let mut s = cloud();
+        let r = 1.0 + fraction_in * (2650.0 / s.flow.density.as_ref().unwrap().rho_ref - 1.0);
+        let exact = |time: f64| G * (r - 1.0) / (r + 1.0) * time;
+        // at once, when nothing has moved yet
+        step_coupled(&mut s, &mut [], 5e-4, 30, 1e-5).unwrap();
+        println!("{r:.1} times as heavy as air: the fastest air goes {:.4} times as fast as the cloud should at first", fastest(&s) / exact(5e-4));
+        assert!(fastest(&s) < 1.02 * exact(5e-4), "{r}: {} {}", fastest(&s), exact(5e-4));
+        let mut s = cloud();
         let start = held(&s);
         let (dt, steps) = (0.005, 8);
         for _ in 0..steps {
             step_coupled(&mut s, &mut [], dt, 30, 1e-5).unwrap();
         }
-        let r = 1.0 + fraction_in * (2650.0 / s.flow.density.as_ref().unwrap().rho_ref - 1.0);
-        let exact = G * (r - 1.0) / (r + 1.0) * dt * steps as f64;
+        let exact = exact(dt * steps as f64);
         let vol = s.flow.m.mesh.cell_volumes();
         let falls = -fraction(&s).iter().zip(vol).zip(&s.flow.u[1].cells).map(|((a, v), u)| a * v * u).sum::<f64>() / held(&s);
         println!("{r:.1} times as heavy as air: falls at {falls:.4} m/s, exact {exact:.4}; the fastest air {:.4} m/s", fastest(&s));
         assert!((falls / exact - 1.0).abs() < within, "{r}: {falls} {exact}");
-        assert!(fastest(&s) < 2.2 * exact, "{r}: {} {exact}", fastest(&s));
+        assert!(fastest(&s) < 1.2 * exact, "{r}: {} {exact}", fastest(&s));
         assert!((held(&s) / start - 1.0).abs() < 1e-12);
     }
 }
@@ -477,6 +485,9 @@ fn a_heavy_cloud_starts_to_fall_as_potential_flow_says() {
 /// Bubbles take 0.01 s to change their slip and 0.1 mm sand in air 0.08 s. Steps shorter than that swung the flow up in
 /// 0.13.0: bubbles to 128 m/s with steps of 1 ms, sand to 148 m/s, half of which was gone. The answer goes by the time,
 /// not by the steps.
+///
+/// The heap of sand in air falls as one body, 0.98 m/s after 0.1 s if nothing held it. What is fastest is the air it pushes out past its
+/// edge. That was expected at 1.5 m/s up to 0.14.0, where the air at the edge of something heavy got too much of its push (`grad/jumps.rs`).
 #[test]
 fn bubbles_and_sand_move_alike_with_long_and_short_steps() {
     let sand = |a: f64| {
@@ -485,7 +496,7 @@ fn bubbles_and_sand_move_alike_with_long_and_short_steps() {
     };
     let bubbles = json!({"dispersed": {"type": "bubbles", "gas": "air"}, "diameter": 3e-3,
                          "start": [{"region": {"type": "box", "min": [0.25, 0.125, -1.0], "max": [0.625, 0.5, 1.0]}, "fraction": 0.2}]});
-    for (fluid, mixture, fast, within) in [("Water", bubbles, 0.11, 0.05), ("Water", sand(0.2), 0.19, 0.05), ("Air", sand(0.01), 0.95, 0.15), ("Air", sand(0.2), 1.5, 0.2)] {
+    for (fluid, mixture, fast, within) in [("Water", bubbles, 0.11, 0.05), ("Water", sand(0.2), 0.19, 0.05), ("Air", sand(0.01), 0.95, 0.15), ("Air", sand(0.2), 1.1, 0.2)] {
         let run = |dt: f64, steps: usize| {
             let mut s = closed_box(fluid, 16, mixture.clone());
             let start = held(&s);

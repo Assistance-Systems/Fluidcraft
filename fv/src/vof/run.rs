@@ -890,26 +890,49 @@ impl FieldSource for TwoPhase {
         }
     }
 
-    /// With heat: the heat flux into the fluid at walls and inlets (W/m²) and the temperature
-    /// of every boundary face (K). With a turbulence model: the y+ of the first cells on the
-    /// no-slip walls that the liquid wets.
+    /// On every boundary face, for the reports there: the velocity, the pressures, the density,
+    /// and the mass (kg/s) and the volume (m³/s) of both fluids that leave through it, as the
+    /// solver carries them. Of two fluids also the share of the liquid. With heat: the
+    /// temperature (K), and the heat flux into the fluid at walls and inlets (W/m²). With a
+    /// turbulence model: the y+ of the first cells on the no-slip walls that the liquid wets.
     fn boundary_names(&self, _zone: usize) -> Vec<FieldInfo> {
-        let mut v = Vec::new();
-        if self.heat.is_some() {
-            v.push(FieldInfo { name: "Wall heat flux".into(), unit: "W/m²".into(), components: 1 });
-            v.push(FieldInfo { name: "Wall temperature".into(), unit: "K".into(), components: 1 });
+        let f = |name: &str, unit: &str, components: usize| FieldInfo { name: name.into(), unit: unit.into(), components };
+        let mut v = vec![
+            f("Velocity", "m/s", 3),
+            f("Pressure", "Pa", 1),
+            f("Pressure without hydrostatics", "Pa", 1),
+            f("Density", "kg/m³", 1),
+            f("Mass flux", "kg/s", 1),
+            f("Volume flux", "m³/s", 1),
+        ];
+        if self.multiphase.is_none() {
+            v.push(f("Water fraction", "", 1));
         }
-        // with a turbulence model: the y+ of the first cells on the no-slip walls
+        if self.heat.is_some() {
+            v.extend([f("Temperature", "K", 1), f("Wall heat flux", "W/m²", 1), f("Wall temperature", "K", 1)]);
+        }
         if self.turbulence.as_ref().is_some_and(|t| !t.wall.faces.is_empty()) {
-            v.push(FieldInfo { name: "Wall y+".into(), unit: "".into(), components: 1 });
+            v.push(f("Wall y+", "", 1));
         }
         v
     }
 
     fn boundary_values(&self, _zone: usize, name: &str) -> Option<Cow<'_, [f64]>> {
+        let ni = self.m.n_internal();
+        let nb = self.m.mesh.n_faces() - ni;
+        // what goes through a face that moves is what the flux has beyond the face's own sweep
+        let volume = |b: usize| self.flux[ni + b] - self.mesh_flux[ni + b];
+        let density = |b: usize| self.settings.phases.rho(self.alpha.boundary[b]);
         match name {
+            "Velocity" => Some(Cow::Owned((0..nb).flat_map(|b| [0, 1, 2].map(|i| self.u[i].boundary[b])).collect())),
+            "Pressure" => Some(Cow::Owned(self.boundary_pressure())),
+            "Pressure without hydrostatics" => Some(Cow::Borrowed(&self.p_rgh.boundary)),
+            "Density" => Some(Cow::Owned((0..nb).map(density).collect())),
+            "Mass flux" => Some(Cow::Owned((0..nb).map(|b| density(b) * volume(b)).collect())),
+            "Volume flux" => Some(Cow::Owned((0..nb).map(volume).collect())),
+            "Water fraction" if self.multiphase.is_none() => Some(Cow::Borrowed(&self.alpha.boundary)),
             "Wall heat flux" => self.heat.as_ref().map(|h| Cow::Borrowed(&h.wall_flux[..])),
-            "Wall temperature" => self.heat.as_ref().map(|h| Cow::Borrowed(&h.t.boundary[..])),
+            "Temperature" | "Wall temperature" => self.heat.as_ref().map(|h| Cow::Borrowed(&h.t.boundary[..])),
             "Wall y+" => self.wetted_wall_y_plus().map(Cow::Owned),
             _ => None,
         }

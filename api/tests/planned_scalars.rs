@@ -330,6 +330,28 @@ fn a_run_with_a_density_that_follows_the_gases_writes_the_fields_offered_before_
     std::fs::remove_dir_all(&dir).ok();
 }
 
+/// A gas that lets itself be compressed: its Mach number, density and total pressures can be reported on before the first run,
+/// and the total pressure is measured from the reference pressure, as the pressure is.
+#[test]
+fn a_run_of_a_gas_on_the_pressure_based_solver_writes_the_fields_offered_before_it() {
+    let (mut s, dir) = ball("gas", json!({"method": "fv_rans", "time": "steady", "turbulence": "laminar"}));
+    execute(&mut s, "case.set", json!({"speed": 100.0})).unwrap();
+    execute(&mut s, "physics.set", json!({"name": "Fluid", "equation_of_state": {"type": "ideal_gas"}})).unwrap();
+    for (name, unit) in [("Mach number", ""), ("Density", "kg/m³"), ("Total pressure", "Pa"), ("Absolute total pressure", "Pa"), ("Total temperature", "K")] {
+        assert_eq!(unit_of(&s, name).as_deref(), Some(unit), "{name}");
+    }
+    let set = run(&mut s);
+    assert_the_plan_is_what_the_run_wrote(&s, &set, &WALL_FIELDS, &[]);
+    let field = |name: &str| set.zones[0].field(name).unwrap_or_else(|| panic!("no {name}")).values.clone();
+    let (gauge, absolute) = (field("Total pressure"), field("Absolute total pressure"));
+    let (p, p_absolute) = (field("Pressure"), field("Absolute pressure"));
+    for c in 0..p.len() {
+        assert!((absolute[c] - gauge[c] - (p_absolute[c] - p[c])).abs() < 1e-3, "cell {c}: {} and {} Pa", gauge[c], absolute[c]);
+        assert!(gauge[c] > p[c] && gauge[c] < p[c] + 20_000.0, "cell {c}: a total pressure of {} Pa over a pressure of {} Pa", gauge[c], p[c]);
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 #[test]
 fn a_cavitating_run_writes_the_fields_offered_before_it() {
     let (mut s, dir) = ball("cavitation", json!({"method": "fv_rans", "time": "transient", "turbulence": "laminar"}));

@@ -32,6 +32,10 @@ pub struct ScalarField {
     /// Boundary faces with a zero normal gradient whatever their patch has, by boundary face (empty where there are
     /// none): the faces of an outlet that are closed to what would flow back in, for the pressure.
     pub shut: Vec<bool>,
+    /// Whether the flow carries this quantity. What leaves through a face with a given value then takes its own along: the value is
+    /// that of what comes in there, as through an inlet whose flow turns, or on the lee side of a domain with a wind given all
+    /// round. Not for the pressure, which is on the face what it is given to be, whichever way the fluid goes.
+    pub carried: bool,
 }
 
 impl ScalarField {
@@ -56,7 +60,13 @@ impl ScalarField {
             old: None,
             old_old: None,
             shut: Vec::new(),
+            carried: false,
         }
+    }
+
+    /// [`ScalarField::uniform`] for a quantity that the flow carries ([`ScalarField::carried`]).
+    pub fn carried(m: &FvMesh, name: &str, value: f64, default: Bc) -> ScalarField {
+        ScalarField { carried: true, ..ScalarField::uniform(m, name, value, default) }
     }
 
     /// Start a new time step: the current values become the old level and the old level
@@ -132,6 +142,20 @@ impl ScalarField {
                     Bc::Gradient(gn) => self.cells[c] + tangential + gn * dn,
                     _ => self.cells[c] + tangential,
                 };
+            }
+        }
+    }
+
+    /// [`ScalarField::update_boundary`] for a quantity the flow `flux` carries: what comes in through an opening that gives no
+    /// value of its own is like the fluid in the cell it comes into. (Taken out to the face with the gradient, it would bring
+    /// in what the cell has more of than its neighbours, or less, and a little more each time round.) `wall` says which faces
+    /// are of a wall that holds the fluid: one that moves along itself has a flux there of the size of a rounding, in or out.
+    pub fn update_carried(&mut self, m: &FvMesh, grad: &[V3], flux: &[f64], wall: impl Fn(usize) -> bool) {
+        self.update_boundary(m, Some(grad));
+        let (ni, own) = (m.n_internal(), m.mesh.owner());
+        for f in ni..m.mesh.n_faces() {
+            if flux[f] < 0.0 && *self.bc_of(m, f) == Bc::ZeroGradient && !wall(f) {
+                self.boundary[f - ni] = self.cells[own[f]];
             }
         }
     }

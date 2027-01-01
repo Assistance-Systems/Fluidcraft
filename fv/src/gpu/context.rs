@@ -22,6 +22,14 @@ impl Precision {
         }
     }
 
+    /// How far apart its numbers lie at one.
+    pub fn rounding(self) -> f64 {
+        match self {
+            Precision::F32 => f32::EPSILON as f64,
+            Precision::F64 => f64::EPSILON,
+        }
+    }
+
     /// The WGSL type behind `alias real`.
     pub fn wgsl(self) -> &'static str {
         match self {

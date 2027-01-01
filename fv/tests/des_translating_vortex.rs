@@ -24,6 +24,8 @@
 //! blend's own doing (it takes 20 % of the weight here, and linear upwind damps with the speed too).
 //! Since the coupling of pressure and velocity takes less from the eddies (`Simple::old_share`): at rest hybrid 0.798,
 //! plain central 0.850, bounded central 0.714; at 10 m/s hybrid 0.462, plain central 0.855, bounded central 0.179.
+//! After 0.14.0, with the whole turbulent stress and one limiter for the whole velocity (`ops::velocity_shares`): at rest hybrid 0.791,
+//! plain central 0.844, bounded central 0.844; at 10 m/s hybrid 0.461, plain central 0.851, bounded central 0.505.
 #![allow(clippy::needless_range_loop)]
 
 use fluidcraft_case::periodic::PeriodicPair;
@@ -137,16 +139,13 @@ fn time_step(max_shift: f64) -> f64 {
     0.15 * (L / N as f64) / (max_shift + 1.0)
 }
 
-/// SST-DDES at rest and at 10 m/s: the blend against plain central differencing with the same model (the reference)
-/// and against the bounded central scheme (for the record).
+/// SST-DDES at rest and at 10 m/s: the blend and the bounded central scheme against plain central differencing with the same model.
 #[test]
 fn the_hybrid_scheme_keeps_the_resolved_eddies_that_its_bounded_central_part_drained() {
     let shifts = [0.0, 10.0];
     let dt = time_step(*shifts.last().unwrap());
     println!("speed | hybrid (the DES's own), plain central (the reference), bounded central: E(T)/E(0) over exact; hybrid's mean upwind weight; Courant");
-    let mut ratios = Vec::new();
-    let mut hybrid = Vec::new();
-    let mut bounded = Vec::new();
+    let (mut ratios, mut bounded) = (Vec::new(), Vec::new());
     for &u in &shifts {
         let h = run(DesBase::KOmegaSst, DesVariant::Ddes, u, dt, None);
         let c = run(DesBase::KOmegaSst, DesVariant::Ddes, u, dt, Some(Convection::Central));
@@ -155,14 +154,16 @@ fn the_hybrid_scheme_keeps_the_resolved_eddies_that_its_bounded_central_part_dra
         assert!(h.courant < 0.25, "the Courant number {} at the speed {u}", h.courant);
         assert!(h.sigma < 0.5, "the box is in the blend's eddy-resolving branch: the mean upwind weight is {:.3}", h.sigma);
         ratios.push(over_exact(&h) / over_exact(&c));
-        hybrid.push(over_exact(&h));
-        bounded.push(over_exact(&b));
+        bounded.push(over_exact(&b) / over_exact(&c));
     }
     // at rest the blend is within 15 % of plain central; at 10 m/s it keeps more than a third of what plain central does
-    // (the bounded central part gave 0.09 of it) and more than twice what the bounded scheme itself keeps
+    // (the bounded central part gave 0.09 of it)
     assert!(ratios[0] > 0.85, "at rest the blend keeps {:.3} of what plain central differencing keeps", ratios[0]);
     assert!(ratios[1] > 0.35, "at 10 m/s the blend keeps {:.3} of what plain central differencing keeps", ratios[1]);
-    assert!(hybrid[1] > 2.0 * bounded[1], "the blend {:.3} against the bounded scheme {:.3} at 10 m/s", hybrid[1], bounded[1]);
+    // the bounded scheme (SAS has it) weighs the whole velocity at once: nothing is lost at rest, and at 10 m/s it keeps 0.59 of what plain
+    // central does. Up to 0.14.0 each component had a limiter of its own, and it kept 0.84 at rest and 0.21 at 10 m/s, less than half of the blend
+    assert!(bounded[0] > 0.98, "at rest the bounded scheme keeps {:.3} of what plain central differencing keeps", bounded[0]);
+    assert!(bounded[1] > 0.5, "at 10 m/s the bounded scheme keeps {:.3} of what plain central differencing keeps", bounded[1]);
 }
 
 /// The other variants of the SST-based DES take the hybrid scheme too and keep the eddies at 10 m/s. (Spalart–Allmaras' DES

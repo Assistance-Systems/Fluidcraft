@@ -602,6 +602,23 @@ impl FieldSource for EulerianRun {
         Some(Cow::Owned(v))
     }
 
+    /// On every boundary face, for the reports there: the mass (kg/s) and the volume (m³/s) of both phases together that left
+    /// through it in the last time step.
+    fn boundary_names(&self, _zone: usize) -> Vec<FieldInfo> {
+        [("Mass flux", "kg/s"), ("Volume flux", "m³/s")].map(|(name, unit)| FieldInfo { name: name.into(), unit: unit.into(), components: 1 }).to_vec()
+    }
+
+    fn boundary_values(&self, _zone: usize, name: &str) -> Option<Cow<'_, [f64]>> {
+        let s = &self.solver;
+        let faces = s.m.n_internal()..s.m.mesh.n_faces();
+        let v = match name {
+            "Mass flux" => faces.map(|f| s.settings.pair.rho_c * s.gc[f] + s.dispersed_density_through(f) * s.gd[f]).collect(),
+            "Volume flux" => faces.map(|f| s.gc[f] + s.gd[f]).collect(),
+            _ => return None,
+        };
+        Some(Cow::Owned(v))
+    }
+
     fn cell_mask(&self, _zone: usize) -> Cow<'_, [CellType]> {
         Cow::Owned(vec![CellType::Active; self.solver.m.n_cells()])
     }

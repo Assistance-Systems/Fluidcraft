@@ -26,8 +26,10 @@ mod thin_layers;
 use fluidcraft_fv::amg::AmgSettings;
 use fluidcraft_fv::gpu::{self, DeviceMethod, FvDevice, FvKernels, GpuContext, GpuGeom, GpuMesh, GpuTwoPhase, GpuTwoPhaseOptions, Kernels, Precision};
 use fluidcraft_fv::solve::Controls;
+use fluidcraft_fv::turbulence::des::Variant;
 use fluidcraft_fv::turbulence::{with_transport_controls, Inflow, Model, WallTreatment};
 use fluidcraft_fv::vof::inter::{Phases, Settings, StepReport};
+use fluidcraft_fv::vof::scale::ScaleSettings;
 use fluidcraft_fv::vof::{FreeSurfaceBc, TwoPhase};
 use fluidcraft_fv::ops::TimeScheme;
 use fluidcraft_fv::FvMesh;
@@ -523,6 +525,33 @@ fn water_over_a_ridge_with_thin_layers() {
     }
 }
 
+/// The same with each choice of limiter and with turbulence. The layers bend over the ridge, and there the solver for one fluid carries the velocity with its
+/// slopes along the layer. This one goes without them (`FvMesh::keep_straight`), and so must the card.
+#[test]
+fn bent_layers_under_a_free_surface_step_like_the_cpu() {
+    let Some(ctx) = device() else { return };
+    use fluidcraft_fv::vof::inter::GradientLimiter::{Always, Auto, Off};
+    for p in precisions(&ctx) {
+        let models =
+            [("limited always", Always, None), ("never limited", Off, None), ("k-ω SST", Auto, Some(Model::KOmegaSst)), ("SST-IDDES", Auto, Some(Model::SstDes(Variant::Iddes)))];
+        for (what, gradient_limiter, model) in models {
+            let make = |p: Precision| {
+                let mut s = thin_layers::stream(tight(Settings { gradient_limiter, ..Settings::default() }, p));
+                let bends = FvMesh::new(s.m.mesh.clone());
+                assert!((0..s.m.n_cells()).any(|c| bends.in_bent_layer(c)) && !(0..s.m.n_cells()).any(|c| s.m.in_bent_layer(c)));
+                if let Some(model) = model {
+                    s.enable_turbulence_with(model, WallTreatment::AllYPlus, Inflow { k: 1e-3, omega: 40.0 }, &[], &ScaleSettings::default()).unwrap();
+                    assert_eq!(s.scale.as_ref().is_some_and(|s| s.low_dissipation), model.scale_resolving());
+                }
+                s
+            };
+            // (with steps of 2 ms the most water that one cell holds, where nothing limits the slopes, is 1.002 in 32-bit numbers and 1.012 in 64-bit ones)
+            let dt = if p == Precision::F64 { 5e-3 } else { 1.5e-3 };
+            compare_scaled(&format!("water over a ridge with thin layers, {what}"), &ctx, &make, p, &[dt; 6], 5.0, |_, _| {});
+        }
+    }
+}
+
 /// Water where the cells slant, with the net force of the cells in the pressure's flux and in the predictor's.
 #[test]
 fn slanted_cells_step_like_the_cpu() {
@@ -639,7 +668,8 @@ fn water_falls_over_a_folded_cell() {
             s.set_water(|x| x[0] < 0.05 && x[1] < 0.12);
             s
         };
-        compare("water over a folded cell", &ctx, &make, p, &[1e-3; 8]);
+        // (the folded cell has a twentieth of the others' volume, and its Courant number is 2.2e-3 off in 32-bit numbers)
+        compare_scaled("water over a folded cell", &ctx, &make, p, &[1e-3; 8], 2.0, |_, _| {});
     }
 }
 

@@ -64,9 +64,6 @@ fn disturb(s: &mut FvSolver) {
     }
 }
 
-/// The boundary-face fields the solver shows for surface reports.
-const REPORT_FACE_FIELDS: [&str; 3] = ["Velocity", "Pressure", "Mass flux"];
-
 /// FNV-1a over the bits of every field the solver shows (less the report fields added since
 /// these fingerprints were taken, which the solver works out from the same state) and of the
 /// flow's own arrays.
@@ -83,7 +80,7 @@ fn fingerprint(s: &FvSolver) -> u64 {
     for info in s.names(0).into_iter().filter(|i| i.name != "Courant number" && i.name != "Wall shear stress") {
         eat(&s.cell_values(0, &info.name).unwrap());
     }
-    for info in s.boundary_names(0).into_iter().filter(|i| !REPORT_FACE_FIELDS.contains(&i.name.as_str())) {
+    for info in s.boundary_names(0).into_iter().filter(|i| !golden::for_reports(&i.name)) {
         eat(&s.boundary_values(0, &info.name).unwrap());
     }
     let f = &s.flow;

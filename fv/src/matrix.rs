@@ -15,6 +15,12 @@ use crate::FvMesh;
 /// "the flow diverged" (0.13.0: air at 0.5 m/s through an empty channel, in its eighth time step).
 pub const NOTHING: f64 = 1e-130;
 
+/// A field counts as differing from its mean by this share of it at least when the residual of its system is measured
+/// ([`LduMatrix::norm_factor`]), which is a million times what the last digit of a number stands for. Where it is the same in every
+/// cell, all that is left of its system is rounding, and so was the scale that this was measured by: the residual said 0.5 for
+/// ever, and a duct that had long been full of one even mixture never counted as settled.
+pub(crate) const EVEN: f64 = 1e-10;
+
 #[derive(Clone, Debug)]
 pub struct LduMatrix {
     pub diag: Vec<f64>,
@@ -83,38 +89,52 @@ impl LduMatrix {
     }
 
     /// Normalisation for residuals that makes them independent of the problem's scale:
-    /// Σ (|A x − A x̄| + |b − A x̄|), with x̄ the mean of x, and [`NOTHING`] more. The same idea as in common CFD codes.
+    /// Σ (|A x − A x̄| + |b − A x̄|), with x̄ the mean of x, the same idea as in common CFD codes, and two small things more: what a field
+    /// that is the same everywhere but for its last digits counts as at least ([`EVEN`]), and [`NOTHING`].
     pub fn norm_factor(&self, m: &FvMesh, x: &[f64]) -> f64 {
-        let n = x.len() as f64;
-        let mean = x.iter().sum::<f64>() / n;
-        let mut ax = vec![0.0; x.len()];
-        self.mul(m, x, &mut ax);
-        let xbar = vec![mean; x.len()];
-        let mut axbar = vec![0.0; x.len()];
-        self.mul(m, &xbar, &mut axbar);
-        ax.iter()
-            .zip(&axbar)
-            .zip(&self.source)
-            .map(|((a, ab), b)| (a - ab).abs() + (b - ab).abs())
-            .sum::<f64>()
-            + NOTHING
+        self.norm_by(x, |x, ax| self.mul(m, x, ax))
+    }
+
+    /// [`LduMatrix::norm_factor`] of a system that has more couplings than this matrix: `mul` puts its product with the first vector into
+    /// the second.
+    pub(crate) fn norm_by(&self, x: &[f64], mul: impl Fn(&[f64], &mut [f64])) -> f64 {
+        let mean = x.iter().sum::<f64>() / x.len() as f64;
+        let (mut ax, mut axbar) = (vec![0.0; x.len()], vec![0.0; x.len()]);
+        mul(x, &mut ax);
+        mul(&vec![mean; x.len()], &mut axbar);
+        let size = ax.iter().zip(&axbar).zip(&self.source).map(|((a, ab), b)| (a - ab).abs() + (b - ab).abs()).sum::<f64>();
+        size + EVEN * mean.abs() * self.diag.iter().map(|d| d.abs()).sum::<f64>() + NOTHING
     }
 
     /// Implicit under-relaxation with factor `alpha` (0 < alpha ≤ 1): makes the matrix at least
     /// diagonally equal and moves `(1 − alpha)/alpha · diag · x_old` to the source.
     pub fn relax(&mut self, m: &FvMesh, x_old: &[f64], alpha: f64) {
+        self.relax_held(m, x_old, alpha, None);
+    }
+
+    /// [`LduMatrix::relax`] with an inertia for each cell, `hold`, in the units of the diagonal: a cell keeps to `x_old`
+    /// by the relaxation or by its inertia, whichever holds it more. Returns what it added to each diagonal, by which the cell keeps
+    /// to `x_old`.
+    pub fn relax_held(&mut self, m: &FvMesh, x_old: &[f64], alpha: f64, hold: Option<&[f64]>) -> Vec<f64> {
         let (own, nb) = (m.mesh.owner(), m.mesh.neighbour());
         let mut sum_off = vec![0.0; self.diag.len()];
         for f in 0..m.n_internal() {
             sum_off[own[f]] += self.upper[f].abs();
             sum_off[nb[f]] += self.lower[f].abs();
         }
+        let mut kept = vec![0.0; self.diag.len()];
         for c in 0..self.diag.len() {
             let d0 = self.diag[c];
-            let d = d0.abs().max(sum_off[c]) / alpha;
-            self.source[c] += (d - d0) * x_old[c];
+            let least = d0.abs().max(sum_off[c]);
+            let mut d = least / alpha;
+            if let Some(h) = hold {
+                d = d.max(least + h[c]);
+            }
+            kept[c] = d - d0;
+            self.source[c] += kept[c] * x_old[c];
             self.diag[c] = d;
         }
+        kept
     }
 
     /// Make the rows whose coefficient is over `limit` times `own`, the one they have without their
@@ -179,6 +199,27 @@ mod tests {
     use super::*;
     use fluidcraft_mesh::block::BlockMesh;
     use fluidcraft_mesh::PatchKind;
+
+    /// A field that is the same everywhere but for its last digits counts as solved, and one that differs by a millionth does not.
+    #[test]
+    fn an_even_field_has_next_to_no_residual() {
+        let mesh = BlockMesh::new_2d(40, 1, [0.0, 0.0], [40.0, 1.0], 1.0);
+        let mesh = (0..4).fold(mesh, |b, side| b.side(side, &format!("side{side}"), PatchKind::Patch)).build().unwrap();
+        let m = FvMesh::new(mesh);
+        let mut a = LduMatrix::zeros(&m);
+        // a stream that carries 0.02 from cell to cell, with some diffusion, and comes in with it
+        a.diag.fill(1.4);
+        a.upper.fill(-0.2);
+        a.lower.fill(-1.2);
+        (a.diag[0], a.diag[39]) = (1.6, 1.2);
+        a.source[0] = 1.4 * 0.02;
+        let off = |by: f64| {
+            let x: Vec<f64> = (0..40).map(|c| 0.02 * (1.0 + by * ((c * 7 % 11) as f64 - 5.0))).collect();
+            a.residual(&m, &x).iter().map(|r| r.abs()).sum::<f64>() / a.norm_factor(&m, &x)
+        };
+        assert!(off(0.0) < 1e-5 && off(1e-16) < 1e-4, "{} {}", off(0.0), off(1e-16));
+        assert!(off(1e-6) > 0.1, "{}", off(1e-6));
+    }
 
     /// Six cells in a row, each coupled to its neighbours, and a sink of 10¹⁴ in the third.
     #[test]

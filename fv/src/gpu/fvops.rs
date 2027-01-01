@@ -12,7 +12,7 @@
 //! | [`ops::interpolate`], `ScalarField::face_value` | [`FvDevice::interpolate`], [`FvDevice::interpolate_field`] |
 //! | [`ops::laplacian`] (with the non-orthogonal correction) | [`FvDevice::laplacian`] |
 //! | [`ops::laplacian_flux`] | [`FvDevice::laplacian_flux`] |
-//! | [`ops::convection`] (every [`Convection`] scheme), [`ops::convection_hybrid`] | [`FvDevice::convection`], [`FvDevice::convection_hybrid`] |
+//! | [`ops::convection`] (every [`Convection`] scheme), [`ops::convection_hybrid`], [`ops::convection_by_shares`] | [`FvDevice::convection`], [`FvDevice::convection_hybrid`], [`FvDevice::convection_by_shares`] |
 //! | [`ops::divergence`] | [`FvDevice::divergence`] |
 //! | [`ops::ddt`] | [`FvDevice::ddt`] |
 //! | [`ops::add_source`] | [`FvDevice::add_source`], [`FvDevice::add_source_uniform`] |
@@ -40,7 +40,7 @@
 use super::context::{GpuContext, Precision};
 use super::field::{DeviceMatrix, GpuArray, GpuField};
 use super::fvk::{FvKernels, Role, P};
-use super::geom::{pack, unpack, GpuGeom};
+use super::geom::{mark, pack, unpack, GpuGeom};
 use super::kernels::Kernels;
 use super::amgdev::HostTopology;
 use super::krylov::{run_jobs, Around, DeviceMethod, Job};
@@ -231,10 +231,10 @@ impl Ddt {
 }
 
 /// Face arrays the matrix terms share: the faces' shares of the cells' rows.
-struct Scratch {
-    fa: GpuArray,
-    fb: GpuArray,
-    fs: GpuArray,
+pub(super) struct Scratch {
+    pub fa: GpuArray,
+    pub fb: GpuArray,
+    pub fs: GpuArray,
 }
 
 /// The operators of one mesh in one precision, and the solver workspace of its matrices.
@@ -251,7 +251,7 @@ pub struct FvDevice {
     /// The mesh's owner and neighbour lists on the host, for the structure of the AMG hierarchy of
     /// a matrix that is on the device ([`DeviceMethod::PcgAmg`]); set by [`FvDevice::attach_topology`].
     topology: Option<Arc<HostTopology>>,
-    dummy: wgpu::Buffer,
+    pub(super) dummy: wgpu::Buffer,
     /// The most workgroups of one dispatch along one dimension (the device's limit; a smaller one
     /// makes grids of workgroups, for testing the indexing of meshes of over 16 M cells).
     pub max_groups: u32,
@@ -280,6 +280,8 @@ pub struct FvDevice {
     pub lsq_kept: bool,
     /// The first face and the number of faces of every patch, from [`FvDevice::attach_topology`].
     patch_faces: Vec<(usize, usize)>,
+    /// The cells whose sides lean over the walls ([`FvDevice::attach_leaning`]); None without any.
+    pub(super) leaning: Option<super::leaning::GpuLeaning>,
 }
 
 /// The geometry of the least-squares gradient ([`grad::least_squares`](crate::grad::least_squares)) kept on the device: the
@@ -368,6 +370,7 @@ impl FvDevice {
             lsq: OnceLock::new(),
             lsq_kept: prec == Precision::F64,
             patch_faces: Vec::new(),
+            leaning: None,
         })
     }
 
@@ -445,7 +448,7 @@ impl FvDevice {
     }
 
     /// The faces' scratch arrays of the matrix terms, made on first use.
-    fn scratch(&self) -> Result<&Scratch, String> {
+    pub(super) fn scratch(&self) -> Result<&Scratch, String> {
         if let Some(s) = self.scratch.get() {
             return Ok(s);
         }
@@ -469,6 +472,10 @@ impl FvDevice {
             Fcn => self.geom.fcn_buffer(),
             Dlt => &self.geom.dlt,
             Wt => &self.geom.wt,
+            Mrk => &self.geom.marks,
+            Acr => self.geom.layers.as_ref().unwrap_or(&self.dummy),
+            Wpl => self.geom.warped.as_ref().map_or(&self.dummy, |w| &w.place),
+            Wsk => self.geom.warped.as_ref().map_or(&self.dummy, |w| &w.aside),
             _ => panic!("{r:?} is not a geometry role"),
         }
     }
@@ -525,7 +532,7 @@ impl FvDevice {
         let (mut read, mut written) = (0.0f64, 0.0f64);
         let all = geo.iter().map(|r| (*r, self.geo(*r))).chain(io.iter().map(|(r, b)| (*r, *b)));
         for (r, b) in all {
-            let elem = if matches!(r, Own | Nbr | Cst | Cfc | Fpat) { 4 } else { self.prec.bytes() as u64 };
+            let elem = if r.is_index() { 4 } else { self.prec.bytes() as u64 };
             // a face vector's buffer is padded between its planes: count the planes' numbers
             let size = if r.planes().is_some() { 3 * nf * elem } else { b.size() };
             if size <= 64 {
@@ -707,6 +714,22 @@ impl FvDevice {
         self.lsq.get_or_init(|| made).as_ref()
     }
 
+    /// The weighted difference vectors of the faces, w d with w = 1/(d·d) (3 planes of the faces), as [`Lsq`] keeps them.
+    pub(super) fn weighted_differences(&self) -> Result<&GpuArray, String> {
+        self.always_lsq().map(|l| &l.wd)
+    }
+
+    /// The inverses of the cells' least-squares matrices (6 planes of the cells), as [`Lsq`] keeps them.
+    pub(super) fn inverse_matrices(&self) -> Result<&GpuArray, String> {
+        self.always_lsq().map(|l| &l.inv)
+    }
+
+    /// [`Lsq`] whether [`FvDevice::lsq_kept`] is on or not.
+    fn always_lsq(&self) -> Result<&Lsq, String> {
+        let kept = self.lsq.get_or_init(|| self.make_lsq().ok());
+        kept.as_ref().ok_or_else(|| format!("the least-squares matrices of this mesh do not fit a buffer of {}", self.ctx.adapter_name))
+    }
+
     /// Whether `phi` is empty on the mesh's empty patches and on no other.
     fn empty_as_the_mesh(&self, phi: &GpuField) -> bool {
         phi.bcs.len() == self.geom.patches.len() && phi.bcs.iter().zip(&self.geom.patches).all(|(b, (_, kind))| (*b == Bc::Empty) == (*kind == PatchKind::Empty))
@@ -718,7 +741,7 @@ impl FvDevice {
     fn gradient_by_faces(&self, plan: &mut Plan, phi: &GpuField, out: &GpuArray) -> Result<(), String> {
         let Some(l) = self.geom.by_faces.as_ref().filter(|_| self.empty_as_the_mesh(phi)) else { return Ok(()) };
         let buffers = [(Ia, &phi.cells.buf), (Ib, &phi.boundary.buf), (Ig, &l.buf), (Oa, &out.buf)];
-        self.push(plan, self.op("k_grad_by_faces", &[Own, Nbr, Cst, Cfc], &buffers, &[], &[l.stride as u32], l.len))
+        self.push(plan, self.op("k_grad_by_faces", &[Own, Nbr, Cst, Cfc], &buffers, &[], &[l.stride as u32, 0], l.len))
     }
 
     fn make_lsq(&self) -> Result<Lsq, String> {
@@ -789,11 +812,9 @@ impl FvDevice {
     /// the kept least-squares geometry unavailable, or without the host's copy of the mesh topology, it is the full
     /// gradient. A mesh with no boundary cell that has a non-empty boundary face costs no dispatch.
     pub fn grad_least_squares_again(&self, plan: &mut Plan, phi: &GpuField, out: &GpuArray) -> Result<(), String> {
-        let (Some(l), Some(topo)) = (self.lsq_for(phi), self.topology.as_ref()) else {
+        let (Some(_), Some(topo)) = (self.lsq_for(phi), self.topology.as_ref()) else {
             return self.grad_least_squares(plan, phi, out);
         };
-        self.expect_field(phi)?;
-        self.expect("gradient", out, self.n_cells(), 3)?;
         // a whole number is exact in a 32-bit real up to 2^24
         if self.prec == Precision::F32 && self.n_cells() >= 1 << 24 {
             return self.grad_least_squares(plan, phi, out);
@@ -812,16 +833,26 @@ impl FvDevice {
             return Ok(());
         }
         let list = self.ctx.storage_from("ls-boundary-cells", &pack(self.prec, &cells.iter().map(|&c| c as f64).collect::<Vec<_>>()));
+        self.grad_least_squares_in(plan, phi, &list, cells.len(), out).map(|_| ())
+    }
+
+    /// The least-squares gradient of `phi` in the `n` cells of `list` only (whole numbers in reals); the rest of `out` stays as it is.
+    /// False, and nothing done, without the kept least-squares geometry.
+    pub(super) fn grad_least_squares_in(&self, plan: &mut Plan, phi: &GpuField, list: &wgpu::Buffer, n: usize, out: &GpuArray) -> Result<bool, String> {
+        let Some(l) = self.lsq_for(phi) else { return Ok(false) };
+        self.expect_field(phi)?;
+        self.expect("gradient", out, self.n_cells(), 3)?;
         let op = self.op(
             "k_grad_lsl",
             &[Own, Nbr, Cst, Cfc, Fpat],
-            &[(Ia, &phi.cells.buf), (Ib, &phi.boundary.buf), (Ic, &phi.bc_table), (Id, &l.wd.buf), (Ie, &l.inv.buf), (Ig, &list), (Oa, &out.buf)],
+            &[(Ia, &phi.cells.buf), (Ib, &phi.boundary.buf), (Ic, &phi.bc_table), (Id, &l.wd.buf), (Ie, &l.inv.buf), (Ig, list), (Oa, &out.buf)],
             &[],
             &[],
-            cells.len(),
+            n,
         );
         self.push(plan, op)?;
-        self.gradient_by_faces(plan, phi, out)
+        self.gradient_by_faces(plan, phi, out)?;
+        Ok(true)
     }
 
     /// The Green-Gauss gradient of `phi` ([`grad::green_gauss`](crate::grad::green_gauss)).
@@ -866,18 +897,88 @@ impl FvDevice {
         }
     }
 
-    /// [`grad::for_convection`](crate::grad::for_convection): [`FvDevice::cell_limited`], and for a `scheme` that
-    /// carries a cell's value to its faces with the gradient the limited one in the cells that overreach too
-    /// ([`FvMesh::overreaching`]).
+    /// [`grad::for_convection`](crate::grad::for_convection): the gradient `g` of `phi` as convection with `scheme` takes it.
+    /// It is [`FvDevice::cell_limited`], for a `scheme` that carries a cell's value to its faces the limited one in the cells
+    /// that overreach too, and in the thin cells of layers that bend a slope of their own.
     pub fn for_convection(&self, plan: &mut Plan, phi: &GpuField, g: &GpuArray, scheme: Convection, out: &GpuArray) -> Result<(), String> {
-        let Some(over) = self.geom.overreaching.as_ref().filter(|_| crate::grad::extrapolates(scheme)) else {
-            return self.cell_limited(plan, phi, g, out);
-        };
+        if self.geom.poor {
+            return self.limited_for_convection(plan, phi, g, out);
+        }
+        if self.geom.has(mark::OVERREACHES) && crate::grad::extrapolates(scheme) {
+            self.limit_marked(plan, phi, g, [mark::OVERREACHES | mark::LAYER, mark::OVERREACHES], out)?;
+        } else {
+            self.copy(plan, g, out)?;
+        }
+        self.layer_slopes(plan, phi, out)
+    }
+
+    /// [`grad::limited_for_convection`](crate::grad::limited_for_convection): [`FvDevice::for_convection`] with the gradient limited in every
+    /// cell, but the thin ones of layers that bend.
+    pub fn limited_for_convection(&self, plan: &mut Plan, phi: &GpuField, g: &GpuArray, out: &GpuArray) -> Result<(), String> {
+        if self.geom.layers.is_none() {
+            return self.barth_jespersen(plan, phi, g, out);
+        }
+        self.limit_marked(plan, phi, g, [mark::LAYER, 0], out)?;
+        self.layer_slopes(plan, phi, out)
+    }
+
+    /// [`grad::unlimited_for_convection`](crate::grad::unlimited_for_convection): [`FvDevice::for_convection`] without a limiter anywhere. On a
+    /// mesh without layers that bend that is `g` itself: then `out` is left as it is, and the answer is false.
+    pub fn unlimited_for_convection(&self, plan: &mut Plan, phi: &GpuField, g: &GpuArray, out: &GpuArray) -> Result<bool, String> {
+        if self.geom.layers.is_none() {
+            return Ok(false);
+        }
+        self.copy(plan, g, out)?;
+        self.layer_slopes(plan, phi, out)?;
+        Ok(true)
+    }
+
+    /// `periodic::slopes_to_faces` of the processor: the gradient `g` of a component `phi` of the velocity as it takes it to the faces, with `hold` a part of
+    /// it in cells that overreach beside a much thinner one, and in the thin cells of layers that bend a slope of its own. In `out`, or `g` itself where there are no
+    /// such cells.
+    pub(super) fn to_faces<'a>(&self, plan: &mut Plan, phi: &GpuField, g: &'a GpuArray, hold: bool, out: &'a GpuArray) -> Result<&'a GpuArray, String> {
+        if let Some(kept) = self.geom.kept_slopes.as_ref().filter(|_| hold) {
+            self.push(plan, self.op("k_kept_slopes", &[], &[(Ia, kept), (Ie, &g.buf), (Oa, &out.buf)], &[], &[], self.n_cells()))?;
+        } else if self.geom.layers.is_none() {
+            return Ok(g);
+        } else {
+            self.copy(plan, g, out)?;
+        }
+        self.layer_slopes(plan, phi, out)?;
+        Ok(out)
+    }
+
+    /// The gradient `g` of `phi` as the convection of a turbulence model's field takes it (`grad::unlimited_for_convection` of the processor): `g` itself, or
+    /// on a mesh with layers that bend `spare`, an array of [`FvDevice::spare_slopes`], with those of their thin cells put in.
+    pub(super) fn along_layers<'a>(&self, plan: &mut Plan, phi: &GpuField, g: &'a GpuArray, spare: &'a Option<GpuArray>) -> Result<&'a GpuArray, String> {
+        match spare {
+            Some(out) if self.unlimited_for_convection(plan, phi, g, out)? => Ok(out),
+            _ => Ok(g),
+        }
+    }
+
+    /// The array that [`FvDevice::along_layers`] needs on this mesh, if any.
+    pub(super) fn spare_slopes(&self) -> Result<Option<GpuArray>, String> {
+        self.geom.layers.as_ref().map(|_| self.cell_vector("slopes-in-layers")).transpose()
+    }
+
+    /// The gradient `g`, limited in the cells whose marks ([`mark`]) under the mask `which[0]` are `which[1]`.
+    fn limit_marked(&self, plan: &mut Plan, phi: &GpuField, g: &GpuArray, which: [u32; 2], out: &GpuArray) -> Result<(), String> {
         self.expect_field(phi)?;
         self.expect("gradient", g, self.n_cells(), 3)?;
         self.expect("limited gradient", out, self.n_cells(), 3)?;
-        let io = [(Ia, &phi.cells.buf), (Ib, &phi.boundary.buf), (Ie, &g.buf), (Ig, over), (Oa, &out.buf)];
-        self.push(plan, self.op("k_bj_marked", &[Own, Nbr, Cst, Cfc, Cc, Fc, Fcn], &io, &[], &[], self.n_cells()))
+        let io = [(Ia, &phi.cells.buf), (Ib, &phi.boundary.buf), (Ie, &g.buf), (Oa, &out.buf)];
+        self.push(plan, self.op("k_bj_marked", &[Own, Nbr, Cst, Cfc, Cc, Fc, Fcn, Mrk], &io, &[], &which, self.n_cells()))
+    }
+
+    /// Put the slopes of the thin cells of layers that bend in `out`, which has the least-squares gradient of `phi` there
+    /// (`grad::layers`). Nothing on a mesh without such layers.
+    fn layer_slopes(&self, plan: &mut Plan, phi: &GpuField, out: &GpuArray) -> Result<(), String> {
+        if self.geom.layers.is_none() {
+            return Ok(());
+        }
+        let io = [(Ia, &phi.cells.buf), (Ib, &phi.boundary.buf), (Ic, &phi.bc_table), (Oa, &out.buf)];
+        self.push(plan, self.op("k_layer_slope", &[Own, Nbr, Cst, Cfc, Fpat, Vol, Sf, Wt, Acr], &io, &[], &[], self.n_cells()))
     }
 
     // ---- faces ------------------------------------------------------------------------------------
@@ -888,6 +989,14 @@ impl FvDevice {
         self.expect("cell values", v, self.n_cells(), 1)?;
         self.expect("face values", out, self.n_faces(), 1)?;
         let op = self.op("k_interp", &[Own, Nbr, Wt], &[(Ia, &v.buf), (Ib, &self.dummy), (Oa, &out.buf)], &[], &[0], self.n_faces());
+        self.push(plan, op)
+    }
+
+    /// [`FvDevice::interpolate`] with each cell counting by its share of the way (`simple::coefficient::mean_by_way`).
+    pub(crate) fn mean_by_way(&self, plan: &mut Plan, v: &GpuArray, out: &GpuArray) -> Result<(), String> {
+        self.expect("cell values", v, self.n_cells(), 1)?;
+        self.expect("face values", out, self.n_faces(), 1)?;
+        let op = self.op("k_interp", &[Own, Nbr, Wt], &[(Ia, &v.buf), (Ib, &self.dummy), (Oa, &out.buf)], &[], &[0, 1], self.n_faces());
         self.push(plan, op)
     }
 
@@ -963,6 +1072,19 @@ impl FvDevice {
         self.push(plan, op)
     }
 
+    /// After [`FvDevice::update_boundary`] of a quantity that the face flux `flux` carries: what comes in through an opening that
+    /// gives no value of its own is like the fluid in the cell it comes into ([`ScalarField::update_carried`]). `walls` are the
+    /// patches that hold the fluid.
+    pub fn carry_in(&self, plan: &mut Plan, phi: &GpuField, flux: &GpuArray, walls: &[usize]) -> Result<(), String> {
+        self.expect_field(phi)?;
+        self.expect("flux", flux, self.n_faces(), 1)?;
+        let held: Vec<f64> = (0..phi.bcs.len().max(1)).map(|k| f64::from(walls.contains(&k))).collect();
+        let held = self.ctx.storage_from("walls", &pack(self.prec, &held));
+        let io = [(Ia, &phi.cells.buf), (Ib, &flux.buf), (Ic, &phi.bc_table), (Id, &held), (Oa, &phi.boundary.buf)];
+        let op = self.op("k_carry_in", &[Own, Fpat], &io, &[], &[], self.n_boundary());
+        self.push(plan, op)
+    }
+
     // ---- matrix terms -----------------------------------------------------------------------------
 
     /// The step that makes every cell add the shares of its faces (written by the face kernels
@@ -983,6 +1105,19 @@ impl FvDevice {
     /// Add `-∇·(Γ ∇φ)` to `a` ([`ops::laplacian`](crate::ops::laplacian)): `gamma` per face; with a
     /// cell gradient `grad` the explicit non-orthogonal correction (limited on a poor mesh).
     pub fn laplacian(&self, plan: &mut Plan, a: &DeviceMatrix, gamma: &GpuArray, phi: &GpuField, grad: Option<&GpuArray>) -> Result<(), String> {
+        self.laplacian_by(plan, a, gamma, phi, grad, None)
+    }
+
+    /// [`FvDevice::laplacian`] where the owner's gradient weighs `owners` in the slanted part of each inner face (`ops::laplacian_by`).
+    pub(crate) fn laplacian_by(
+        &self,
+        plan: &mut Plan,
+        a: &DeviceMatrix,
+        gamma: &GpuArray,
+        phi: &GpuField,
+        grad: Option<&GpuArray>,
+        owners: Option<&GpuArray>,
+    ) -> Result<(), String> {
         self.expect_matrix(a)?;
         self.expect_field(phi)?;
         self.expect("gamma", gamma, self.n_faces(), 1)?;
@@ -992,14 +1127,15 @@ impl FvDevice {
         let s = self.scratch()?;
         let g = grad.map(|g| &g.buf).unwrap_or(&self.dummy);
         let flags = [grad.is_some() as u32, self.geom.poor as u32];
-        let int = self.op(
-            "k_lap_int",
-            &[Own, Nbr, Sf, Dlt, Wt],
-            &[(Ia, &phi.cells.buf), (Id, &gamma.buf), (Ie, g), (Oa, &a.upper.buf), (Ob, &a.lower.buf), (Oc, &s.fa.buf), (Od, &s.fb.buf), (Oe, &s.fs.buf)],
-            &[],
-            &flags,
-            self.n_internal(),
-        );
+        let mut io = vec![(Ia, &phi.cells.buf), (Id, &gamma.buf), (Ie, g), (Oa, &a.upper.buf), (Ob, &a.lower.buf), (Oc, &s.fa.buf), (Od, &s.fb.buf), (Oe, &s.fs.buf)];
+        let int = match owners {
+            Some(owners) => {
+                self.expect("owners' parts", owners, self.n_internal(), 1)?;
+                io.push((Ig, &owners.buf));
+                self.op("k_lap_int_by", &[Own, Nbr, Sf, Dlt], &io, &[], &flags, self.n_internal())
+            }
+            None => self.op("k_lap_int", &[Own, Nbr, Sf, Dlt, Wt], &io, &[], &flags, self.n_internal()),
+        };
         self.push(plan, int)?;
         let bnd = self.op(
             "k_lap_bnd",
@@ -1024,6 +1160,21 @@ impl FvDevice {
     /// cell values `before` ([`ops::laplacian_flux_after`](crate::ops::laplacian_flux_after)): the
     /// fluxes close in every cell as far as the system was solved.
     pub fn laplacian_flux_after(&self, plan: &mut Plan, out: &GpuArray, gamma: &GpuArray, phi: &GpuField, grad: Option<&GpuArray>, before: &GpuArray) -> Result<(), String> {
+        self.laplacian_flux_by(plan, out, gamma, phi, grad, before, None)
+    }
+
+    /// [`FvDevice::laplacian_flux_after`] of a matrix that [`FvDevice::laplacian_by`] made (`ops::laplacian_flux_by`).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn laplacian_flux_by(
+        &self,
+        plan: &mut Plan,
+        out: &GpuArray,
+        gamma: &GpuArray,
+        phi: &GpuField,
+        grad: Option<&GpuArray>,
+        before: &GpuArray,
+        owners: Option<&GpuArray>,
+    ) -> Result<(), String> {
         self.expect_field(phi)?;
         self.expect("gamma", gamma, self.n_faces(), 1)?;
         self.expect("Laplacian flux", out, self.n_faces(), 1)?;
@@ -1033,14 +1184,15 @@ impl FvDevice {
         }
         let g = grad.map(|g| &g.buf).unwrap_or(&self.dummy);
         let flags = [grad.is_some() as u32, self.geom.poor as u32];
-        let op = self.op(
-            "k_lap_flux",
-            &[Own, Nbr, Fpat, Sf, Dlt, Wt],
-            &[(Ia, &phi.cells.buf), (Ib, &phi.boundary.buf), (Ic, &phi.bc_table), (Id, &gamma.buf), (Ie, g), (Ig, &before.buf), (Oa, &out.buf)],
-            &[],
-            &flags,
-            self.n_faces(),
-        );
+        let mut io = vec![(Ia, &phi.cells.buf), (Ib, &phi.boundary.buf), (Ic, &phi.bc_table), (Id, &gamma.buf), (Ie, g), (Ig, &before.buf), (Oa, &out.buf)];
+        let op = match owners {
+            Some(owners) => {
+                self.expect("owners' parts", owners, self.n_internal(), 1)?;
+                io.push((Ih, &owners.buf));
+                self.op("k_lap_flux_by", &[Own, Nbr, Fpat, Sf, Dlt], &io, &[], &flags, self.n_faces())
+            }
+            None => self.op("k_lap_flux", &[Own, Nbr, Fpat, Sf, Dlt, Wt], &io, &[], &flags, self.n_faces()),
+        };
         self.push(plan, op)
     }
 
@@ -1057,9 +1209,25 @@ impl FvDevice {
         }
         let s = self.scratch()?;
         let ni = self.n_internal();
+        if let Some(g) = grad.filter(|_| self.geom.layers.is_some() && !matches!(scheme, Convection::Upwind | Convection::Central)) {
+            // along the layers that bend: upwind in the matrix, and then the scheme's correction
+            self.upwind(plan, a, flux)?;
+            let op = match scheme {
+                Convection::LinearUpwind => self.op("k_ways_lu", &[Own, Nbr, Sf, Acr, Fc, Fcn, Cc], &[(Id, &flux.buf), (Ie, &g.buf), (Oe, &s.fs.buf)], &[], &[], ni),
+                _ => {
+                    let code = if scheme == Convection::LimitedLinear { 4 } else { 3 };
+                    let io = [(Ia, &phi.cells.buf), (Id, &flux.buf), (Ie, &g.buf), (Oe, &s.fs.buf)];
+                    self.op("k_ways_blend", &[Own, Nbr, Wt, Dlt, Sf, Acr], &io, &[], &[code], ni)
+                }
+            };
+            self.push(plan, op)?;
+            return self.convection_boundary_and_gather(plan, a, flux, phi);
+        }
         let out = [(Oa, &a.upper.buf), (Ob, &a.lower.buf), (Oc, &s.fa.buf), (Od, &s.fb.buf), (Oe, &s.fs.buf)];
         let op = match (scheme, grad) {
-            (Convection::Upwind, _) | (Convection::LinearUpwind, None) | (Convection::LimitedLinear, None) => self.op("k_conv_up", &[], &chain(&[(Id, &flux.buf)], &out), &[], &[], ni),
+            (Convection::Upwind, _) | (Convection::LinearUpwind, None) | (Convection::LimitedLinear, None) => {
+                return self.upwind(plan, a, flux).and_then(|_| self.convection_boundary_and_gather(plan, a, flux, phi))
+            }
             (Convection::LinearUpwind, Some(g)) => self.op("k_conv_lu", &[Own, Nbr, Fc, Fcn, Cc], &chain(&[(Id, &flux.buf), (Ie, &g.buf)], &out), &[], &[], ni),
             (Convection::Central, _) | (Convection::BoundedCentral | Convection::Hybrid, None) => {
                 self.op("k_conv_central", &[Own, Nbr, Wt], &chain(&[(Ia, &phi.cells.buf), (Id, &flux.buf)], &out), &[], &[], ni)
@@ -1075,6 +1243,13 @@ impl FvDevice {
         self.convection_boundary_and_gather(plan, a, flux, phi)
     }
 
+    /// Upwind on the inner faces: its shares of the matrix, and nothing yet in the source's.
+    fn upwind(&self, plan: &mut Plan, a: &DeviceMatrix, flux: &GpuArray) -> Result<(), String> {
+        let s = self.scratch()?;
+        let io = [(Id, &flux.buf), (Oa, &a.upper.buf), (Ob, &a.lower.buf), (Oc, &s.fa.buf), (Od, &s.fb.buf), (Oe, &s.fs.buf)];
+        self.push(plan, self.op("k_conv_up", &[], &io, &[], &[], self.n_internal()))
+    }
+
     fn convection_boundary_and_gather(&self, plan: &mut Plan, a: &DeviceMatrix, flux: &GpuArray, phi: &GpuField) -> Result<(), String> {
         let s = self.scratch()?;
         let bnd = self.op(
@@ -1087,6 +1262,37 @@ impl FvDevice {
         );
         self.push(plan, bnd)?;
         self.gather(plan, a)
+    }
+
+    /// Component `i` of the velocity, `phi` with the gradient `grad` as convection takes it, adds its part to `change`: the two numbers per inner
+    /// face that a scheme that weighs compares ([`ops::velocity_shares`](crate::ops::velocity_shares)). Component 0 comes first and starts
+    /// them afresh.
+    pub fn weigh_change(&self, plan: &mut Plan, i: usize, flux: &GpuArray, phi: &GpuField, grad: &GpuArray, change: &GpuArray) -> Result<(), String> {
+        self.expect_field(phi)?;
+        self.expect("flux", flux, self.n_faces(), 1)?;
+        self.expect("gradient", grad, self.n_cells(), 3)?;
+        self.expect("change", change, self.n_internal(), 2)?;
+        let io = [(Ia, &phi.cells.buf), (Id, &flux.buf), (Ie, &grad.buf), (Oa, &change.buf)];
+        let op = match self.geom.layers {
+            None => self.op("k_conv_change", &[Own, Nbr, Dlt], &io, &[], &[i as u32], self.n_internal()),
+            Some(_) => self.op("k_ways_change", &[Own, Nbr, Dlt, Sf, Acr], &io, &[], &[i as u32], self.n_internal()),
+        };
+        self.push(plan, op)
+    }
+
+    /// Add to the source of `a`, which has the upwind convection of the component `phi` of a velocity, what `scheme`
+    /// ([`Convection::weighs`]) gives beyond it ([`ops::convection_by_shares`](crate::ops::convection_by_shares)), when every component has
+    /// added its part to `change` ([`FvDevice::weigh_change`]).
+    pub fn convection_by_shares(&self, plan: &mut Plan, a: &DeviceMatrix, flux: &GpuArray, phi: &GpuField, change: &GpuArray, scheme: Convection) -> Result<(), String> {
+        self.expect_matrix(a)?;
+        self.expect_field(phi)?;
+        self.expect("flux", flux, self.n_faces(), 1)?;
+        self.expect("change", change, self.n_internal(), 2)?;
+        let s = self.scratch()?;
+        let code = if scheme == Convection::LimitedLinear { 4 } else { 3 };
+        let io = [(Ia, &phi.cells.buf), (Ib, &change.buf), (Id, &flux.buf), (Oe, &s.fs.buf)];
+        self.push(plan, self.op("k_conv_shares", &[Own, Nbr, Wt], &io, &[], &[code], self.n_internal()))?;
+        self.push(plan, self.op("k_gather_source", &[Own, Cst, Cfc], &[(Ic, &s.fs.buf), (Ob, &a.source.buf)], &[], &[], self.n_cells()))
     }
 
     /// Add `∇·(F φ) - ∇·(Γ ∇φ)` to `a` within bounds ([`ops::transport_bounded`](crate::ops::transport_bounded)):
@@ -1112,14 +1318,12 @@ impl FvDevice {
         // (the face arrays of the two are free again)
         let s = self.scratch()?;
         let (beyond, conducts) = (&s.fs.buf, &s.fa.buf);
-        let faces = self.op(
-            "k_bound_face",
-            &[Own, Nbr, Sf, Dlt, Wt],
-            &[(Ia, &phi.cells.buf), (Id, &gamma.buf), (Ie, &grad.buf), (Ig, &limited.buf), (Ih, &flux.buf), (Oa, beyond), (Ob, conducts)],
-            &[],
-            &[0, self.geom.poor as u32],
-            self.n_faces(),
-        );
+        let io = [(Ia, &phi.cells.buf), (Id, &gamma.buf), (Ie, &grad.buf), (Ig, &limited.buf), (Ih, &flux.buf), (Oa, beyond), (Ob, conducts)];
+        let flags = [0, self.geom.poor as u32];
+        let faces = match self.geom.layers {
+            None => self.op("k_bound_face", &[Own, Nbr, Sf, Dlt, Wt], &io, &[], &flags, self.n_faces()),
+            Some(_) => self.op("k_ways_bound", &[Own, Nbr, Sf, Dlt, Wt, Acr], &io, &[], &flags, self.n_faces()),
+        };
         self.push(plan, faces)?;
         let cells = self.op(
             "k_bound_share",
@@ -1173,16 +1377,12 @@ impl FvDevice {
         let s = self.scratch()?;
         let ni = self.n_internal();
         // upwind in the matrix, the blended correction in the owner's source share
-        let up = self.op("k_conv_up", &[], &[(Id, &flux.buf), (Oa, &a.upper.buf), (Ob, &a.lower.buf), (Oc, &s.fa.buf), (Od, &s.fb.buf), (Oe, &s.fs.buf)], &[], &[], ni);
-        self.push(plan, up)?;
-        let hy = self.op(
-            "k_conv_hybrid",
-            &[Own, Nbr, Wt, Dlt, Fc, Fcn, Cc],
-            &[(Ia, &phi.cells.buf), (Id, &flux.buf), (Ie, &grad.buf), (Ig, &sigma.buf), (Oe, &s.fs.buf)],
-            &[],
-            &[],
-            ni,
-        );
+        self.upwind(plan, a, flux)?;
+        let io = [(Ia, &phi.cells.buf), (Id, &flux.buf), (Ie, &grad.buf), (Ig, &sigma.buf), (Oe, &s.fs.buf)];
+        let hy = match self.geom.layers {
+            None => self.op("k_conv_hybrid", &[Own, Nbr, Wt, Dlt, Fc, Fcn, Cc], &io, &[], &[], ni),
+            Some(_) => self.op("k_ways_hybrid", &[Own, Nbr, Wt, Sf, Acr, Fc, Fcn, Cc], &io, &[], &[], ni),
+        };
         self.push(plan, hy)?;
         self.convection_boundary_and_gather(plan, a, flux, phi)
     }
@@ -1224,8 +1424,20 @@ impl FvDevice {
         let biased = if biased == Convection::Hybrid { 3 } else { code(biased) };
         let s = self.scratch()?;
         let ni = self.n_internal();
-        let up = self.op("k_conv_up", &[], &[(Id, &flux.buf), (Oa, &a.upper.buf), (Ob, &a.lower.buf), (Oc, &s.fa.buf), (Od, &s.fb.buf), (Oe, &s.fs.buf)], &[], &[], ni);
-        self.push(plan, up)?;
+        self.upwind(plan, a, flux)?;
+        if self.geom.layers.is_some() {
+            // the faces at the surface, and then the others
+            for (scheme, g, at_the_surface) in [(biased, grad, 1), (code(low), grad_low, 0)] {
+                let io = [(Ia, &phi.cells.buf), (Id, &flux.buf), (Ie, &g.buf), (Ih, &split.buf), (Oe, &s.fs.buf)];
+                let ints = [scheme, at_the_surface];
+                let op = match scheme {
+                    1 | 5 => self.op("k_split_reach", &[Own, Nbr, Wt, Sf, Acr, Fc, Fcn, Cc], &io, &[], &ints, ni),
+                    _ => self.op("k_split_blend", &[Own, Nbr, Wt, Dlt, Sf, Acr], &io, &[], &ints, ni),
+                };
+                self.push(plan, op)?;
+            }
+            return self.convection_boundary_and_gather(plan, a, flux, phi);
+        }
         let sp = self.op(
             "k_conv_split",
             &[Own, Nbr, Wt, Dlt, Fc, Fcn, Cc],
@@ -1283,6 +1495,18 @@ impl FvDevice {
         self.expect_matrix(a)?;
         self.expect("old values", x_old, self.n_cells(), 1)?;
         let op = self.op("k_relax", &[Own, Cst, Cfc], &[(Ia, &a.upper.buf), (Ib, &a.lower.buf), (Ic, &x_old.buf), (Oa, &a.diag.buf), (Ob, &a.source.buf)], &[alpha], &[], self.n_cells())?;
+        plan.push(Step::Dispatch(op.clone()));
+        Ok(op)
+    }
+
+    /// [`FvDevice::relax`] of the momentum equation of component `i`, which holds a cell by `hold` where that is more ([`LduMatrix::relax_held`](crate::LduMatrix::relax_held));
+    /// what the diagonal got by it goes to the plane `i` of `kept`.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn relax_held(&self, plan: &mut Plan, i: usize, a: &DeviceMatrix, x_old: &GpuArray, alpha: f64, hold: Option<&GpuArray>, kept: &GpuArray) -> Result<Op, String> {
+        self.expect_matrix(a)?;
+        self.expect("old values", x_old, self.n_cells(), 1)?;
+        let io = [(Ia, &a.upper.buf), (Ib, &a.lower.buf), (Ic, &x_old.buf), (Id, hold.map_or(&self.geom.vol, |h| &h.buf)), (Oa, &a.diag.buf), (Ob, &a.source.buf), (Oc, &kept.buf)];
+        let op = self.op("k_relax_held", &[Own, Cst, Cfc], &io, &[alpha], &[i as u32, u32::from(hold.is_some())], self.n_cells())?;
         plan.push(Step::Dispatch(op.clone()));
         Ok(op)
     }

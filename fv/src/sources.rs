@@ -16,6 +16,10 @@
 //! side (`su · V`). Both are computed once per outer iteration, from the velocities at its
 //! start.
 //!
+//! A body that stands in the flow and only holds it back (porous media, nets, plants, what has not melted yet) says so
+//! ([`MomentumSource::resists`]). Its force goes by the flow through the faces and reaches the cells through these, as the
+//! pressure it takes from the flow does.
+//!
 //! The pressure–velocity coupling (SIMPLEC) takes one `1/a` for all components, from the largest
 //! of their diagonals, and what a component has less of goes to the right-hand side with its
 //! latest velocity. The solution is the same, but it takes more iterations. So give all components
@@ -44,6 +48,16 @@ pub struct SourceContext<'a> {
     pub nu: f64,
     /// Time step and time at the end of the step, `None` for steady runs.
     pub time: Option<(f64, f64)>,
+}
+
+/// A force that changes evenly from cell to cell and ends at the edge of those that it covers, per unit mass ([`MomentumSource::balanced_force`]).
+pub struct Balanced {
+    /// In the cells, zero in those that it does not cover.
+    pub cells: Vec<V3>,
+    /// On the faces of the boundary, zero beside those cells too.
+    pub boundary: Vec<V3>,
+    /// The cells that it covers.
+    pub covers: Vec<bool>,
 }
 
 /// A force on the flow inside some cells. See the module documentation for the sign
@@ -82,36 +96,56 @@ pub trait MomentumSource: Send + Sync {
         Vec::new()
     }
 
-    /// The part of the force that a pressure gradient balances when the flow is at rest in the
-    /// source's frame (a rotating frame's −Ω × u, whose centrifugal part ½ρΩ²r² holds up), per
-    /// unit mass: add its values in the cells to `cell` and on the boundary faces (index face −
-    /// internal faces) to `boundary`, and return true; the default has none. It must also be in
-    /// what [`MomentumSource::add`] gives. The solver then treats it like the pressure gradient:
-    /// it reaches the face fluxes with the pressure's own face coefficient (interpolated to the
-    /// faces, not through H/a), and the pressure at walls whose pressure is not given rises
-    /// along it (∂p/∂n = ρ f·n), as for gravity. Without that, a strong force balanced by the
-    /// pressure (a solid-body rotation) drives a false flow wherever the momentum coefficients
-    /// vary, next to walls above all (the balanced-force idea of Francois et al. 2006, J. Comput.
-    /// Phys. 213, 141–173; the same issue for body forces on collocated grids is discussed by
-    /// Mencinger and Žun 2007, J. Comput. Phys. 221, 524–538).
-    fn balanced_force(&self, _ctx: &SourceContext, _cell: &mut [V3], _boundary: &mut [V3]) -> bool {
-        false
+    /// How strongly an iteration has to hold the fluid back in some cells, 1/s, for what this force makes of a disturbance there to die out: as a time step
+    /// of one over it would. None by default.
+    ///
+    /// A force that hangs on the velocity in the cell is explicit where it couples the components, and a steady run goes a long way in one iteration.
+    fn inertia(&self) -> Option<(&[usize], f64)> {
+        None
+    }
+
+    /// The part of the force that the pressure stands against, where the source has one that turns the fluid round (a rotating frame's, whose centrifugal
+    /// part holds up ½ρΩ²r²). None by default. It is in what [`MomentumSource::add`] gives as well.
+    ///
+    /// The solver takes it to the faces as what it asks of the pressure, like [`MomentumSource::face_force`]: put in the cells alone, a strong force that the
+    /// pressure balances drives a false flow wherever the momentum coefficients or the cells vary, next to walls above all (Mencinger and Žun 2007,
+    /// J. Comput. Phys. 221, 524–538). But this one changes evenly from cell to cell, so the pressure rises over the way between two of them by the
+    /// mean of what both have, and not by what each has up to the face. The cells keep the force that they have.
+    fn balanced_force(&self, _ctx: &SourceContext) -> Option<Balanced> {
+        None
     }
 
     /// A force that acts through the faces, given in the cells: per unit volume over the reference
     /// density (per unit mass where the density is constant). Add its values to `cells` and
     /// return true; the default has none. It must not be in what [`MomentumSource::add`] gives.
     ///
-    /// The solver takes it to the faces, each cell's force over its own part of the line between
-    /// two centres, where the pressure equation balances it, and gives the cells those face values
-    /// rebuilt the way their pressure gradient is, so the two cancel in a balanced flow (exactly
-    /// on orthogonal meshes, nearly on skewed ones). A force with a jump (the edge of a packed bed of
+    /// The solver takes it as what it asks of the pressure, the rise along the way over every face, each cell's force over
+    /// its own part of the line between two centres. It reaches the cells and the faces through the pressure's own operators
+    /// (`simple/ways.rs`), so the two cancel in a balanced flow on any mesh. A force with a jump (the edge of a packed bed of
     /// particles) taken cell by cell instead does not match that gradient, and the velocities of
     /// the cells around the jump drift far from the flow through the faces (the balanced-force
-    /// idea of Francois et al. 2006, as for [`MomentumSource::balanced_force`], whose cell values
-    /// are kept as given: right for a smooth force, not for one with a jump).
+    /// idea of Francois et al. 2006, J. Comput. Phys. 213, 141–173).
     fn face_force(&self, _ctx: &SourceContext, _cells: &mut [V3]) -> bool {
         false
+    }
+
+    /// Whether this is a body that stands in the flow and only holds it back: a filter, a net, plants. False by default.
+    ///
+    /// The solver then takes its force through the faces, as it does the pressure that the body takes from the flow, and by the flow
+    /// through the faces (`simple/resistance.rs`): [`MomentumSource::add`] is asked with the velocities that the fluxes make in the cells.
+    /// Taken cell by cell instead, a strong resistance sends the velocities of the cells at the body's edge astray.
+    fn resists(&self) -> bool {
+        false
+    }
+
+    /// For a body that [`MomentumSource::resists`]: add to `cells` how its force changes with the velocity, −R, as the numbers xx, yy, zz, xy,
+    /// xz and yz of R (1/s). By default the implicit part of [`MomentumSource::add`], the same in all directions.
+    fn resistance(&self, ctx: &SourceContext, cells: &mut [[f64; 6]]) {
+        let (mut su, mut sp) = (vec![0.0; cells.len()], vec![0.0; cells.len()]);
+        self.add(ctx, 0, &mut su, &mut sp);
+        for (r, sp) in cells.iter_mut().zip(&sp) {
+            (0..3).for_each(|k| r[k] += sp);
+        }
     }
 
     /// Warnings for the run's output window, in plain words with what to do: what was found
@@ -188,8 +222,8 @@ pub fn cells_in(m: &FvMesh, shape: &ZoneShape) -> Vec<usize> {
         .collect()
 }
 
-/// The explicit and implicit parts of all `sources` for each velocity component, or `None`
-/// when there are no sources.
+/// The explicit and implicit parts of `sources` for each velocity component, or `None`
+/// when there are no sources. Without those of the bodies that hold the flow back ([`MomentumSource::resists`]).
 pub(crate) fn evaluate(sources: &[Box<dyn MomentumSource>], ctx: &SourceContext) -> Option<[(Vec<f64>, Vec<f64>); 3]> {
     if sources.is_empty() {
         return None;
@@ -197,23 +231,11 @@ pub(crate) fn evaluate(sources: &[Box<dyn MomentumSource>], ctx: &SourceContext)
     let n = ctx.mesh.n_cells();
     Some([0, 1, 2].map(|i| {
         let (mut su, mut sp) = (vec![0.0; n], vec![0.0; n]);
-        for s in sources {
+        for s in sources.iter().filter(|s| !s.resists()) {
             s.add(ctx, i, &mut su, &mut sp);
         }
         (su, sp)
     }))
-}
-
-/// The summed balanced forces of `sources` (cells, boundary faces), or `None` when none has
-/// one; see [`MomentumSource::balanced_force`].
-pub(crate) fn balanced_force(sources: &[Box<dyn MomentumSource>], ctx: &SourceContext) -> Option<(Vec<V3>, Vec<V3>)> {
-    let m = ctx.mesh;
-    let (mut cell, mut boundary) = (vec![[0.0; 3]; m.n_cells()], vec![[0.0; 3]; m.mesh.n_faces() - m.n_internal()]);
-    let mut any = false;
-    for s in sources {
-        any |= s.balanced_force(ctx, &mut cell, &mut boundary);
-    }
-    any.then_some((cell, boundary))
 }
 
 /// The summed cell values of the `sources`' forces that act through the faces, or `None` when
@@ -258,6 +280,9 @@ mod tests {
         fn name(&self) -> &str {
             "darcy"
         }
+        fn resists(&self) -> bool {
+            true
+        }
         fn add(&self, _ctx: &SourceContext, _i: usize, _su: &mut [f64], sp: &mut [f64]) {
             for &c in &self.cells {
                 sp[c] += self.k;
@@ -289,16 +314,10 @@ mod tests {
         }
         let cc = s.m.mesh.cell_centres().to_vec();
         for (c, x) in cc.iter().map(|p| p[0]).enumerate() {
-            // the cell velocities wiggle by a few per cent next to the jump in resistance (the
-            // collocated pressure–velocity coupling across a step in the momentum diagonal); the
-            // face fluxes and the pressure drop are right
-            assert!((s.u[0].cells[c] - 1.0).abs() < 0.05, "u({x}) = {}", s.u[0].cells[c]);
-            if x < 0.2 {
-                assert!((s.p.cells[c] - 5.0).abs() < 0.1, "p({x}) = {}", s.p.cells[c]);
-            }
-            if x > 0.8 {
-                assert!(s.p.cells[c].abs() < 0.1, "p({x}) = {}", s.p.cells[c]);
-            }
+            assert!((s.u[0].cells[c] - 1.0).abs() < 1e-6, "u({x}) = {}", s.u[0].cells[c]);
+            // up to the zone's side, which is a side of the cells too
+            let left = (0.75 - x).clamp(0.0, 0.5);
+            assert!((s.p.cells[c] - 10.0 * left).abs() < 1e-5, "p({x}) = {}", s.p.cells[c]);
         }
     }
 

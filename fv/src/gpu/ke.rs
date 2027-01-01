@@ -27,10 +27,9 @@
 //!    as k, the floor of ε;
 //! 6. the eddy viscosity ν_t = λ C_μ k²/ε + (1 − λ) ν_t,2layer with the realizable C_μ.
 //!
-//! The k solve runs with the assembly of its matrix before it and steps 4 and 5 after it, in the same submissions (the
-//! steps after a solve are a function of the solution only, so they are repeated after each block of iterations and only the last
-//! run counts, see [`SolveAround`]); the ε solve has step 6 after it. The blend λ of the last update is kept apart from the new one until the
-//! ε solve is through, so that the steps after the k solve give the same result when they are run again.
+//! The k solve runs with the assembly of its matrix before it, the ε solve with steps 4 and 5 before it and step 6 after it, in the same
+//! submissions. (Step 6 is a function of the solution only: it is repeated after each block of iterations and only the last run counts, see
+//! [`SolveAround`].)
 //!
 //! The momentum equations take `ν + ν_t` on the faces (the linear interpolation of the cells' values, the owner's on boundary faces, the
 //! wall treatment's ν_w on wall faces) from [`GpuKe::viscosity_step`], the first step of every iteration's momentum plan. The wall
@@ -229,6 +228,7 @@ impl GpuKe {
         let code = treatment_code(t.wall.treatment);
         let two_layer = t.wall.treatment != WallTreatment::WallFunctions;
         let scheme: Convection = t.convection;
+        let spare = dev.spare_slopes()?;
         let mut nu_ops: Vec<Op> = Vec::new();
         let mut ddts: Vec<Ddt> = Vec::new();
         let mut a = Plan::new();
@@ -243,8 +243,10 @@ impl GpuKe {
         {
             let plan = &mut a;
             // 1. the velocity gradients with the boundary values from them, and the invariants
+            dev.look_beside_walls(plan, [&u[0], &u[1], &u[2]], 3, &tb.grad_u[0])?;
             for i in 0..3 {
                 dev.grad_least_squares(plan, &u[i], &tb.grad_u[i])?;
+                dev.take_walls_off(plan, i, &tb.grad_u[i])?;
                 dev.update_boundary(plan, &u[i], Some(&tb.grad_u[i]))?;
                 dev.grad_least_squares_again(plan, &u[i], &tb.grad_u[i])?;
             }
@@ -282,13 +284,15 @@ impl GpuKe {
             // 3. k: the gradient (boundary values from it), the diffusivities, the matrix and its sources
             dev.grad_least_squares(plan, &tb.k, &tb.grad_k)?;
             dev.update_boundary(plan, &tb.k, Some(&tb.grad_k))?;
+            dev.carry_in(plan, &tb.k, flux, &t.wall.patches)?;
             dev.grad_least_squares_again(plan, &tb.k, &tb.grad_k)?;
             let op = dev.op("k_ke_gam", &[], &[(Ia, &tb.nut.buf), (Oa, &gam_k.buf), (Ob, &gam_e.buf)], &[nu], &[], n)?;
             nu_ops.push(op.clone());
             plan.push(Step::Dispatch(op));
             dev.interpolate(plan, &gam_k, &gam_kf)?;
+            let along = dev.along_layers(plan, &tb.k, &tb.grad_k, &spare)?;
             dev.zero_matrix(plan, &tb.k_matrix);
-            dev.convection(plan, &tb.k_matrix, flux, &tb.k, scheme, Some(&tb.grad_k))?;
+            dev.convection(plan, &tb.k_matrix, flux, &tb.k, scheme, Some(along))?;
             dev.laplacian(plan, &tb.k_matrix, &gam_kf, &tb.k, Some(&tb.grad_k))?;
             dev.plain_boundary_source(plan, &plain, flux, &gam_kf, &tb.k)?;
             step(
@@ -329,10 +333,12 @@ impl GpuKe {
             step(plan, dev.op("k_ke_hold", &[], &[(Ia, &held.buf), (Ib, &tb.k.cells.buf), (Ic, &eps_2l.buf), (Id, &inv_ky.buf), (Oa, &tb.epsilon.cells.buf)], &consts, &[code], n))?;
             dev.grad_least_squares(plan, &tb.epsilon, &tb.grad_epsilon)?;
             dev.update_boundary(plan, &tb.epsilon, Some(&tb.grad_epsilon))?;
+            dev.carry_in(plan, &tb.epsilon, flux, &t.wall.patches)?;
             dev.grad_least_squares_again(plan, &tb.epsilon, &tb.grad_epsilon)?;
             dev.interpolate(plan, &gam_e, &gam_ef)?;
+            let along = dev.along_layers(plan, &tb.epsilon, &tb.grad_epsilon, &spare)?;
             dev.zero_matrix(plan, &tb.epsilon_matrix);
-            dev.convection(plan, &tb.epsilon_matrix, flux, &tb.epsilon, scheme, Some(&tb.grad_epsilon))?;
+            dev.convection(plan, &tb.epsilon_matrix, flux, &tb.epsilon, scheme, Some(along))?;
             dev.laplacian(plan, &tb.epsilon_matrix, &gam_ef, &tb.epsilon, Some(&tb.grad_epsilon))?;
             dev.copy(plan, &tb.epsilon_matrix.diag, &own)?;
             if transient {
@@ -416,11 +422,13 @@ impl GpuKe {
     pub fn step(&mut self, dev: &mut FvDevice) -> Result<[f64; 2], String> {
         let job = |a, x| SolveJob { a, x, method: DeviceMethod::BiCgStab, c: self.controls };
         let jobs = [job(&self.k_matrix, &self.k.cells)];
-        let around = SolveAround { before: Some(&self.plan_a), after: Some(&self.plan_mid), read: &[] };
+        let around = SolveAround { before: Some(&self.plan_a), after: None, read: &[] };
         let (mut infos, _) = dev.solve_with(&jobs, &around)?;
         let rk = infos.pop().ok_or("the solve of k returned nothing")?;
+        // (before this solve and not after the last: ε's boundary values follow from its slopes, which follow from the last boundary
+        // values where the cells are slanted, so that the plan run twice gives something else)
         let jobs = [job(&self.epsilon_matrix, &self.epsilon.cells)];
-        let around = SolveAround { before: None, after: Some(&self.plan_b), read: &[] };
+        let around = SolveAround { before: Some(&self.plan_mid), after: Some(&self.plan_b), read: &[] };
         let (mut infos, _) = dev.solve_with(&jobs, &around)?;
         let re = infos.pop().ok_or("the solve of ε returned nothing")?;
         self.residuals = [rk.initial_residual, re.initial_residual];

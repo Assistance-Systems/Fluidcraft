@@ -211,7 +211,8 @@ pub struct Settings {
     /// implementations at a tolerance tighter than the production one needs.
     pub corrector_rel_tol: f64,
     /// Drop of the residual that ends the linear solves of the momentum predictor (default 0.01;
-    /// see [`Settings::momentum_predictor`]). Their absolute tolerance is 1e-10.
+    /// see [`Settings::momentum_predictor`]) before they reach 1e-10. Set it to 0 to take them to
+    /// `pressure_tolerance`, for a comparison of two implementations.
     pub predictor_rel_tol: f64,
     /// The full viscous stress at the interface (default off). The momentum equation takes the
     /// viscous force as ∇·(μ ∇u) and leaves out ∇·(μ (∇u)ᵀ): zero where μ is uniform, but at the
@@ -262,6 +263,14 @@ impl Default for Settings {
             predictor_rel_tol: 0.01,
             full_viscous_stress: false,
         }
+    }
+}
+
+impl Settings {
+    /// Where the linear solves of the momentum predictor end.
+    pub(crate) fn predictor_controls(&self) -> Controls {
+        let tolerance = if self.predictor_rel_tol > 0.0 { 1e-10 } else { self.pressure_tolerance };
+        Controls { tolerance, rel_tol: self.predictor_rel_tol, max_iter: 200 }
     }
 }
 
@@ -430,6 +439,7 @@ impl TwoPhase {
         bcs: &[(&str, FreeSurfaceBc)],
         settings: Settings,
     ) -> Result<TwoPhase, String> {
+        let m = m.keep_straight();
         let mut u =
             [0, 1, 2].map(|i| ScalarField::uniform(&m, ["Ux", "Uy", "Uz"][i], 0.0, Bc::Fixed));
         let mut p_rgh = ScalarField::uniform(&m, "p_rgh", 0.0, Bc::ZeroGradient);
@@ -2094,6 +2104,12 @@ impl TwoPhase {
             .collect()
     }
 
+    /// Total pressure on every boundary face (as [`Self::patch_pressure`]).
+    pub(crate) fn boundary_pressure(&self) -> Vec<f64> {
+        let (ni, own) = (self.m.n_internal(), self.m.mesh.owner());
+        self.p_rgh.boundary.iter().enumerate().map(|(b, p)| p + self.rho[own[ni + b]] * self.ghf[ni + b]).collect()
+    }
+
     /// The faces of the patches named `names`, patch by patch in the mesh's order: centre,
     /// area, total pressure (as [`Self::patch_pressure`]) and the water fraction of the cell
     /// beside the face. Names the mesh has no patch for are left out.
@@ -2589,15 +2605,23 @@ impl TwoPhase {
         let mut mats: Vec<LduMatrix> = Vec::with_capacity(3);
         // a scale-resolving model: the low-dissipation convection away from the interface; the
         // quadratic constitutive relation's force
-        let low = self.low_dissipation();
+        let mut low = self.low_dissipation();
         let qcr = self.qcr_force();
-        for i in 0..3 {
+        // the gradient of a component, and as convection takes it
+        let slopes = |i: usize| {
             let gu = grad::least_squares(m, &self.u[i]);
             let gc = match st.gradient_limiter {
                 GradientLimiter::Auto => grad::for_convection(m, &self.u[i], &gu, st.convection),
                 GradientLimiter::Always => grad::barth_jespersen(m, &self.u[i], &gu),
                 GradientLimiter::Off => gu.clone(),
             };
+            (gu, gc)
+        };
+        if let Some(l) = &mut low {
+            l.weigh(m, &rho_flux, &self.u, |i| slopes(i).1);
+        }
+        for i in 0..3 {
+            let (gu, gc) = slopes(i);
             let mut a = match &low {
                 Some(l) => super::scale::convection(m, &rho_flux, &self.u[i], &gc, st.convection, l),
                 None => ops::convection(m, &rho_flux, &self.u[i], st.convection, Some(&gc)),
@@ -2738,7 +2762,7 @@ impl TwoPhase {
                 }
             };
             let lambda = if last_outer { 1.0 } else { st.relax_u.clamp(1e-3, 1.0) };
-            let ctl_u = Controls { tolerance: 1e-10, rel_tol: st.predictor_rel_tol, max_iter: 200 };
+            let ctl_u = st.predictor_controls();
             for i in 0..self.dims {
                 let mut a = mats[i].clone();
                 let u0 = self.u[i].cells.clone();

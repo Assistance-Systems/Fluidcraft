@@ -199,6 +199,11 @@ fn an_axisymmetric_swirling_flow_passes_the_plane_unchanged() {
     // one ring per band, the same on both sides: nothing to mix out, no loss
     assert!((s.total_pressure_up - s.mixed_out_up).abs() < 1e-9 * s.total_pressure_up.abs(), "{s:?}");
     assert!(s.mixing_loss().abs() < 1e-9 * s.total_pressure_up.abs(), "{s:?}");
+    // the next iteration leaves that pressure as it is: behind the plane is the next row, not an opening to still air at a pressure of zero
+    let wrote: Vec<f64> = faces(&flow, "rotor_out").iter().map(|f| flow.p.boundary[f - ni]).collect();
+    flow.iterate();
+    let has: Vec<f64> = faces(&flow, "rotor_out").iter().map(|f| flow.p.boundary[f - ni]).collect();
+    assert_eq!(wrote, has);
 }
 
 /// A flow that changes round the circumference, everywhere downstream through the plane.

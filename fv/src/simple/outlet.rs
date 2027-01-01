@@ -3,8 +3,9 @@
 //! velocity:
 //!
 //! - flow-split outlets ([`super::FlowBc::Outflow`]): zero-gradient outflow whose face fluxes
-//!   are scaled every iteration, so that each takes its share of everything that comes in
-//!   through the other boundaries (the mass conservation correction of an outflow boundary);
+//!   are set every iteration, so that each takes its share of everything that comes in
+//!   through the other boundaries (the mass conservation correction of an outflow boundary). What
+//!   comes back in through one was at rest outside;
 //! - backflow prevention at pressure outlets: faces where the flow would come in are closed for
 //!   that iteration. They are walls that the flow slides along: nothing passes them, and the pressure
 //!   on them is that of the cells behind them, not the outlet's. They open again when the flow would go
@@ -16,8 +17,9 @@
 //! - a report of what an outlet does: its flow, pressure and the faces the flow comes back in
 //!   through.
 
+use super::ways::Ways;
 use super::Simple;
-use crate::{grad, ops, Bc, FvMesh, ScalarField};
+use crate::{ops, Bc, FvMesh, ScalarField};
 use fluidcraft_case::checkpoint::{CheckpointError, Reader, Writer};
 use fluidcraft_mesh::geom::norm;
 
@@ -163,7 +165,7 @@ pub struct OutletReport {
     pub prevents: bool,
     /// Faces closed to backflow (outlets that prevent it).
     pub closed_faces: usize,
-    /// Mean pressure of the outlet (outside the faces that are closed), m²/s² (kinematic).
+    /// Mean pressure outside the outlet, m²/s² (kinematic).
     pub pressure: f64,
     /// The flow the patch is adjusted to (m³/s), if it has a target.
     pub target: Option<f64>,
@@ -234,16 +236,14 @@ impl Simple {
 
     /// What every pressure outlet and flow-split outlet does with the current fluxes.
     pub fn outlet_reports(&self) -> Vec<OutletReport> {
-        let ni = self.m.n_internal();
-        let p = self.outlets.all_open(&self.m, &self.p);
         let mut v = Vec::new();
         let ks = self.outlets.pressure_outlets.iter().map(|k| (*k, false)).chain(self.outlets.outflows.iter().map(|s| (s.patch, true)));
         for (k, outflow) in ks {
             let (net, back, faces, reversed, _) = self.patch_flux(k);
-            let p = self.m.mesh.patches()[k].faces().map(|f| p.boundary[f - ni]).sum::<f64>() / faces.max(1) as f64;
+            let p = self.pressure_outside(k);
             let target = self.outlets.targets.iter().find(|t| t.patch == k).map(|t| t.flow);
             let prevents = self.outlets.prevent.contains(&k);
-            let closed = self.outlets.outside.iter().filter(|(f, _)| self.m.face_patch[f - ni] == k).count();
+            let closed = self.outlets.outside.iter().filter(|(f, _)| self.m.face_patch[f - self.m.n_internal()] == k).count();
             v.push(OutletReport {
                 patch: self.outlets.labels.iter().find(|l| l.0 == k).map_or_else(|| self.m.mesh.patches()[k].name.clone(), |l| l.1.clone()),
                 volume_flow: net,
@@ -316,6 +316,9 @@ impl Simple {
             let u = t.flow / area;
             let e = ((net - t.flow) / t.flow).clamp(-1.0, 1.0);
             let dp = TARGET_RELAX * e * u * u;
+            if let Some(o) = self.openings.iter_mut().find(|o| o.patch == t.patch) {
+                o.pressure += dp;
+            }
             for f in self.m.mesh.patches()[t.patch].faces().filter(|f| self.p.shut.get(f - ni) != Some(&true)) {
                 self.p.boundary[f - ni] += dp;
             }
@@ -326,42 +329,48 @@ impl Simple {
         }
     }
 
-    /// Scale the boundary fluxes of the flow-split outlets (`flux`: the fluxes before the
-    /// pressure equation) so that each takes its share of what comes in through the other
-    /// boundaries.
-    pub(crate) fn split_outflows(&self, flux: &mut [f64]) {
-        let o = &self.outlets.outflows;
-        if o.is_empty() {
+    /// Give each flow-split outlet its share of what has to leave, in `flux`, the volume fluxes before the pressure equation. `leaves` is
+    /// the right side of that equation: how much more goes out of every cell than comes in, of the mass where the density varies and of
+    /// the volume where it does not, with what the cells store and what is put into them. All of a connected part of the mesh together
+    /// must come to nothing, as the pressure cannot help where every flow through the sides is given.
+    ///
+    /// The fluid goes on through the outlet as it goes in the cells behind it, all of it faster or slower by the same speed. This is what
+    /// another pressure outside does to an outlet. (Its fluxes were made as many times larger until 2026-12-30, those that come back in
+    /// too. And as much volume as came in had to leave, also where the fluid gets lighter on its way: in a duct that warmed air
+    /// by 200 K, 57 % of the mass vanished in one cell, and the pressure rose for as long as the run went on.)
+    pub(crate) fn split_outflows(&self, flux: &mut [f64], leaves: impl Fn(&[f64]) -> Vec<f64>) {
+        let splits = &self.outlets.outflows;
+        if splits.is_empty() {
             return;
         }
-        let m = &self.m;
-        let mut is_outflow = vec![false; m.mesh.patches().len()];
-        for s in o {
-            is_outflow[s.patch] = true;
-        }
-        // what comes in through everything else, and inside (what a mixture's injections bring)
-        let mut inflow = self.density.as_ref().map_or(0.0, |d| d.added_volume());
-        for (k, p) in m.mesh.patches().iter().enumerate() {
-            if !is_outflow[k] {
-                inflow -= p.faces().map(|f| flux[f]).sum::<f64>();
-            }
-        }
-        let total: f64 = o.iter().map(|s| s.split).sum();
-        for s in o {
-            let want = inflow * s.split / total;
-            let faces: Vec<usize> = m.mesh.patches()[s.patch].faces().collect();
-            let have: f64 = faces.iter().map(|&f| flux[f]).sum();
-            let area: f64 = faces.iter().map(|&f| norm(m.mesh.face_areas()[f])).sum();
-            if have > 1e-12 * want.abs().max(1e-300) {
-                // the flux profile is kept, only its size follows the split
-                for &f in &faces {
-                    flux[f] *= want / have;
+        let (m, parts) = (&self.m, self.m.parts());
+        // the mass that a volume takes along through face `f`
+        let mass = |f: usize| self.density.as_ref().map_or(1.0, |d| d.mass_through(f));
+        let part = |f: usize| parts[m.mesh.owner()[f]];
+        let n = parts.iter().max().map_or(0, |p| p + 1);
+        // what goes out through the split outlets of every part of the mesh, once the rest of the balance is taken from it, and their shares
+        let mut out = vec![0.0f64; n];
+        leaves(flux).iter().zip(parts).for_each(|(l, p)| out[*p] -= l);
+        let mut shares = vec![0.0f64; n];
+        let sums: Vec<Vec<[f64; 2]>> = splits
+            .iter()
+            .map(|s| {
+                let mut sums = vec![[0.0f64; 2]; n];
+                for f in m.mesh.patches()[s.patch].faces() {
+                    let sum = &mut sums[part(f)];
+                    *sum = [sum[0] + mass(f) * flux[f], sum[1] + mass(f) * norm(m.mesh.face_areas()[f])];
                 }
-            } else {
-                // no outflow to scale (the start, or a wake flowing in): spread it over the area
-                for &f in &faces {
-                    flux[f] = want * norm(m.mesh.face_areas()[f]) / area.max(1e-300);
+                for (p, [goes, room]) in sums.iter().enumerate().filter(|(_, s)| s[1] > 0.0) {
+                    out[p] += goes;
+                    shares[p] += if *room > 0.0 { s.split } else { 0.0 };
                 }
+                sums
+            })
+            .collect();
+        for (s, sums) in splits.iter().zip(&sums) {
+            for f in m.mesh.patches()[s.patch].faces() {
+                let (p, [goes, room]) = (part(f), sums[part(f)]);
+                flux[f] += (out[p] * s.split / shares[p] - goes) / room * norm(m.mesh.face_areas()[f]);
             }
         }
     }
@@ -369,15 +378,15 @@ impl Simple {
     /// Close the faces of the outlets that prevent backflow where the flow would come in, from
     /// the pressure of the last iteration and the outlet's own: their flux goes to zero. Returns the
     /// faces closed ([`OutletControls::close`] makes walls of them for the pressure too). `flux`: the
-    /// volume fluxes before the pressure equation, whose coefficient `r_at_f` is, without a density.
-    pub(crate) fn close_backflow(&self, flux: &mut [f64], r_at_f: &[f64]) -> Vec<Closed> {
+    /// volume fluxes before the pressure equation, whose coefficient `r_at_f` is, without a density. `ways`: the forces that the pressure
+    /// holds up, whose push is in those fluxes.
+    pub(crate) fn close_backflow(&self, flux: &mut [f64], r_at_f: &[f64], ways: Option<&Ways>) -> Vec<Closed> {
         if self.outlets.prevent.is_empty() {
             return Vec::new();
         }
         let m = &self.m;
         let p = self.outlets.all_open(m, &self.p);
-        let g = grad::least_squares(m, &p);
-        let corr = ops::laplacian_flux(m, r_at_f, &p, Some(&g));
+        let corr = ops::laplacian_flux(m, r_at_f, &p, Some(&self.pressure_slopes(&p, ways)));
         let mut closed = Vec::new();
         for &k in &self.outlets.prevent {
             for f in m.mesh.patches()[k].faces() {

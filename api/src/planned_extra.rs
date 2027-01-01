@@ -1,16 +1,17 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! The fields a finite-volume run gives that the case itself names or switches on, before it has
-//! run: the passive scalars and gas mixtures of the pressure-based solver and the cavitation
-//! fields of the free-surface solver. [`crate::scenes::planned_fields`] lists what a solver always
-//! writes by its own names; these names come from the case ("Dye", "H2 mass fraction"), so they
-//! are owned strings, and [`crate::scenes::catalog`] joins the two lists. The pickers of scenes
+//! run: the passive scalars, the gas mixtures and the compressible gas of the pressure-based solver
+//! and the cavitation fields of the free-surface solver. [`crate::scenes::planned_fields`] lists
+//! what a solver always writes by its own names; these names come from the case ("Dye", "H2 mass
+//! fraction"), so they are owned strings, and [`crate::scenes::catalog`] joins the two lists. The pickers of scenes
 //! and exports, field functions and the checks of reports (`report.add`, `object.set`,
 //! `report.probe_set`) read the catalog, so a report on one of these fields is accepted before
 //! the first run.
 //!
 //! Each list follows the gate of the solver that writes the field: `fluidcraft_fv::solver`
-//! (passive scalars), `fluidcraft_fv::species` (gases) and `fluidcraft_fv::vof::run`
-//! (cavitation), which `api::fv` picks by the first region's physics. A name listed here that a
+//! (passive scalars), `fluidcraft_fv::species` (gases), `fluidcraft_fv::allmach` (a gas that is
+//! compressed) and `fluidcraft_fv::vof::run` (cavitation), which `api::fv` picks by the first
+//! region's physics. A name listed here that a
 //! run does not write would be a field a picker offers and a report then cannot read, so
 //! `tests/planned_scalars.rs` runs each case and compares the lists with the run's own fields,
 //! names and units.
@@ -36,13 +37,34 @@ pub fn extra_fields(case: &Case) -> Vec<PlannedField> {
     match case.solver.method {
         SolverMethod::FvRans { .. } => match p.phases {
             Phases::FreeSurface { .. } => cavitation_fields(p),
-            Phases::Single { .. } if p.eulerian.is_none() => scalar_and_gas_fields(p),
+            Phases::Single { .. } if p.eulerian.is_none() => {
+                let mut v = scalar_and_gas_fields(p);
+                v.extend(compressible_fields(case, p));
+                v
+            }
             Phases::Single { .. } => vec![],
         },
         // every density-based run writes it (a free surface runs on the two-phase solver whatever the method says)
         SolverMethod::FvDensity { .. } if !p.free_surface() => vec![scalar("Absolute total pressure", "Pa")],
         _ => vec![],
     }
+}
+
+/// The fields of a gas that lets itself be compressed on the pressure-based solver (`fluidcraft_fv::allmach`): its density
+/// and viscosity, and what its pressure, temperature and speed make.
+fn compressible_fields(case: &Case, p: &Continuum) -> Vec<PlannedField> {
+    if !case.setup.gas(p).is_some_and(|g| g.is_ok()) {
+        return vec![];
+    }
+    vec![
+        scalar("Density", "kg/m³"),
+        scalar("Absolute pressure", "Pa"),
+        scalar("Mach number", ""),
+        scalar("Total temperature", "K"),
+        scalar("Total pressure", "Pa"),
+        scalar("Absolute total pressure", "Pa"),
+        scalar("Viscosity", "Pa·s"),
+    ]
 }
 
 /// The fields of cavitation, which the two-phase solver writes with the model: the vapour (1 − α)

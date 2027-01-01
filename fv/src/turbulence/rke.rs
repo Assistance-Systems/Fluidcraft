@@ -193,8 +193,8 @@ impl RealizableKEpsilon {
         let e0 = start.epsilon().max(EPS_FLOOR);
         // Walls keep the zero gradient: no flux of k through them, and ε is held in the cells
         // next to them, so its face value only enters the gradients.
-        let mut k = ScalarField::uniform(m, "k", k0, Bc::ZeroGradient);
-        let mut epsilon = ScalarField::uniform(m, "epsilon", e0, Bc::ZeroGradient);
+        let mut k = ScalarField::carried(m, "k", k0, Bc::ZeroGradient);
+        let mut epsilon = ScalarField::carried(m, "epsilon", e0, Bc::ZeroGradient);
         let ni = m.n_internal();
         for (p, (patch, bc)) in m.mesh.patches().iter().zip(bcs).enumerate() {
             if let TurbBc::Inlet(t) = *bc {
@@ -260,7 +260,7 @@ impl RansModel for RealizableKEpsilon {
             }
         }
         let gk0 = grad::least_squares(m, &self.k);
-        self.k.update_boundary(m, Some(&gk0));
+        flow.carry(&mut self.k, &gk0);
         let gk = grad::least_squares(m, &self.k);
         let gam_k: Vec<f64> = (0..n).map(|c| flow.nu_at(c) + self.nut[c] / SIGMA_K).collect();
         let gam_kf = ops::interpolate(m, &gam_k);
@@ -316,7 +316,7 @@ impl RansModel for RealizableKEpsilon {
 
         // ε equation.
         let ge0 = grad::least_squares(m, &self.epsilon);
-        self.epsilon.update_boundary(m, Some(&ge0));
+        flow.carry(&mut self.epsilon, &ge0);
         let ge = grad::least_squares(m, &self.epsilon);
         let gam_e: Vec<f64> = (0..n).map(|c| flow.nu_at(c) + self.nut[c] / SIGMA_EPS).collect();
         let gam_ef = ops::interpolate(m, &gam_e);
@@ -575,7 +575,9 @@ pub(super) fn solve_blended(
 ) -> f64 {
     let m = flow.m;
     let vol = m.mesh.cell_volumes();
-    let mut a = ops::convection(m, flow.flux, phi, flow.convection, Some(grad));
+    // (the thin cells of a layer that bends have slopes of their own)
+    let along = crate::grad::unlimited_for_convection(m, phi, grad);
+    let mut a = ops::convection(m, flow.flux, phi, flow.convection, Some(along.as_deref().unwrap_or(grad)));
     a.add(&ops::laplacian(m, gamma_f, phi, Some(grad)));
     let mut own_diag = a.diag.clone();
     if let Some((dt, sch)) = flow.time {

@@ -366,16 +366,12 @@ fn fingerprint(s: &FvSolver) -> u64 {
     for info in f.names(0).into_iter().filter(|i| i.name != "Courant number" && i.name != "Wall shear stress") {
         eat(&f.cell_values(0, &info.name).unwrap());
     }
-    // the flow on every boundary face (velocity, pressure, mass flux), shown for surface reports
-    // since these fingerprints were taken, is left out: the solver works it out from the same state
-    for info in f.boundary_names(0).into_iter().filter(|i| !REPORT_FACE_FIELDS.contains(&i.name.as_str())) {
+    // (less what it shows on the faces for reports, which it works out from the same state)
+    for info in f.boundary_names(0).into_iter().filter(|i| !golden::for_reports(&i.name)) {
         eat(&f.boundary_values(0, &info.name).unwrap());
     }
     h
 }
-
-/// The boundary-face fields the solver shows for surface reports.
-const REPORT_FACE_FIELDS: [&str; 3] = ["Velocity", "Pressure", "Mass flux"];
 
 fn run_quiet(mut setup: Setup, steps: usize, dt: f64, outer: usize) -> u64 {
     setup.resolve();
@@ -417,7 +413,13 @@ fn fingerprints_without_fires() -> [u64; 4] {
 /// time that goes by the flow and not by the step: the speeds of the two rooms of ideal gas moved by up
 /// to 1 %, and those of the helium mixture, 0.1 mm/s after these few steps, by up to 6 %. In the steady
 /// room every field is the same within 10⁻⁹ of itself.
-const WITHOUT_FIRES: [u64; 4] = [534981467122291155, 4132008622585473014, 15409246446239353940, 3274305479098177483];
+/// All four were taken again on 2026-12-26 (they were 534981467122291155, 4132008622585473014,
+/// 15409246446239353940 and 3274305479098177483), when air that weighs came to be held by the pressure
+/// in its cells, still air started from the balance at rest, and what comes in through an opening came
+/// from still surroundings: in the three in time every field is within 7·10⁻⁵ of what it was. In the
+/// steady room the air ran away before, to 227 m/s and 881 K over a floor of 400 K; now it goes at 1.6
+/// m/s at most.
+const WITHOUT_FIRES: [u64; 4] = [9203647431605645310, 5298297635174516197, 16849457031077603907, 10539146123005098514];
 
 /// Runs without fires (ideal gas with P-1 and with discrete-ordinates radiation, Boussinesq,
 /// a helium mixture) give the same results as before, bit for bit. Where the maths library is

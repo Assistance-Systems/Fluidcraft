@@ -141,13 +141,15 @@ fn fingerprints() -> [u64; 3] {
 /// 3·10⁻¹⁴ of itself.
 /// The second was taken again on 2026-12-26 (it was 0xe03a6ef51e2444de), when the mixture model took
 /// its bubbles along with the flow of the volume, and the water that they push aside left the tank
-/// through its surface and not through one cell in a corner.
+/// through its surface and not through one cell in a corner. And once more that day (it was
+/// 0x220073d8e04a343e), when every flow under gravity came to start from one balance at rest: every
+/// field is the same within 10⁻¹³ of itself.
 /// The third was taken again on 2027-01-01 (it was 0xf6fb1e0e88ae9a4a), for a change of 2026-12-30: a
 /// cell beside a wall, a symmetry plane or an inlet takes the part of its velocity that goes across them
 /// from the fluxes (`vof_walls.rs`). The velocities moved by 0.020 m/s of 0.20 (root mean squares), 74 % of
 /// the square of that in the cells at the inlet, the pressure by 13 Pa of 1084 at most and the fraction of
 /// water by 0.035 at most.
-const BEFORE: [u64; 3] = [0x277b7e301810a78f, 0x220073d8e04a343e, 0x6dae5531e41bd269];
+const BEFORE: [u64; 3] = [0x277b7e301810a78f, 0x63c6732c7b913b24, 0x6dae5531e41bd269];
 
 #[test]
 fn runs_without_the_eulerian_model_are_unchanged_bit_for_bit() {

@@ -63,16 +63,12 @@ fn fingerprint(s: &FvSolver) -> u64 {
     for info in f.names(0).into_iter().filter(|i| i.name != "Courant number" && i.name != "Wall shear stress") {
         eat(&f.cell_values(0, &info.name).unwrap());
     }
-    // the flow on every boundary face (velocity, pressure, mass flux), shown for surface reports
-    // since these fingerprints were taken (#228), is left out: the solver works it out from the same state
-    for info in f.boundary_names(0).into_iter().filter(|i| !REPORT_FACE_FIELDS.contains(&i.name.as_str())) {
+    // (less what it shows on the faces for reports, which it works out from the same state)
+    for info in f.boundary_names(0).into_iter().filter(|i| !golden::for_reports(&i.name)) {
         eat(&f.boundary_values(0, &info.name).unwrap());
     }
     h
 }
-
-/// The boundary-face fields the solver shows for surface reports.
-const REPORT_FACE_FIELDS: [&str; 3] = ["Velocity", "Pressure", "Mass flux"];
 
 fn run(setup: &Setup, steps: usize, dt: f64, outer: usize) -> FvSolver {
     let mut s = FvSolver::new(setup, "Channel", channel_mesh()).unwrap();

@@ -395,9 +395,9 @@ impl ReactionRun {
                     .collect(),
             )
         };
-        let field = ScalarField { name: "enthalpy correction".into(), cells, boundary, bcs: tf.bcs.clone(), old: old(), old_old: None, shut: Vec::new() };
+        let field = ScalarField { name: "enthalpy correction".into(), cells, boundary, bcs: tf.bcs.clone(), old: old(), old_old: None, shut: tf.shut.clone(), carried: tf.carried };
         let g = crate::grad::least_squares(m, &field);
-        let gl = crate::grad::cell_limited(m, &field, &g);
+        let gl = crate::grad::for_convection(m, &field, &g, Convection::LimitedLinear);
         // turbulent diffusion only (conduction acts on the temperature itself)
         let mut gamma = vec![0.0; m.mesh.n_faces()];
         if let Some(turb) = &flow.turbulence {

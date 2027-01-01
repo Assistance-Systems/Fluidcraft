@@ -11,11 +11,12 @@
 //!
 //! with the principal directions e_k, the viscous resistance D = 1/K (1/m²) and the inertial
 //! resistance C2 (1/m) along each, ν the fluid's kinematic viscosity (Fluent theory guide,
-//! "Porous media conditions", in kinematic form). The largest r_k goes on the matrix diagonal of
-//! every velocity component (the same for all three, as the SIMPLEC coupling needs) and the rest,
-//! `(r_max − r_k)(e_k·u) e_k`, explicitly: at convergence the force is exactly −R u, and the
-//! iteration stays a contraction however anisotropic the medium is (a medium with a transverse
-//! resistance much above its axial one converges more slowly along its axis).
+//! "Porous media conditions", in kinematic form). With a single fluid the solver takes R itself
+//! ([`MomentumSource::resistance`]) and lets the force act through the cells' faces
+//! (`simple/resistance.rs`). The free-surface solver puts the largest r_k on the matrix diagonal of
+//! every velocity component (the same for all three) and the rest, `(r_max − r_k)(e_k·u) e_k`,
+//! explicitly ([`MomentumSource::add`]): once a step has settled the force is exactly −R u.
+//! A medium with a transverse resistance much above its axial one converges more slowly along its axis.
 //!
 //! **Net or screen.** Per unit of net area the net takes the force ½ ρ U² (C_D e_D + C_L e_L)
 //! with the drag along the flow and the lift across it, in the plane of the flow and the net's
@@ -146,6 +147,21 @@ impl PorousSource {
 impl MomentumSource for PorousSource {
     fn name(&self) -> &str {
         &self.name
+    }
+
+    fn resists(&self) -> bool {
+        true
+    }
+
+    fn resistance(&self, ctx: &SourceContext, cells: &mut [[f64; 6]]) {
+        for &c in &self.cells {
+            let r = self.rates(ctx.nu, norm(velocity(ctx, c)));
+            for (r, e) in r.iter().zip(&self.frame) {
+                for (to, (i, j)) in cells[c].iter_mut().zip([(0, 0), (1, 1), (2, 2), (0, 1), (0, 2), (1, 2)]) {
+                    *to += r * e[i] * e[j];
+                }
+            }
+        }
     }
 
     fn add(&self, ctx: &SourceContext, i: usize, su: &mut [f64], sp: &mut [f64]) {
@@ -407,6 +423,10 @@ impl NetSource {
 impl MomentumSource for NetSource {
     fn name(&self) -> &str {
         &self.name
+    }
+
+    fn resists(&self) -> bool {
+        true
     }
 
     fn add(&self, ctx: &SourceContext, i: usize, su: &mut [f64], sp: &mut [f64]) {

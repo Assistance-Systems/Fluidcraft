@@ -215,14 +215,14 @@ pub fn power_level(p: f64) -> f64 {
 const SOLVER_FIELDS: &[(&str, &str)] = &[
     ("Velocity", "How fast and in which direction the fluid moves."),
     ("Pressure", "Pressure above the reference pressure (gauge pressure)."),
-    ("Absolute pressure", "The pressure measured from vacuum: the gauge pressure plus the reference pressure. The density-based solver and cavitation runs give it."),
+    ("Absolute pressure", "The pressure measured from vacuum: the gauge pressure plus the reference pressure. The density-based solver, the pressure-based solver with an ideal gas and cavitation runs give it."),
     (
         "Total pressure",
-        "The pressure the gas reaches when it is brought to rest without losses: the absolute pressure times the isentropic total pressure ratio of the cell's Mach number, minus the reference pressure (gauge, like Pressure); it drops across a shock. The density-based solver gives it.",
+        "The pressure the gas reaches when it is brought to rest without losses: the absolute pressure times the isentropic total pressure ratio of the cell's Mach number, minus the reference pressure (gauge, like Pressure); it drops across a shock. The density-based solver and the pressure-based solver with an ideal gas give it.",
     ),
     (
         "Absolute total pressure",
-        "The total pressure measured from vacuum: the absolute pressure times the isentropic total pressure ratio of the cell's Mach number; it drops across a shock. The density-based solver gives it.",
+        "The total pressure measured from vacuum: the absolute pressure times the isentropic total pressure ratio of the cell's Mach number; it drops across a shock. The density-based solver and the pressure-based solver with an ideal gas give it.",
     ),
     ("Eddy viscosity ratio", "How much the turbulence model thickens the fluid: the eddy viscosity divided by the fluid's own viscosity."),
     ("Water fraction", "How much of each cell is water: 1 water, 0 air, 0.5 on the water surface."),
@@ -1238,8 +1238,8 @@ pub(crate) mod tests {
         assert!(c.iter().all(|i| i.name != "Q-criterion"), "{c:?}");
     }
 
-    /// The density-based solver's own total pressure is the isentropic one, in gauge form; the
-    /// derived one of the pressure-based solvers is p + ½ ρ |u|². Each says which it is.
+    /// The total pressure a solver of a compressible gas gives is the isentropic one, in gauge
+    /// form; the derived one of the other solvers is p + ½ ρ |u|². Each says which it is.
     #[test]
     fn a_solvers_total_pressure_describes_the_gas_and_the_derived_one_the_flow() {
         let total = |c: &[FieldInfo]| c.iter().find(|i| i.name == "Total pressure").map(|i| (i.origin, i.description.clone())).expect("a total pressure");

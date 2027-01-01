@@ -438,11 +438,17 @@ impl MixingPlane {
         (add(scale(a, self.normal[0]), scale(er, self.normal[1])), add(scale(a, self.tangent[0]), scale(er, self.tangent[1])))
     }
 
+    /// Tell the flow that the pressure of the upstream side is the plane's to write, in every exchange and before the start.
+    pub(crate) fn take_upstream(&self, flow: &mut Simple) {
+        flow.leave_pressure_on(&self.upstream.patches);
+    }
+
     /// One exchange across the plane, before an outer iteration: the downstream side gets the
     /// upstream side's band averages as its inflow (velocity, turbulence, scalars, and the face
     /// fluxes that carry the band's flow), the upstream side the downstream side's band
     /// pressures, relaxed. See the module documentation.
     pub fn update(&mut self, flow: &mut Simple) {
+        self.take_upstream(flow);
         // the upstream side's velocity as the next iteration carries it out (it is a
         // zero-gradient boundary there), from the cells as they stand
         for i in 0..3 {

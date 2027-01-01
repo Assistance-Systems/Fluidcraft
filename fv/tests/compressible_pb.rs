@@ -207,8 +207,8 @@ fn heated_duct_follows_the_exact_rayleigh_flow() {
 }
 
 /// The same duct at Mach 0.58 at the inlet, heated until the flow leaves at Mach 0.8: a steady
-/// run settles only with the pseudo-time term of the pressure equation
-/// ([`Compressible::pseudo_cfl`]), and then follows the exact solution just as well.
+/// run settles only with the pressure's step in pseudo-time (the module [`fluidcraft_fv::density`]), and then
+/// follows the exact solution just as well.
 #[test]
 fn heated_duct_at_high_subsonic_speed_follows_the_exact_rayleigh_flow() {
     let (r, _, gamma, _) = constants();

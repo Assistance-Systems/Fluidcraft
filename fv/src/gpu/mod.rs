@@ -573,8 +573,8 @@
 //!   boundary-layer test of `gpu_transient` from 2.8e-3 to 3.5e-3 from the CPU's (its tolerance 3e-3); with 64-bit numbers
 //!   the two agree to 1e-14 (`kept_least_squares_geometry`).
 //! - After the boundary values were brought up to date with the first gradient the turbulence model made the whole gradient
-//!   again for the velocity, k and ω; only the cells with a boundary face on a patch that is not empty can differ
-//!   ([`FvDevice::grad_least_squares_again`], `k_grad_lsl`: 5 calls, each over the list of the cells that have such a face).
+//!   again for k and ω (and for the velocity of a single fluid); only the cells with a boundary face on a patch that is not empty can
+//!   differ ([`FvDevice::grad_least_squares_again`], `k_grad_lsl`: each call over the list of the cells that have such a face).
 //! - The p_rgh matrix's coefficients (zero, Laplacian, gather, 4 arrays cleared) were assembled for every one of the 6
 //!   pressure solves of a step with the same face values: they are made once per outer iteration and the source they leave is
 //!   the base of the others (`matrix_once`, `matrix`; the pin of a closed domain is split in two, `k_pin` modes 1 and 2;
@@ -1626,12 +1626,16 @@ mod geom;
 mod kernels;
 mod krylov;
 mod ke;
+mod leaning;
 mod les;
 mod levelgrav;
 mod mesh;
+mod openings;
 mod prof;
 mod sa;
 mod simple;
+#[cfg(test)]
+mod testing;
 mod transport;
 mod turb;
 mod twophase;
@@ -1647,7 +1651,7 @@ pub use field::{bc_code, DeviceMatrix, GpuArray, GpuField};
 pub use fvk::{FvKernels, Role, P};
 pub use fvops::{kernel_stats, reset_kernel_stats, Ddt, COPY_NAME, FvDevice, KernelStat, Op as FvOp, Plan, SolveAround, SolveJob, Step};
 pub use gas::{GasFailure, GpuGas, Snapshot as GasSnapshot, WallData};
-pub use geom::{coupled_check, geom_key, GeomKey, GpuGeom};
+pub use geom::{coupled_check, geom_key, mark, GeomKey, GpuGeom, GpuWarped};
 pub use kernels::{slot, Kernels, N_SCALARS};
 pub use krylov::DeviceMethod;
 pub use les::GpuLes;

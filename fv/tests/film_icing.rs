@@ -40,9 +40,8 @@ fn fingerprint(s: &FvSolver) -> u64 {
             eat(&x.to_bits().to_le_bytes());
         }
     }
-    // the flow on every boundary face (velocity, pressure, mass flux), shown for surface reports
-    // since these fingerprints were taken (#228), is left out: the solver works it out from the same state
-    for info in f.boundary_names(0).into_iter().filter(|i| !REPORT_FACE_FIELDS.contains(&i.name.as_str())) {
+    // (less what it shows on the faces for reports, which it works out from the same state)
+    for info in f.boundary_names(0).into_iter().filter(|i| !golden::for_reports(&i.name)) {
         for x in f.boundary_values(0, &info.name).unwrap().iter() {
             eat(&x.to_bits().to_le_bytes());
         }
@@ -52,9 +51,6 @@ fn fingerprint(s: &FvSolver) -> u64 {
     }
     h
 }
-
-/// The boundary-face fields the solver shows for surface reports.
-const REPORT_FACE_FIELDS: [&str; 3] = ["Velocity", "Pressure", "Mass flux"];
 
 /// Still air in the box with `physics` merged into the physics: a feeder wall on the left, a
 /// drain on the right, the floor and the roof walls.

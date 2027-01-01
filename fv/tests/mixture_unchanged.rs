@@ -91,7 +91,12 @@ fn variable_density_fingerprints() -> [u64; 2] {
 /// first, in time, when the face fluxes took in what the iterations of a step hold back, and kept
 /// what they have over the interpolated velocity for a time that goes by the flow and not by the
 /// step: its speeds moved by up to 9 %. In the other every field is the same within 10⁻¹¹ of itself.
-const BEFORE: [u64; 2] = [8956957044236060318, 15363531778663900474];
+/// Both were taken again on 2026-12-26 (they were 8956957044236060318 and 15363531778663900474),
+/// when every flow under gravity came to start from one balance at rest: in the first every field is
+/// the same within 2·10⁻¹⁴ of itself. The other, steady, runs away without what holds a heavy fluid
+/// still there: it was at 5.9 m/s after these ten steps and lost before three hundred; now it is at
+/// 0.17 m/s and goes on.
+const BEFORE: [u64; 2] = [6805750746417334034, 15251592992658128085];
 
 #[test]
 fn variable_density_path_is_unchanged_bit_for_bit() {

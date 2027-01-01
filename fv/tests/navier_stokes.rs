@@ -374,7 +374,7 @@ fn a_laminar_case_holds_the_gas_at_its_walls_and_feels_friction() {
     // the wall fields: the part's faces at 350 K, every other boundary face without a value
     let f = s.fields();
     let names: Vec<String> = f.boundary_names(0).into_iter().map(|i| i.name).collect();
-    assert_eq!(names, ["Wall shear stress", "Wall heat flux", "Wall temperature"]);
+    assert_eq!(names, ["Mass flux", "Wall shear stress", "Wall heat flux", "Wall temperature"]);
     let tw = f.boundary_values(0, "Wall temperature").unwrap();
     let ni = s.euler.mesh.n_internal();
     for (k, p) in s.euler.mesh.mesh.patches().iter().enumerate() {

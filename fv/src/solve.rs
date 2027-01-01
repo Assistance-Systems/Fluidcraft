@@ -46,7 +46,7 @@
 
 use crate::amg;
 pub use crate::amg::{AmgSettings, Cycle, Smoother};
-use crate::matrix::{LduMatrix, NOTHING};
+use crate::matrix::LduMatrix;
 use crate::FvMesh;
 use std::cell::{Cell, RefCell};
 
@@ -268,6 +268,18 @@ pub(crate) fn block_faces(m: &FvMesh) -> Vec<Vec<u32>> {
 
 fn done(c: &Controls, r0: f64, r: f64) -> bool {
     r < c.tolerance || (c.rel_tol > 0.0 && r < c.rel_tol * r0)
+}
+
+/// Whether the residual `a` is worse than `b`. One that is not a number is worse than any.
+fn worse(a: f64, b: f64) -> bool {
+    a > b || a.is_nan() || b.is_nan()
+}
+
+/// Whether the residual that BiCGStab's recurrence has can be off the true one by no more than the controls ask for. It drifts off it by the
+/// `rounding` of the largest that it has been, `most`, since it began with the true one, `from`: no more than there is in that already as
+/// long as it has not grown much.
+pub(crate) fn drifts_less(most: f64, from: f64, rounding: f64, c: &Controls, r0: f64) -> bool {
+    most <= 8.0 * from || most * rounding <= c.tolerance.max(c.rel_tol * r0)
 }
 
 /// Whether a solve should stop without converging: its residual is no longer a number (a matrix
@@ -509,14 +521,7 @@ pub type Extra<'a> = &'a (dyn Fn(&[f64], &mut [f64]) + Sync);
 pub fn bicgstab_with(a: &LduMatrix, m: &FvMesh, x: &mut [f64], c: &Controls, extra: Option<Extra>) -> SolveInfo {
     let n = x.len();
     let sys = System { a, m, extra };
-    let norm = {
-        let mean = x.iter().sum::<f64>() / n as f64;
-        let mut ax = vec![0.0; n];
-        sys.mul(x, &mut ax);
-        let mut axbar = vec![0.0; n];
-        sys.mul(&vec![mean; n], &mut axbar);
-        ax.iter().zip(&axbar).zip(&a.source).map(|((p, q), b)| (p - q).abs() + (b - q).abs()).sum::<f64>() + NOTHING
-    };
+    let norm = a.norm_by(x, |x, ax| sys.mul(x, ax));
     let mut r = {
         let mut ax = vec![0.0; n];
         sys.mul(x, &mut ax);
@@ -533,10 +538,15 @@ pub fn bicgstab_with(a: &LduMatrix, m: &FvMesh, x: &mut [f64], c: &Controls, ext
         return info;
     }
     if arith() == Arith::Mixed {
+        let start = x.to_vec();
         if !refine(Krylov::BiCgStab, sys, x, &mut r, norm, c, &mut info, None) {
             let before = info.iterations;
             bicgstab_f64(sys, x, &mut r, norm, c, &mut info);
             record_fallback(info.iterations - before);
+        }
+        if !info.converged && worse(info.final_residual, r0) {
+            x.copy_from_slice(&start);
+            info.final_residual = r0;
         }
         return info;
     }
@@ -569,7 +579,7 @@ pub fn joined(a: &LduMatrix, alone: &LduMatrix, m: &FvMesh, x: &mut [f64], held:
     }
     let mut go = |precond: &mut dyn FnMut(&[f64], &mut [f64])| {
         // from the start again where the recurrence breaks down or drifts off
-        for _ in 0..3 {
+        for start in 0..3 {
             let mut apply = |p: &[f64], y: &mut [f64], v: &mut [f64]| {
                 precond(p, y);
                 clear(y);
@@ -577,7 +587,7 @@ pub fn joined(a: &LduMatrix, alone: &LduMatrix, m: &FvMesh, x: &mut [f64], held:
                 a.mul(m, y, v);
                 clear(v);
             };
-            bicgstab_core(x, &mut r, norm, c, &mut info, &mut apply);
+            bicgstab_core(x, &mut r, norm, c, &mut info, start > 0, &mut apply);
             r = residual(x);
             info.final_residual = l1(&r) / norm;
             info.converged = done(c, r0, info.final_residual);
@@ -611,23 +621,66 @@ pub fn joined(a: &LduMatrix, alone: &LduMatrix, m: &FvMesh, x: &mut [f64], held:
     info
 }
 
-/// BiCGStab in 64 bits from `x` with residual `r`, counting on from `info.iterations`.
+/// BiCGStab in 64 bits from `x` with residual `r`, counting on from `info.iterations`. Where the recurrence breaks down it starts again from
+/// the best solution it has had, as long as that gains something.
 fn bicgstab_f64(sys: System, x: &mut [f64], r: &mut [f64], norm: f64, c: &Controls, info: &mut SolveInfo) {
     let (a, m) = (sys.a, sys.m);
     let blocks = m.block_faces();
     let rd = ilu_diag(a, m, blocks);
-    bicgstab_core(x, r, norm, c, info, &mut |p, y, v| {
+    let mut apply = |p: &[f64], y: &mut [f64], v: &mut [f64]| {
         ilu_apply(a, m, blocks, &rd, p, y);
         sys.mul(y, v);
-    });
+    };
+    let true_residual = |x: &[f64], r: &mut [f64], info: &mut SolveInfo| {
+        let mut ax = vec![0.0; x.len()];
+        sys.mul(x, &mut ax);
+        each(r, |i, ri| *ri = a.source[i] - ax[i]);
+        info.final_residual = l1(r) / norm;
+        info.converged = done(c, info.initial_residual, info.final_residual);
+    };
+    // the starts in a row that did not halve the residual
+    let mut idle = 0;
+    for start in 0.. {
+        let from = info.final_residual;
+        let way = bicgstab_core(x, r, norm, c, info, start > 0, &mut apply);
+        let claimed = info.converged;
+        if claimed && drifts_less(way.most, from, f64::EPSILON, c, info.initial_residual) {
+            break;
+        }
+        true_residual(x, r, info);
+        if claimed && worse(info.final_residual, way.best) {
+            x.copy_from_slice(&way.at);
+            true_residual(x, r, info);
+        }
+        idle = if info.final_residual < 0.5 * from { 0 } else { idle + 1 };
+        if info.converged || idle > 1 || info.iterations >= c.max_iter || hopeless(info.final_residual) {
+            break;
+        }
+    }
 }
 
-/// The iterations of BiCGStab: `apply(p, y, v)` gives `y` = M⁻¹ p and `v` = A y.
+/// The way that BiCGStab's residual went.
+struct Way {
+    /// The largest residual.
+    most: f64,
+    /// The lowest one that an iteration went up from (infinite where none did), and the solution there.
+    best: f64,
+    at: Vec<f64>,
+}
+
+/// The iterations of BiCGStab: `apply(p, y, v)` gives `y` = M⁻¹ p and `v` = A y. The recurrence divides by numbers that may come close to
+/// nothing, and its residual may grow without end: a solve that does not converge ends with the best solution it has had (and `r` is then not
+/// the residual there). `again`: it starts once more after that, and holds its residuals against another vector than the first of them,
+/// with which it would break down in the same way.
 #[allow(clippy::type_complexity)]
-fn bicgstab_core(x: &mut [f64], r: &mut [f64], norm: f64, c: &Controls, info: &mut SolveInfo, apply: &mut dyn FnMut(&[f64], &mut [f64], &mut [f64])) {
+fn bicgstab_core(x: &mut [f64], r: &mut [f64], norm: f64, c: &Controls, info: &mut SolveInfo, again: bool, apply: &mut dyn FnMut(&[f64], &mut [f64], &mut [f64])) -> Way {
     let n = x.len();
     let r0 = info.initial_residual;
-    let rhat = r.to_vec();
+    let mut rhat = r.to_vec();
+    if again {
+        each(&mut rhat, |i, v| *v *= if (i as u32).wrapping_mul(2654435769) >> 31 == 0 { 1.5 } else { 0.5 });
+    }
+    let mut way = Way { most: info.final_residual, best: f64::INFINITY, at: Vec::new() };
     let (mut rho, mut alpha, mut omega) = (1.0, 1.0, 1.0);
     let mut v = vec![0.0; n];
     let mut p = vec![0.0; n];
@@ -669,17 +722,30 @@ fn bicgstab_core(x: &mut [f64], r: &mut [f64], norm: f64, c: &Controls, info: &m
         let tt = dotv(&t, &t);
         let last = tt < 1e-300;
         omega = if last { 0.0 } else { dotv(&t, &s) / tt };
-        each(x, |i, xi| *xi += alpha * y[i] + omega * zz[i]);
         each(r, |i, ri| *ri = s[i] - omega * t[i]);
-        info.final_residual = l1(r) / norm;
-        if done(c, r0, info.final_residual) {
+        let next = l1(r) / norm;
+        if worse(next, info.final_residual) && info.final_residual < way.best {
+            way.best = info.final_residual;
+            way.at.clear();
+            way.at.extend_from_slice(x);
+        }
+        each(x, |i, xi| *xi += alpha * y[i] + omega * zz[i]);
+        info.final_residual = next;
+        way.most = way.most.max(next);
+        if done(c, r0, next) {
             info.converged = true;
             break;
         }
-        if last || hopeless(info.final_residual) {
+        // (past the last of these the rounding of what the residual has grown to is more than the best one: no later iteration comes below it)
+        if last || hopeless(next) || next * f64::EPSILON > way.best {
             break;
         }
     }
+    if !info.converged && worse(info.final_residual, way.best) {
+        x.copy_from_slice(&way.at);
+        info.final_residual = way.best;
+    }
+    way
 }
 
 pub fn gauss_seidel(a: &LduMatrix, m: &FvMesh, x: &mut [f64], sweeps: usize) {
@@ -1388,6 +1454,33 @@ mod tests {
         a.upper.iter_mut().chain(a.lower.iter_mut()).for_each(|v| *v = -1.0);
         let x = (0..m.n_cells()).map(|i| 1.0 + (i as f64).sin()).collect();
         (m, a, x)
+    }
+
+    /// Something that a stream carries, by central differences and with next to nothing on the diagonal. BiCGStab's residual grows on it, to a
+    /// hundred times what it began with and more, and it does not converge: it must end no worse than it began, and say how it ended.
+    #[test]
+    fn a_solve_that_does_not_converge_ends_no_worse_than_it_began() {
+        let (m, mut a, _) = squares([16, 16]);
+        a.diag.fill(1e-3);
+        for f in 0..m.n_internal() {
+            let s = m.mesh.face_areas()[f];
+            let (p, n, half) = (m.mesh.owner()[f], m.mesh.neighbour()[f], 0.5 * (s[0] + 0.7 * s[1]) / 0.00625);
+            a.diag[p] += half + 1e-3;
+            a.diag[n] += 1e-3 - half;
+            a.upper[f] = half - 1e-3;
+            a.lower[f] = -half - 1e-3;
+        }
+        a.source.iter_mut().enumerate().for_each(|(i, b)| *b = (12.9898 * i as f64).sin());
+        for (start, max_iter) in [(0.0, 20), (0.0, 300), (1.0, 300)] {
+            for arith in [Arith::Double, Arith::Mixed] {
+                let mut x: Vec<f64> = (0..m.n_cells()).map(|i| start * (1.7 * i as f64).cos()).collect();
+                let norm = a.norm_factor(&m, &x);
+                let info = with_arith(arith, || bicgstab(&a, &m, &mut x, &Controls { tolerance: 1e-10, rel_tol: 0.0, max_iter }));
+                let left = l1(&a.residual(&m, &x)) / norm;
+                println!("{start}, {max_iter}, {arith:?}: {info:?}, left {left:.3e}");
+                assert!(info.final_residual <= info.initial_residual && (left / info.final_residual - 1.0).abs() < 1e-3, "{start}, {max_iter}, {arith:?}: {info:?}, left {left}");
+            }
+        }
     }
 
     /// What is left of a system may be so small that its square is nought. It is solved then, whichever way it goes.

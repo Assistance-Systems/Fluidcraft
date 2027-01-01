@@ -22,6 +22,8 @@ use std::sync::{Arc, Mutex};
 
 #[path = "common/crushed.rs"]
 mod crushed;
+#[path = "common/draught.rs"]
+mod draught;
 #[path = "common/folded.rs"]
 mod folded;
 
@@ -351,8 +353,11 @@ fn cavity_3d_iterates_like_the_cpu() {
 fn channels_with_inlet_profile_and_pressure_outlet_iterate_like_the_cpu() {
     let Some(ctx) = device() else { return };
     for p in precisions(&ctx) {
+        // (in 32 bits the residual of the little cross flow comes down to the round-off of the stream after some 25 iterations: from
+        // then on it goes by the last digits whether a solve has anything left to do)
+        let n = if p == Precision::F64 { 30 } else { 25 };
         for (name, shape, dist) in [("channel hex", CellShape::Hex, 0.0), ("channel distorted hex", CellShape::Hex, 0.3), ("channel polyhedra", CellShape::Poly, 0.0), ("channel prisms", CellShape::Prism, 0.0)] {
-            compare(name, &ctx, &|| channel_2d(8, shape, dist), p, 30);
+            compare(name, &ctx, &|| channel_2d(8, shape, dist), p, n);
         }
     }
 }
@@ -457,6 +462,22 @@ fn crushed_layers_on_a_wall_are_the_cpus() {
             compare(&format!("channel with layers of {layer} m leaning {lean}, core pushed {pushed}"), &ctx, &|| stack.channel(), p, 15);
         }
     }
+}
+
+/// What comes in through an opening leaves its speed's worth of the pressure behind and brings its own momentum
+/// (`simple::openings`), and the walls that the cells lean over count by how well the other cells foretell them (`grad::walls`).
+#[test]
+fn a_draught_through_a_duct_of_leaning_cells_is_the_cpus() {
+    let Some(ctx) = device() else { return };
+    let settings = Settings { nu: 1e-3, alpha_u: 0.6, alpha_p: 0.7, ..Default::default() };
+    for p in precisions(&ctx) {
+        for shape in [CellShape::Tet, CellShape::Prism, CellShape::Hex] {
+            compare(&format!("draught through {shape:?}"), &ctx, &|| draught::duct(shape, 0.5, settings), p, 15);
+        }
+    }
+    let mut s = draught::duct(CellShape::Tet, 0.5, settings);
+    s.solve(0.0, 15, |_, _| {});
+    assert!(draught::comes_in(&s) > 0.2, "{} m³/s comes in", draught::comes_in(&s));
 }
 
 /// One folded cell of a mesh from another program: the diffusion across its faces keeps a positive distance on

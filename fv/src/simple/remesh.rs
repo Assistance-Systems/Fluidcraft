@@ -34,17 +34,29 @@ impl Simple {
         assert_eq!(m.mesh.patches().len(), self.m.mesh.patches().len(), "the new mesh must have the same patches");
         assert!(from.len() == nf && swept.len() == nf, "one entry per face of the new mesh");
         if self.motion.is_none() {
-            self.motion =
-                Some(MeshMotionState { reference: vec![], mesh_flux: vec![], swept: None, swept_old: None, vol_old: Some(self.m.mesh.cell_volumes().to_vec()), vol_old_old: None });
+            self.motion = Some(MeshMotionState {
+                reference: vec![],
+                mesh_flux: vec![],
+                swept: None,
+                swept_old: None,
+                vol_old: Some(self.m.mesh.cell_volumes().to_vec()),
+                vol_old_old: None,
+                walls: vec![],
+            });
         }
+        self.walls_as_before();
         let olds = self.old_flux_levels();
         let before: Vec<Option<Vec<f64>>> = olds.iter().map(|v| v.as_ref().map(|v| self.face_flux(v))).collect();
         let fc_old = self.m.mesh.face_centres().to_vec();
+        let ni_old = self.m.n_internal();
         self.m = m;
         let after: Vec<Option<Vec<f64>>> = olds.iter().map(|v| v.as_ref().map(|v| self.face_flux(v))).collect();
         let now: Vec<Vec<f64>> = self.u.iter().map(|c| c.cells.clone()).collect();
         let fresh = self.face_flux(&now);
         self.flux = (0..nf).map(|f| from[f].map_or(fresh[f], |o| self.flux[o])).collect();
+        // (what the bodies in the flow make the pressure fall by is made again from the fluxes)
+        self.resisted = None;
+        self.walls = (self.m.n_internal()..nf).map(|f| from[f].map_or(0.0, |o| o.checked_sub(ni_old).map_or(0.0, |b| self.walls[b]))).collect();
         let t = self.transient.as_mut().unwrap();
         for (level, (b, a)) in [&mut t.flux_old, &mut t.flux_old_old].into_iter().zip(before.into_iter().zip(after)) {
             let Some(fl) = level.as_mut() else { continue };
@@ -72,6 +84,7 @@ impl Simple {
         for &k in &self.moving_walls {
             set_wall_velocity(&self.m, &mut self.u, k, Some(&vel));
         }
+        self.close_moving_walls();
         if let Some(tb) = self.turbulence.as_mut() {
             let law = tb.wall.law.clone();
             let rough = tb.wall.roughness_by_patch();
@@ -93,6 +106,8 @@ impl Simple {
         assert_eq!(m.n_cells(), self.m.n_cells(), "the new mesh must have the same cells");
         assert_eq!(m.mesh.patches().len(), self.m.mesh.patches().len(), "the new mesh must have the same patches");
         self.flux = vec![0.0; m.mesh.n_faces()];
+        self.resisted = None;
+        self.walls = vec![0.0; m.mesh.n_faces() - m.n_internal()];
         self.m = m;
         self.motion = None;
         if let Some(t) = self.transient.as_mut() {
@@ -145,6 +160,7 @@ impl Simple {
             swept_old: read("motion.swept_old", nf)?,
             vol_old: read("motion.vol_old", n)?,
             vol_old_old: read("motion.vol_old_old", n)?,
+            walls: vec![],
         });
         Ok(())
     }

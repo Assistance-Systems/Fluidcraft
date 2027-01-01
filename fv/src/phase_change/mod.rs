@@ -461,6 +461,10 @@ impl MomentumSource for MushySink {
         "Phase change (mushy zone)"
     }
 
+    fn resists(&self) -> bool {
+        true
+    }
+
     fn add(&self, _ctx: &SourceContext, _i: usize, _su: &mut [f64], sp: &mut [f64]) {
         let Ok(beta) = self.beta.read() else { return };
         for (s, &b) in sp.iter_mut().zip(beta.iter()) {

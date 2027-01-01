@@ -30,12 +30,13 @@
 //! After the scalars are solved the density follows them (under-relaxed in steady runs).
 //!
 //! Buoyancy and pressure are balanced on the faces: the body force (r − 1) g enters the face
-//! fluxes as (r_f − 1) g·S next to the pressure's face difference, and the cells feel the two
-//! together, rebuilt from their face values (Mencinger & Žun, *On the finite volume
+//! fluxes as (r_f − 1) g·S next to the pressure's face difference, and the cells feel what the two
+//! leave of each other on their faces (`simple::ways`; Mencinger & Žun, *On the finite volume
 //! discretization of discontinuous body force field on collocated grid: Application to VOF
 //! method*, J. Comput. Phys. 221, 2007). A layered fluid at rest then stays at rest; cell-centred
 //! forces and gradients would leave a residue wherever the density jumps (a release, the edge
-//! of a plume, a heavy-gas layer) that drives spurious velocities.
+//! of a plume, a heavy-gas layer) that drives spurious velocities. What the pressure does to the
+//! light cell and to the heavy one at such a jump goes by their mass (`grad::jumps`).
 //!
 //! Convection of momentum and scalars subtracts the value times the continuity error
 //! (∂r/∂t + ∇·Φ − S_m), which is zero once the outer iterations have converged: the
@@ -60,10 +61,13 @@
 //!
 //! A steady run has no time term to hold the diagonal of the pressure equation when the flow is
 //! fast, and the iteration then does not settle above about Mach 0.5 (a heated duct at Mach 0.6
-//! blows up, a straight channel at Mach 0.5 on a fine mesh oscillates). The solver adds the term of
-//! a pseudo-time step, V ψ (p − p*)/Δτ, to the diagonal, with Δτ the time a sound wave takes to cross
-//! the cell over [`Compressible::pseudo_cfl`]; it vanishes at convergence (p = p*), so it changes
-//! the way to the solution and not the solution.
+//! blows up, a straight channel at Mach 0.5 on a fine mesh oscillates). Its pressure therefore takes
+//! the step in pseudo-time that its velocity takes. The under-relaxation of the momentum equation is
+//! such a step, Δτ = r rAt in every cell, and V ψ (p − p*)/Δτ with p* the pressure the iteration began
+//! with joins the diagonal. It vanishes at convergence (p = p*), so it changes the way to the solution
+//! and not the solution. Sound waves run through the iterations of a steady run as they do in time, and
+//! hardly anything damps them in fast flow: the step must be the same for the pressure and the velocity
+//! or it feeds them, and so must the gas that comes in not follow them ([`INFLOW_FOLLOWS`]).
 //!
 //! # Two fluids that keep their volume
 //!
@@ -76,14 +80,12 @@
 //! constant-density one, bit for bit.
 
 use crate::field::{Bc, ScalarField};
-use crate::grad::solve3;
 use crate::matrix::LduMatrix;
 use crate::ops::{self, TimeScheme};
 use crate::scalar::Transported;
 use crate::{FvMesh, V3};
 use fluidcraft_case::checkpoint::{CheckpointError, Reader, Writer};
 use fluidcraft_case::species::{ideal_gas_density, wilke_viscosity, GasProperties};
-use fluidcraft_mesh::geom::{dot, norm};
 
 /// Where the temperature comes from.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -102,25 +104,28 @@ pub struct Compressible {
     pub cp: f64,
     /// Prandtl number of the laminar heat conduction, k = μ c_p / Pr.
     pub prandtl: f64,
-    /// The acoustic Courant number of the pseudo-time term that a steady run adds to the density's
-    /// response to the pressure (0: none). It makes the pressure equation diagonally dominant where
-    /// the flow is fast, without changing the converged solution: see the module's section on a
-    /// compressible gas. A transient run has the real time term instead.
-    pub pseudo_cfl: f64,
 }
 
 impl Compressible {
-    /// The acoustic Courant number of the pseudo-time term of a steady run
-    /// ([`Compressible::pseudo_cfl`]) that [`Compressible::new`] gives: the runs of a heated duct and
-    /// of a nozzle at Mach 0.5 to 0.8 settle from 5 to 20, and slower below that.
-    pub const PSEUDO_CFL: f64 = 5.0;
-
-    /// A gas of specific heat `cp` and laminar Prandtl number `prandtl`, with the default
-    /// pseudo-time term.
+    /// A gas of specific heat `cp` and laminar Prandtl number `prandtl`.
     pub fn new(cp: f64, prandtl: f64) -> Compressible {
-        Compressible { cp, prandtl, pseudo_cfl: Compressible::PSEUDO_CFL }
+        Compressible { cp, prandtl }
     }
 }
+
+/// How far the density of the gas that comes in through an inlet goes, in one iteration of a steady run, towards what the pressure
+/// there makes it.
+///
+/// An inlet gives the velocity and the temperature, so what it lets in follows the pressure: U ψ p' more mass where a sound wave has the
+/// pressure p' there. Mass that comes in with the pressure feeds the wave, with U p'²/(ρ c²) for every square metre. In the gas itself what
+/// leaves through the outlet takes as much with it, and the wave neither grows nor dies. The iterations have a step of their own in every
+/// cell and hold no such balance: a turbulent plate at Mach 0.8 (velocity relaxation 0.6) swung with a period of 400 iterations and grew.
+/// With an inlet that lets in what it has let in for the last twenty iterations or so the waves meet a given mass flow, which feeds
+/// nothing, and the gas comes to rest with the inlet's density at the pressure there all the same.
+///
+/// By the growth of the linearised iteration on rows of 46 to 200 cells, waves across the flow included: up to Mach 0.8, at relaxations of
+/// 0.5 to 0.9, every disturbance dies with 0.05. With 0.1 some grow, and with 1 most do. A smaller share only makes the inlet slow.
+pub const INFLOW_FOLLOWS: f64 = 0.05;
 
 /// One gas of a mixture.
 #[derive(Clone, Debug, PartialEq)]
@@ -168,6 +173,21 @@ pub enum ViscosityLaw {
 }
 
 impl Law {
+    /// The transported scalars that the density follows, by their index.
+    pub(crate) fn scalars(&self) -> Vec<usize> {
+        match self {
+            Law::IdealGas { temperature, gases, .. } => {
+                let t = match temperature {
+                    Temperature::Scalar(i) => Some(*i),
+                    Temperature::Constant(_) => None,
+                };
+                t.into_iter().chain(gases.iter().filter_map(|g| g.scalar)).collect()
+            }
+            Law::Polynomial { temperature, .. } | Law::Material { temperature, .. } => vec![*temperature],
+            Law::Mixture { fraction, .. } => vec![*fraction],
+        }
+    }
+
     /// Temperature (K) at a point whose scalar values `value` gives.
     fn temperature(&self, value: &impl Fn(usize) -> f64) -> f64 {
         match self {
@@ -293,9 +313,6 @@ pub struct VariableDensity {
     pub compressible: Option<Compressible>,
     /// ψ = ∂r/∂p = r₀ ρ_ref / P_ref in every cell (with `compressible`).
     pub psi: Vec<f64>,
-    /// A steady compressible run's pseudo-time rate of the density's response to the pressure,
-    /// per cell (1/s; empty: none).
-    pub pseudo_rate: Vec<f64>,
     /// The pressure (kinematic, gauge) the density was taken at: cells and boundary faces (with
     /// `compressible`, from [`VariableDensity::set_pressure`]).
     p_cells: Vec<f64>,
@@ -329,7 +346,6 @@ impl VariableDensity {
             before: None,
             compressible: None,
             psi: Vec::new(),
-            pseudo_rate: Vec::new(),
             p_cells: Vec::new(),
             p_boundary: Vec::new(),
         }
@@ -423,9 +439,6 @@ impl VariableDensity {
                 w.f64s(&format!("{key}.{name}"), v);
             }
         }
-        if !self.pseudo_rate.is_empty() {
-            w.f64s(&format!("{key}.pseudo_rate"), &self.pseudo_rate);
-        }
     }
 
     /// Read what [`VariableDensity::save`] wrote under `key`, after an [`VariableDensity::update`] from the state
@@ -448,9 +461,6 @@ impl VariableDensity {
         for (name, v) in [("old", &mut self.old), ("old_old", &mut self.old_old), ("solved", &mut self.before)] {
             let name = format!("{key}.{name}");
             *v = if r.has(&name) { Some(r.f64s(&name)?) } else { None };
-        }
-        if r.has(&format!("{key}.pseudo_rate")) {
-            self.pseudo_rate = r.f64s(&format!("{key}.pseudo_rate"))?;
         }
         // the faces follow the cells as in the run
         let mut faces = ops::interpolate(m, &self.cells);
@@ -494,6 +504,12 @@ impl VariableDensity {
         self.mass_flux.iter().zip(flux.iter().zip(conv)).zip(self.carried()).map(|((phi, (f, c)), r)| phi - r * (f - c)).collect()
     }
 
+    /// What a volume that goes through face `f` counts for in the pressure equation ([`VariableDensity::pressure_source`]): its mass over
+    /// ρ_ref, or itself where both fluids keep their volumes.
+    pub(crate) fn mass_through(&self, f: usize) -> f64 {
+        self.volume.as_ref().map_or(self.faces[f], |_| 1.0)
+    }
+
     /// The density over ρ_ref that the flow carries through every face.
     fn carried(&self) -> &[f64] {
         self.volume.as_ref().map_or(&self.faces, |v| &v.carried)
@@ -509,7 +525,7 @@ impl VariableDensity {
     }
 
     /// `v` on every face times the face density.
-    fn on_faces(&self, v: &[f64]) -> Vec<f64> {
+    pub(crate) fn on_faces(&self, v: &[f64]) -> Vec<f64> {
         v.iter().zip(&self.faces).map(|(a, r)| a * r).collect()
     }
 
@@ -539,11 +555,6 @@ impl VariableDensity {
             Some(v) => (volume_error(m, flux, &v.source), through(flux)),
             None => (self.continuity_error(m, &self.mass_flux, time, true), through(&self.mass_flux)),
         }
-    }
-
-    /// What the mixture's volume grows by in all cells together, m³/s, for the outlets that take what comes in.
-    pub fn added_volume(&self) -> f64 {
-        self.volume.as_ref().map_or(0.0, |v| v.source.iter().sum())
     }
 
     /// The corrected fluxes after the pressure solve: mass flux r_f HbyA_f − `corr` (the
@@ -601,36 +612,31 @@ impl VariableDensity {
     }
 
     /// What the density's response to the pressure adds to the pressure equation of a
-    /// compressible gas, in the form that acts on the change of pressure from the iterate `p`
-    /// (see the module's section): the matrix `a` of ∇·(r_f rAt_f ∇p) = … gets the time term
-    /// V ψ c₀/Δt on the diagonal and the convective term Σ ψ_up F*_f p_up (upwind in the face
-    /// volume flux `f_star` of the iterate), and the right-hand side the same terms of the
-    /// iterate, so that p = p* is a solution of the old equation and only a change of pressure
-    /// moves the density.
-    pub fn add_compressibility(&self, m: &FvMesh, a: &mut LduMatrix, p: &ScalarField, f_star: &[f64], time: Option<(f64, TimeScheme)>) {
+    /// compressible gas, in the form that acts on the change of pressure from `p_star`, the one
+    /// the density was taken at (see the module's section): the matrix `a` of ∇·(r_f rAt_f ∇p) = …
+    /// gets the time term V ψ c₀/Δt on the diagonal (V ψ/(r rAt) in a steady run, with `r_at` the
+    /// cells' rAt) and the convective term Σ ψ_up F*_f p_up (upwind in the face volume flux `f_star`
+    /// of the iterate), and the right-hand side the same terms of `p_star`, so that p = p* is a
+    /// solution of the old equation and only a change of pressure moves the density. `p` gives the
+    /// boundary conditions.
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_compressibility(&self, m: &FvMesh, a: &mut LduMatrix, p: &ScalarField, p_star: &[f64], f_star: &[f64], time: Option<(f64, TimeScheme)>, r_at: &[f64]) {
         let g = self.compressibility_flux(m, f_star);
         let mut c = ops::convection(m, &g, p, ops::Convection::Upwind, None);
         c.source.iter_mut().for_each(|s| *s = 0.0);
         let mut cp = vec![0.0; m.n_cells()];
-        c.mul(m, &p.cells, &mut cp);
+        c.mul(m, p_star, &mut cp);
         a.add(&c);
         for (s, v) in a.source.iter_mut().zip(&cp) {
             *s += v;
         }
         let rate = self.rate_coefficient(time);
         let vol = m.mesh.cell_volumes();
-        if rate != 0.0 {
-            for (c, (v, psi)) in vol.iter().zip(&self.psi).enumerate() {
-                let k = v * psi * rate;
-                a.diag[c] += k;
-                a.source[c] += k * p.cells[c];
-            }
-        } else if time.is_none() && self.pseudo_rate.len() == m.n_cells() {
-            for (c, ((v, psi), pseudo)) in vol.iter().zip(&self.psi).zip(&self.pseudo_rate).enumerate() {
-                let k = v * psi * pseudo;
-                a.diag[c] += k;
-                a.source[c] += k * p.cells[c];
-            }
+        for c in 0..m.n_cells() {
+            let rate = if time.is_some() { rate } else { 1.0 / (self.cells[c] * r_at[c]) };
+            let k = vol[c] * self.psi[c] * rate;
+            a.diag[c] += k;
+            a.source[c] += k * p_star[c];
         }
     }
 
@@ -673,49 +679,6 @@ impl VariableDensity {
         let g = self.gravity?;
         let f = |r: &f64| g.map(|gi| (r - 1.0) * gi);
         Some((self.cells.iter().map(f).collect(), self.boundary.iter().map(f).collect()))
-    }
-
-    /// The buoyancy on every face, (r_f − 1) g·S_f; None without gravity.
-    pub fn face_buoyancy(&self, m: &FvMesh) -> Option<Vec<f64>> {
-        let g = self.gravity?;
-        Some(self.faces.iter().zip(m.mesh.face_areas()).map(|(r, s)| (r - 1.0) * dot(g, *s)).collect())
-    }
-
-    /// ∇p − (r − 1) g in every cell, rebuilt from its normal components on the faces: the
-    /// pressure's face differences of the pressure equation (`gp`, the cell gradient of `p`,
-    /// gives their non-orthogonal part) minus [`VariableDensity::face_buoyancy`]. Faces where
-    /// the pressure has zero gradient (walls, inlets, symmetry planes) carry no net force: the
-    /// boundary pressure balances the buoyancy there. None without gravity.
-    pub fn balanced_gradient(&self, m: &FvMesh, p: &ScalarField, gp: &[V3]) -> Option<Vec<V3>> {
-        let b = self.face_buoyancy(m)?;
-        let ni = m.n_internal();
-        let pf = ops::laplacian_flux(m, &vec![1.0; m.mesh.n_faces()], p, Some(gp));
-        let net: Vec<f64> = (0..m.mesh.n_faces()).map(|f| if f < ni || matches!(p.bc_of(m, f), Bc::Fixed) { pf[f] - b[f] } else { 0.0 }).collect();
-        Some(reconstruct(m, &net))
-    }
-
-    /// A force given on the faces (`face`, per unit volume over ρ_ref) in the cells, rebuilt as
-    /// [`VariableDensity::balanced_gradient`] rebuilds the pressure gradient it is balanced by:
-    /// nothing through the faces where the pressure has zero gradient. None without gravity.
-    pub fn rebuild_face_force(&self, m: &FvMesh, p: &ScalarField, face: &[V3]) -> Option<Vec<V3>> {
-        self.gravity?;
-        let (ni, sf) = (m.n_internal(), m.mesh.face_areas());
-        let net: Vec<f64> = (0..m.mesh.n_faces()).map(|f| if f < ni || matches!(p.bc_of(m, f), Bc::Fixed) { dot(face[f], sf[f]) } else { 0.0 }).collect();
-        Some(reconstruct(m, &net))
-    }
-
-    /// The buoyancy's share of the face fluxes, rAt_f (r_f − 1) g·S_f, added to `flux` (volume
-    /// fluxes of HbyA) on the inner faces and where the pressure is given (also where an outlet is
-    /// closed: what would flow through it decides whether it opens); `r_at_f` is the
-    /// pressure equation's coefficient on the faces, without the density.
-    pub fn add_buoyancy_flux(&self, m: &FvMesh, r_at_f: &[f64], p: &ScalarField, flux: &mut [f64]) {
-        let Some(b) = self.face_buoyancy(m) else { return };
-        let ni = m.n_internal();
-        for f in 0..flux.len() {
-            if f < ni || matches!(p.bcs[m.face_patch[f - ni]], Bc::Fixed) {
-                flux[f] += r_at_f[f] * b[f];
-            }
-        }
     }
 
     /// The density (over ρ_ref) that the new value of a carried quantity φ and its two old ones have in the time term of
@@ -768,31 +731,6 @@ fn volume_error(m: &FvMesh, flux: &[f64], source: &[f64]) -> Vec<f64> {
     let mut d = ops::divergence(m, flux);
     d.iter_mut().zip(source).for_each(|(d, s)| *d -= s);
     d
-}
-
-/// Cell vectors v from their face values v·S_f (`face`), by least squares: (Σ S Sᵀ/|S|) v =
-/// Σ S (v·S)/|S| over the cell's faces, exact for a uniform v.
-fn reconstruct(m: &FvMesh, face: &[f64]) -> Vec<V3> {
-    (0..m.n_cells())
-        .map(|c| {
-            let mut t = [[0.0; 3]; 3];
-            let mut b = [0.0; 3];
-            for &f in m.mesh.cell_faces(c) {
-                let s = m.area_seen_by(f, c);
-                let a = norm(s);
-                if a <= 0.0 {
-                    continue;
-                }
-                for i in 0..3 {
-                    for j in 0..3 {
-                        t[i][j] += s[i] * s[j] / a;
-                    }
-                    b[i] += s[i] * face[f] / a;
-                }
-            }
-            solve3(t, b)
-        })
-        .collect()
 }
 
 #[cfg(test)]

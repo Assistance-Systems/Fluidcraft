@@ -159,6 +159,14 @@ pub fn check<T: PartialEq + Debug>(what: &str, now: T, stored: T, again: impl Fn
     }
 }
 
+/// Whether the boundary field `name` is one that the solver shows for reports on surfaces. It works them out from the same
+/// state as the other fields, and more of them have come since the first fingerprints were taken: a fingerprint leaves them out.
+pub fn for_reports(name: &str) -> bool {
+    let flow = ["Velocity", "Pressure", "Pressure without hydrostatics", "Mass flux", "Volume flux"];
+    let carried = ["Density", "Temperature", "Water fraction"];
+    flow.contains(&name) || carried.contains(&name) || name.ends_with(" mass fraction")
+}
+
 /// A maths function and the arguments it is probed at: `a` and `b` are the ranges of its first and second
 /// argument (`b` is empty for one argument), cycled through over the 32768 draws. `f` returns up to two
 /// results (`sin_cos` gives two, the others leave the second at zero).

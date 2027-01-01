@@ -14,6 +14,7 @@
 
 use crate::issue::{Issue, NodePath};
 use crate::objects::{named, Named, ObjectList};
+use crate::property_law::Property;
 use crate::provenance::Provenance;
 use crate::resolved::{Input, Resolved};
 use serde::{Deserialize, Serialize};
@@ -845,8 +846,9 @@ pub struct Continuum {
     pub initial: Initial,
     /// The gauge pressure the flow starts at, Pa, relative to the reference pressure as the
     /// outlets' pressures are; 0 by default ("Initial Conditions > Pressure" in STAR-CCM+,
-    /// "Gauge Pressure" of Fluent's initial values). Written also when 0, so an expression can
-    /// be bound to it (ƒx).
+    /// "Gauge Pressure" of Fluent's initial values). At 0 a run of one fluid starts at the pressure of
+    /// its openings, which only sets the level; a gas in time does start at the reference pressure.
+    /// Written also when 0, so an expression can be bound to it (ƒx).
     #[serde(default)]
     pub initial_pressure: f64,
     /// The turbulence the flow starts with; None: the first inlet's (with no inlet 1 % and
@@ -4199,6 +4201,18 @@ impl Setup {
         .find_map(|(on, what)| on.then_some(what))
     }
 
+    /// Whether the fluid of physics `c` weighs more in one place than in another, so that its weight moves it when there is
+    /// gravity: warm or cold fluid (Boussinesq's force, or a density that follows the temperature), light or heavy gases, a scalar
+    /// that changes the density.
+    pub fn weight_varies(&self, c: &Continuum) -> bool {
+        let by_a_law = |m: &Material| m.non_newtonian.is_none() && m.phase_change.is_none() && m.laws.law(Property::Density).is_some_and(|l| *l != PropertyLaw::Constant);
+        c.energy.as_ref().is_some_and(|e| e.buoyancy)
+            || !c.density.is_constant()
+            || c.species.is_some()
+            || c.scalars.iter().any(|s| s.expansion.is_some_and(|b| b != 0.0))
+            || (c.energy.is_some() && matches!(&c.phases, Phases::Single { material } if self.material(material).is_some_and(|m| by_a_law(&m))))
+    }
+
     /// The ideal gas of a physics with that equation of state: `None` with constant density or
     /// two phases; an error says what is missing.
     pub fn gas(&self, physics: &Continuum) -> Option<Result<crate::gas::IdealGas, String>> {
@@ -4898,6 +4912,7 @@ impl Setup {
             v.extend(crate::surface_tension::region_issues(self, r, &node));
             v.extend(crate::water_level::region_issues(self, r, &node));
             v.extend(crate::outlet::region_issues(r, &node));
+            v.extend(self.physics.by_name(&r.physics).into_iter().flat_map(|c| crate::outlet::unsaid_temperatures(r, c, &node)));
             v.extend(crate::zones::free_surface_issues(r, self.physics.by_name(&r.physics).is_some_and(|c| c.free_surface()), &node));
             v.extend(crate::vegetation::issues(r, self.physics.by_name(&r.physics), &node));
             let mut used = std::collections::HashSet::new();
@@ -4988,7 +5003,7 @@ impl Setup {
                     }
                     if matches!(t, ThermalBc::HeatFlux { .. } | ThermalBc::Adiabatic | ThermalBc::Convection { .. }) && !matches!(b.kind, BoundaryKind::Wall { .. }) {
                         v.push(
-                            Issue::error(bn.clone(), "a heat flux, a convection or an adiabatic condition belongs on a wall; inlets take a temperature, outlets pass heat through")
+                            Issue::error(bn.clone(), "a heat flux, a convection or an adiabatic condition belongs on a wall; an inlet takes the temperature of what comes in, and an outlet that of what comes back in")
                                 .rule("boundary.thermal_kind")
                                 .fix("Use the default for this boundary", "boundary.thermal", json!({"region": r.name, "name": b.name, "thermal": null})),
                         );
@@ -5023,6 +5038,28 @@ impl Setup {
                             Issue::error(bn.clone(), format!("boundary \"{}\" sets scalar \"{}\", which physics \"{}\" does not have", b.name, sc.scalar, r.physics))
                                 .rule("boundary.scalar_unknown")
                                 .fix("Remove it from the boundary", "boundary.scalar", json!({"region": r.name, "name": b.name, "scalar": sc.scalar, "value": null})),
+                        );
+                    } else if matches!(b.kind, BoundaryKind::Symmetry) {
+                        v.push(
+                            Issue::warning(
+                                bn.clone(),
+                                format!(
+                                    "boundary \"{}\" is a symmetry plane, a mirror that nothing crosses; what it gives scalar \"{}\" is ignored (a slip wall takes it)",
+                                    b.name, sc.scalar
+                                ),
+                            )
+                            .rule("boundary.scalar_symmetry")
+                            .fix(
+                                "Remove it from the boundary",
+                                "boundary.scalar",
+                                json!({"region": r.name, "name": b.name, "scalar": sc.scalar, "value": null}),
+                            ),
+                        );
+                    } else if sc.flux && !matches!(b.kind, BoundaryKind::Wall { .. }) {
+                        v.push(
+                            Issue::error(bn.clone(), format!("boundary \"{}\" gives scalar \"{}\" as a flux, which belongs on a wall; an inlet takes the value of what comes in, and an outlet that of what comes back in", b.name, sc.scalar))
+                                .rule("boundary.scalar_kind")
+                                .fix("Use the default for this boundary", "boundary.scalar", json!({"region": r.name, "name": b.name, "scalar": sc.scalar, "value": null})),
                         );
                     }
                 }
@@ -8226,6 +8263,39 @@ mod tests {
         wall.set_kind(BoundaryKind::Wall { slip: false });
         wall.thermal = Some(ThermalBc::HeatFlux { value: 100.0 });
         assert_eq!((wall.heat_condition(), wall.inflow_temperature()), (Some(ThermalBc::HeatFlux { value: 100.0 }), None));
+    }
+
+    /// A flux of a scalar belongs on a wall, and nothing crosses a symmetry plane. What an inlet or an outlet gives is the value of
+    /// what comes in.
+    #[test]
+    fn a_scalar_is_given_where_it_can_act() {
+        let edit = |s: &mut Setup, v: serde_json::Value| s.apply(serde_json::from_value(v).unwrap()).unwrap();
+        let mut s = templates::wind_tunnel("p.stl".into(), 1.0, 2.0, material("Air").unwrap());
+        edit(&mut s, json!({"command": "scalar.add", "physics": "Fluid", "scalar": {"name": "smoke", "diffusivity": 1e-5}}));
+        edit(&mut s, json!({"command": "boundary.set", "region": "Tunnel", "name": "Tunnel sides", "kind": {"type": "wall", "slip": true}}));
+        let rules = |s: &Setup| s.issues().into_iter().filter(|i| i.rule.starts_with("boundary.scalar")).collect::<Vec<_>>();
+        let give =
+            |s: &mut Setup, name: &str, flux: bool| edit(s, json!({"command": "boundary.scalar", "region": "Tunnel", "name": name, "scalar": "smoke", "value": 0.5, "flux": flux}));
+        for name in ["Inlet", "Outlet", "Tunnel sides"] {
+            give(&mut s, name, false);
+        }
+        give(&mut s, "Part surface", true);
+        assert_eq!(rules(&s), []);
+        for name in ["Inlet", "Outlet"] {
+            give(&mut s, name, true);
+        }
+        edit(&mut s, json!({"command": "boundary.set", "region": "Tunnel", "name": "Tunnel sides", "kind": {"type": "symmetry"}}));
+        let mut said: Vec<_> = rules(&s).into_iter().map(|i| (i.node.0.rsplit('/').next().unwrap().to_string(), i.rule, i.severity)).collect();
+        said.sort_by(|a, b| a.0.cmp(&b.0));
+        use crate::issue::Severity::{Error, Warning};
+        let expected = [("Inlet", "boundary.scalar_kind", Error), ("Outlet", "boundary.scalar_kind", Error), ("Tunnel sides", "boundary.scalar_symmetry", Warning)];
+        assert_eq!(said, expected.map(|(n, r, s)| (n.to_string(), r.to_string(), s)));
+        for _ in 0..3 {
+            let mut fix = rules(&s)[0].fix.clone().unwrap();
+            fix.params["command"] = json!(fix.command);
+            edit(&mut s, fix.params);
+        }
+        assert_eq!(rules(&s), []);
     }
 
     /// An automatic domain keeps nothing of its lengths but its floor: at the parts' lowest point

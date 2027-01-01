@@ -572,8 +572,10 @@ impl GasSolver {
             (info("Total pressure", "Pa", 1), p0),
             (info("Schlieren", "kg/m⁴", 1), self.euler.density_gradient_of(w)),
         ];
+        // the mass that leaves through the boundary, for the reports there
+        let mass = (info("Mass flux", "kg/s", 1), self.euler.boundary_mass_flux_of(w));
         if self.euler.viscous.is_none() {
-            return (fields, Vec::new(), Vec::new());
+            return (fields, Vec::new(), vec![mass]);
         }
         let wall = self.euler.boundary_loads_of(w);
         let nb = wall.len();
@@ -611,16 +613,8 @@ impl GasSolver {
         }
         let mean = |k: usize| -> Vec<f64> { sums.iter().map(|s| if s[6] > 0.0 { s[k] / s[6] } else { f64::NAN }).collect() };
         let cell_shear: Vec<f64> = sums.iter().flat_map(|s| (0..3).map(move |k| if s[6] > 0.0 { s[k] / s[6] } else { f64::NAN })).collect();
-        fields.extend([
-            (info("Wall shear stress", "Pa", 3), cell_shear),
-            (info("Wall heat flux", "W/m²", 1), mean(3)),
-            (info("Wall temperature", "K", 1), mean(4)),
-        ]);
-        let mut face_fields = vec![
-            (info("Wall shear stress", "Pa", 3), shear),
-            (info("Wall heat flux", "W/m²", 1), heat),
-            (info("Wall temperature", "K", 1), temp),
-        ];
+        fields.extend([(info("Wall shear stress", "Pa", 3), cell_shear), (info("Wall heat flux", "W/m²", 1), mean(3)), (info("Wall temperature", "K", 1), mean(4))]);
+        let mut face_fields = vec![mass, (info("Wall shear stress", "Pa", 3), shear), (info("Wall heat flux", "W/m²", 1), heat), (info("Wall temperature", "K", 1), temp)];
         if let (Some(v), Some(s), Some((q, mu_t))) = (self.euler.viscous, self.euler.turbulence.as_ref(), turb) {
             // k and ω as the step left them, the eddy viscosity as it was at the start of the step
             let k: Vec<f64> = (0..n).map(|c| q[c][0] / w[c].rho).collect();

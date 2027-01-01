@@ -148,6 +148,19 @@ pub struct LowDissipation {
     pub interface: Vec<bool>,
     /// The upwind weight σ per cell of the hybrid scheme (DES), if the model computes one.
     pub sigma: Option<Vec<f64>>,
+    /// How far a scheme that weighs goes to linear interpolation at every inner face, one share for all components ([`LowDissipation::weigh`]).
+    pub shares: Option<Vec<f64>>,
+}
+
+impl LowDissipation {
+    /// With a scheme that weighs ([`Convection::weighs`]): the shares of the whole velocity `u` ([`ops::velocity_shares`]). `flux` goes the way of the
+    /// flow through the faces, and `slope` gives the gradient of a component that the solver's own scheme takes.
+    pub(super) fn weigh(&mut self, m: &FvMesh, flux: &[f64], u: &[ScalarField; 3], slope: impl Fn(usize) -> Vec<V3>) {
+        if self.scheme.weighs() && self.sigma.is_none() {
+            let grad = [0, 1, 2].map(|i| grad::for_convection(m, &u[i], &slope(i), self.scheme));
+            self.shares = Some(ops::velocity_shares(m, flux, u, &grad, self.scheme));
+        }
+    }
 }
 
 /// The explicit correction (the face value minus the upwind one) of `scheme` on internal face
@@ -215,7 +228,10 @@ pub fn convection(m: &FvMesh, flux: &[f64], phi: &ScalarField, gu: &[V3], biased
                 let s = sigma[p].max(sigma[n]).clamp(0.0, 1.0);
                 (1.0 - s) * c_corr + s * u_corr
             }
-            (_, scheme) => face_correction(m, f, fl, x, &gl, scheme),
+            (_, scheme) => match &low.shares {
+                Some(share) => share[f] * face_correction(m, f, fl, x, &gl, Convection::Central),
+                None => face_correction(m, f, fl, x, &gl, scheme),
+            },
         }
     });
     let src: Vec<f64> = par::map(m.n_cells(), |c| {
@@ -321,7 +337,7 @@ impl TwoPhase {
         let t = self.turbulence.as_ref()?;
         let scheme = scale_resolving::convection(t.model.model())?;
         let sigma = (scheme == Convection::Hybrid).then(|| t.model.convection_blend().map(|s| s.to_vec())).flatten();
-        Some(LowDissipation { scheme, interface: interface_cells(&self.alpha.cells), sigma })
+        Some(LowDissipation { scheme, interface: interface_cells(&self.alpha.cells), sigma, shares: None })
     }
 
     /// Hand the interface damping's source to the model for its next update; no-op without
@@ -406,7 +422,7 @@ mod tests {
         let gu = grad::least_squares(&m, &phi);
         let n = m.n_cells();
         // every cell an interface cell: the biased scheme, as ops::convection builds it
-        let all = LowDissipation { scheme: Convection::BoundedCentral, interface: vec![true; n], sigma: None };
+        let all = LowDissipation { scheme: Convection::BoundedCentral, interface: vec![true; n], sigma: None, shares: None };
         let a = convection(&m, &u, &phi, &gu, Convection::LinearUpwind, &all);
         let b = ops::convection(&m, &u, &phi, Convection::LinearUpwind, Some(&gu));
         for c in 0..n {
@@ -414,7 +430,7 @@ mod tests {
             assert_eq!(a.diag[c], b.diag[c]);
         }
         // none: the low-dissipation scheme with the cell-limited gradient
-        let none = LowDissipation { scheme: Convection::BoundedCentral, interface: vec![false; n], sigma: None };
+        let none = LowDissipation { scheme: Convection::BoundedCentral, interface: vec![false; n], sigma: None, shares: None };
         let a = convection(&m, &u, &phi, &gu, Convection::LinearUpwind, &none);
         let gl = grad::cell_limited(&m, &phi, &gu);
         let b = ops::convection(&m, &u, &phi, Convection::BoundedCentral, Some(&gl));
@@ -423,12 +439,44 @@ mod tests {
         }
         // hybrid with the blend of the model
         let sigma: Vec<f64> = (0..n).map(|c| (c % 3) as f64 / 2.0).collect();
-        let hy = LowDissipation { scheme: Convection::Hybrid, interface: vec![false; n], sigma: Some(sigma.clone()) };
+        let hy = LowDissipation { scheme: Convection::Hybrid, interface: vec![false; n], sigma: Some(sigma.clone()), shares: None };
         let a = convection(&m, &u, &phi, &gu, Convection::LinearUpwind, &hy);
         let b = ops::convection_hybrid(&m, &u, &phi, &gl, &sigma);
         for c in 0..n {
             assert!((a.source[c] - b.source[c]).abs() < 1e-12 * (1.0 + b.source[c].abs()), "{c}");
         }
+    }
+
+    /// Water that goes round at the same speed everywhere: from cell to cell its velocity changes evenly, so away from the surface the bounded scheme is plain central
+    /// differencing. Each component by itself has its largest value where the stream runs along an axis, and falls back to upwind there.
+    #[test]
+    fn the_low_dissipation_scheme_weighs_the_whole_velocity() {
+        let m = FvMesh::new(BlockMesh::new([12, 8, 2], [0.0; 3], [3.0, 2.0, 0.5]).build().unwrap());
+        let round = |x: V3| {
+            let (a, b) = (x[0] - 1.5, x[1] + 2.0);
+            let r = (a * a + b * b).sqrt();
+            [-b / r, a / r, 0.0]
+        };
+        let u = [0, 1, 2].map(|i| {
+            let mut s = ScalarField::uniform(&m, "u", 0.0, crate::field::Bc::Fixed);
+            s.cells = m.mesh.cell_centres().iter().map(|x| round(*x)[i]).collect();
+            s.boundary = m.mesh.face_centres()[m.n_internal()..].iter().map(|x| round(*x)[i]).collect();
+            s
+        });
+        let flux = ops::flux_of(&m, round);
+        let slope = |i: usize| grad::least_squares(&m, &u[i]);
+        let mut low = LowDissipation { scheme: Convection::BoundedCentral, interface: vec![false; m.n_cells()], sigma: None, shares: None };
+        let most = |low: &LowDissipation| {
+            let off = |i: usize| {
+                let (a, b) = (convection(&m, &flux, &u[i], &slope(i), Convection::LinearUpwind, low), ops::convection(&m, &flux, &u[i], Convection::Central, None));
+                a.source.iter().zip(&b.source).map(|(a, b)| (a - b).abs()).fold(0.0, f64::max)
+            };
+            off(0).max(off(1))
+        };
+        let by_components = most(&low);
+        low.weigh(&m, &flux, &u, slope);
+        let whole = most(&low);
+        assert!(whole < 1e-15 && by_components > 1e-5, "{whole:e} from central differencing, and {by_components:e} with each component by itself");
     }
 
     /// The hybrid scheme of a DES is plain central differencing where the model gives no upwind weight and linear upwind

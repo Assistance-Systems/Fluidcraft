@@ -337,7 +337,7 @@ impl Rsm {
             .zip(NAMES)
             .map(|(&(i, j), name)| {
                 let iso = |k: f64| if i == j { 2.0 / 3.0 * k } else { 0.0 };
-                let mut f = ScalarField::uniform(m, name, iso(start.k), Bc::ZeroGradient);
+                let mut f = ScalarField::carried(m, name, iso(start.k), Bc::ZeroGradient);
                 for (p, (patch, bc)) in m.mesh.patches().iter().zip(bcs).enumerate() {
                     match *bc {
                         TurbBc::Wall => {
@@ -358,7 +358,7 @@ impl Rsm {
                 f
             })
             .collect();
-        let mut omega = ScalarField::uniform(m, "omega", start.omega, Bc::ZeroGradient);
+        let mut omega = ScalarField::carried(m, "omega", start.omega, Bc::ZeroGradient);
         for (p, (patch, bc)) in m.mesh.patches().iter().zip(bcs).enumerate() {
             match *bc {
                 TurbBc::Wall => omega.bcs[p] = Bc::Fixed,
@@ -471,11 +471,11 @@ impl RansModel for Rsm {
         let mut gr: Vec<Vec<V3>> = Vec::with_capacity(6);
         for f in self.r.iter_mut() {
             let g0 = grad::least_squares(m, f);
-            f.update_boundary(m, Some(&g0));
+            flow.carry(f, &g0);
             gr.push(grad::least_squares(m, f));
         }
         let gw0 = grad::least_squares(m, &self.omega);
-        self.omega.update_boundary(m, Some(&gw0));
+        flow.carry(&mut self.omega, &gw0);
         let gw = grad::least_squares(m, &self.omega);
         let gk: Vec<V3> = (0..n)
             .map(|c| [0, 1, 2].map(|x| 0.5 * (gr[0][c][x] + gr[1][c][x] + gr[2][c][x])))
@@ -675,6 +675,10 @@ impl RansModel for Rsm {
         // the wall-normal normal stress goes into the pressure
         stress::without_wall_normal_stress(&mut t, &stress::wall_normals(m, s.y, s.kinds));
         Some(stress::divergence(m, &t, s.kinds, &sym))
+    }
+
+    fn gives_the_whole_stress(&self) -> bool {
+        true
     }
 
     fn summary(&self) -> Option<String> {

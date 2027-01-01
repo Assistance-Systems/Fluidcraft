@@ -818,18 +818,23 @@ fn initialiser_solvers_projection_makes_the_start_divergence_free_and_keeps_the_
 ///
 /// The bound of all resolved shells was moved out again on 2026-12-25, from 35 to 42 %. Up to 0.13.0 the coupling of pressure and
 /// velocity took energy from the smallest eddies too, and more the longer the step was (`Simple::old_share`): WALE gave 1.289 times the
-/// measured energy at station 98 with this step, 1.319 with half of it and 1.350 with a quarter. It gives 1.358, 1.371 and 1.379 now:
-/// what the shorter steps were going to, and with that more of the pile-up that the model leaves.
-/// Energy of the shells 1 … 3 (k below 0.39 1/cm), LES over measured, at both stations: measured at most 32.0 % (WALE, station 171).
+/// measured energy at station 98 with this step, 1.319 with half of it and 1.350 with a quarter. It gave 1.358, 1.371 and 1.379 after
+/// that: what the shorter steps were going to, and with that more of the pile-up that the model leaves.
+///
+/// The bound of single shells was moved out on 2026-12-30, from 55 to 61 %. Up to 0.14.0 the solver left out the half of the subgrid
+/// stress ν_t (∇u + ∇uᵀ) that is transposed. Where the fluid turns more than it stretches, the other half alone takes more energy than the
+/// whole, and that is where WALE has most of its eddy viscosity: with all of the stress it takes less, and has 1.407 times the measured energy at
+/// station 98. Smagorinsky's follows the stretching and takes more: it went from 1.241 to 1.225 times.
+/// Energy of the shells 1 … 3 (k below 0.39 1/cm), LES over measured, at both stations: measured at most 31.9 % (WALE, station 171).
 const TOL_LARGE_SCALES: f64 = 0.40;
-/// Energy of the shells 1 … 8 (k below 0.96 1/cm, about three quarters of the resolved energy): measured at most 19.3 % (WALE, station 171).
+/// Energy of the shells 1 … 8 (k below 0.96 1/cm, about three quarters of the resolved energy): measured at most 18.5 % (WALE, station 171).
 const TOL_ENERGY_CONTAINING: f64 = 0.30;
-/// Energy of all the resolved shells (k below the cut-off) at both stations: measured at most 35.8 % (WALE, station 98).
+/// Energy of all the resolved shells (k below the cut-off) at both stations: measured at most 40.7 % (WALE, station 98).
 const TOL_RESOLVED: f64 = 0.42;
-/// The decay of that energy from station 98 to 171, LES over measured: measured at most 14.6 % (WALE; the LES decays faster).
+/// The decay of that energy from station 98 to 171, LES over measured: measured at most 14.1 % (WALE; the LES decays faster).
 const TOL_DECAY: f64 = 0.25;
-/// Any one shell with 2 ≤ j ≤ 8: measured at most 50.5 % (WALE: the shell 8 at station 98, 37.1 % for the shell 3 at 171).
-const TOL_SHELL: f64 = 0.55;
+/// Any one shell with 2 ≤ j ≤ 8: measured at most 56.4 % (WALE: the shell 8 at station 98, 37.0 % for the shell 3 at 171).
+const TOL_SHELL: f64 = 0.61;
 
 fn assert_quick_bounds(c: &Comparison, label: &str) {
     for s in 0..2 {

@@ -363,11 +363,12 @@ fn a_coarse_fan_takes_about_the_measured_power() {
     within(DESIGN, &p, 0.3, 0.15);
 }
 
-/// At the flow the velocities were measured at: rise, power, and the velocities away from hub and tip.
+/// At the flow the velocities were measured at: rise, power, and the velocities away from hub and tip. The room behind the fan comes to rest after some 1700
+/// iterations; half-way there the rise is still 13 % over the measured one.
 #[test]
 #[ignore = "minutes: 120 000 cells (standard tier)"]
 fn the_fan_at_its_design_flow() {
-    let p = compared(0.7, 800, 0.01, Closure::Sst);
+    let p = compared(0.7, 2400, 0.005, Closure::Sst);
     within(DESIGN, &p, 0.12, 0.05);
     for (run, measured) in p.velocities[1].iter().zip(measured_velocities(1)).filter(|(a, _)| (0.6..0.84).contains(&a[0])) {
         assert!((run[1] / measured[1] - 1.0).abs() < 0.12 && (run[2] - measured[2]).abs() < 1.0, "behind the blades at r/R {:.2}: {run:?}, measured {measured:?}", run[0]);

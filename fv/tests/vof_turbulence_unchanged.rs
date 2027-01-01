@@ -34,12 +34,12 @@ fn fingerprint(f: &dyn FieldSource) -> u64 {
             }
         }
     };
-    // the Courant number and the wall shear stress, shown since main grew them, and the flow on
-    // the boundary faces (velocity, pressure, mass flux), are worked out from the same state
+    // the Courant number and the wall shear stress, shown since main grew them, and what the faces
+    // show for reports, are worked out from the same state
     for info in f.names(0).into_iter().filter(|i| i.name != "Courant number" && i.name != "Wall shear stress") {
         eat(&f.cell_values(0, &info.name).unwrap());
     }
-    for info in f.boundary_names(0).into_iter().filter(|i| !["Velocity", "Pressure", "Mass flux"].contains(&i.name.as_str())) {
+    for info in f.boundary_names(0).into_iter().filter(|i| !golden::for_reports(&i.name)) {
         eat(&f.boundary_values(0, &info.name).unwrap());
     }
     h

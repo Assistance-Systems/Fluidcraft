@@ -33,17 +33,13 @@ fn fingerprint(s: &FvSolver) -> u64 {
     for info in f.names(0).into_iter().filter(|i| i.name != "Courant number" && i.name != "Wall shear stress") {
         eat(&f.cell_values(0, &info.name).unwrap());
     }
-    // the flow on every boundary face (velocity, pressure, mass flux), shown for surface reports
-    // since these fingerprints were taken (#228), is left out: the solver works it out from the same state
-    for info in f.boundary_names(0).into_iter().filter(|i| !REPORT_FACE_FIELDS.contains(&i.name.as_str())) {
+    // (less what it shows on the faces for reports, which it works out from the same state)
+    for info in f.boundary_names(0).into_iter().filter(|i| !golden::for_reports(&i.name)) {
         eat(&f.boundary_values(0, &info.name).unwrap());
     }
     eat(&s.flow.flux);
     h
 }
-
-/// The boundary-face fields the solver shows for surface reports.
-const REPORT_FACE_FIELDS: [&str; 3] = ["Velocity", "Pressure", "Mass flux"];
 
 fn mesh(nx: usize, ny: usize, size: [f64; 2], kinds: [PatchKind; 4]) -> PolyMesh {
     BlockMesh::new_2d(nx, ny, [0.0, 0.0], size, 0.1).side(0, "xmin", kinds[0]).side(1, "xmax", kinds[1]).side(2, "bottom", kinds[2]).side(3, "top", kinds[3]).build().unwrap()
@@ -180,7 +176,16 @@ fn fingerprints() -> [u64; 5] {
 /// The flame was taken once more that day (it was 2099270869205557168), when the time term of its velocity took
 /// the densities that go with its continuity equation (`VariableDensity::time_densities`): its pressure moved by
 /// 0.3 % and its speed by 0.14 %, all other fields stayed within 10⁻¹¹ of themselves.
-const BEFORE: [u64; 5] = [3938849603023576969, 8203115532954604383, 15007752752951659444, 631363552074649956, 16610481074052893285];
+/// All five were taken again on 2026-12-26 (they were 3938849603023576969, 8203115532954604383,
+/// 15007752752951659444, 631363552074649956 and 16610481074052893285). The heated air channel, when what the
+/// pressure solve leaves of the balance of a cell was taken out of its heat: every field is within 6·10⁻⁸ of
+/// what it was. The water channel, when a fluid that weighs came to be held by the pressure in its cells: its
+/// speeds moved by up to 0.2 %. The two gas rooms, when every flow under gravity came to start from one balance
+/// at rest: the same within 10⁻¹². The flame, when what comes in through an opening came from still
+/// surroundings: gas is drawn in through the open end when the spark goes out, and its pressure moved by 5 % and
+/// its speed by 3 % in the steps after that; after thirty times as many steps every field is the same within
+/// 4·10⁻⁷ of itself.
+const BEFORE: [u64; 5] = [16526526386701899180, 14289869883690278351, 6034353043533291770, 1178347923704554454, 4677151452719508349];
 
 /// Runs with constant properties (and the gas runs with their built-in laws) give the same
 /// results as before, bit for bit.

@@ -37,13 +37,19 @@ fn k_pg_state(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgrou
 }
 
 // The same on the boundary faces, without the relaxation: thread i is boundary face ni + i. ia T, ib p (boundary
-// values); oa r, ob mu / rho_ref. sc as k_pg_state.
+// values), ic 1 on the inlets of a steady run, whose density goes the share sc[7] of the way (Simple::take_density);
+// oa r, ob mu / rho_ref. The other sc as k_pg_state.
 @compute @workgroup_size(256)
 fn k_pg_stateb(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
     let i = gid(g, nw);
     if (i >= p.n) { return; }
     let t = max(ia[i], real(1));
-    oa[i] = sc[0] / t / sc[1] * max(real(1) + sc[1] * ib[i] / sc[2], real(0.01));
+    let r = sc[0] / t / sc[1] * max(real(1) + sc[1] * ib[i] / sc[2], real(0.01));
+    if (ic[i] != real(0)) {
+        oa[i] = oa[i] + sc[7] * (r - oa[i]);
+    } else {
+        oa[i] = r;
+    }
     ob[i] = pg_mu(t, p.i0) / sc[1];
 }
 
@@ -190,7 +196,7 @@ fn k_pg_gflux(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgrou
 }
 
 // The cell-based entries of the upwind convection matrix of the pressure (made apart, from the flux of k_pg_gflux) join the pressure
-// matrix, and C p its source (VariableDensity::add_compressibility): own, nbr, cst, cfc; ia C.diag, ib C.upper, ic C.lower, id p;
+// matrix, and C p* its source (VariableDensity::add_compressibility): own, nbr, cst, cfc; ia C.diag, ib C.upper, ic C.lower, id p*;
 // oa diag, ob source (they add).
 @compute @workgroup_size(256)
 fn k_pg_addc(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
@@ -220,14 +226,15 @@ fn k_pg_addoff(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgro
     ob[f] = ob[f] + ib[f];
 }
 
-// The density's response to the pressure in time: k = V psi rate, diag += k, source += k p. The rate is sc[0] = c0 / dt of a transient step
-// (p.i0 = 1) or the cell's pseudo-time rate ic (a steady run, p.i0 = 2). vol; ia psi, ib p, ic the pseudo rate; oa diag, ob source.
+// The density's response to the pressure in time: k = V psi rate, diag += k, source += k p*. The rate is sc[0] = c0 / dt of a transient step
+// (p.i0 = 1), and in a steady run (p.i0 = 2) that of the velocity's step in pseudo-time, 1 / (r rAt). vol; ia psi, ib p*, ic rAt, id r;
+// oa diag, ob source.
 @compute @workgroup_size(256)
 fn k_pg_ptime(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
     let c = gid(g, nw);
     if (c >= p.n) { return; }
     var rate = sc[0];
-    if (p.i0 == 2u) { rate = ic[c]; }
+    if (p.i0 == 2u) { rate = real(1) / (id[c] * ic[c]); }
     let k = vol[c] * ia[c] * rate;
     oa[c] = oa[c] + k;
     ob[c] = ob[c] + k * ib[c];
@@ -321,19 +328,6 @@ fn k_pg_work(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroup
         dpdt = s / sc[1];
     }
     oa[c] = (dpdt + ib[c] * ie[c] + ic[c] * ie[p.nc + c] + id[c] * ie[2u * p.nc + c] + ia[c]) / sc[0];
-}
-
-// The rate of the pseudo-time term of a steady run (Simple::set_energy_source): (|u| + sound) (half the area of the cell's faces) /
-// (V cfl), with the sound speed sqrt(c_p / (c_p - R) / psi) and R = 1 / (psi T). vol; ia, ib, ic the velocity, id psi, ie T, ig half the
-// area of the faces; oa out; sc: 0 c_p, 1 the acoustic Courant number.
-@compute @workgroup_size(256)
-fn k_pg_pseudo(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
-    let c = gid(g, nw);
-    if (c >= p.n) { return; }
-    let r_gas = real(1) / (id[c] * ie[c]);
-    let sound = sqrt(sc[0] / (sc[0] - r_gas) / id[c]);
-    let speed = sqrt(ia[c] * ia[c] + ib[c] * ib[c] + ic[c] * ic[c]);
-    oa[c] = (speed + sound) * ig[c] / (vol[c] * sc[1]);
 }
 
 // The face diffusivity of the temperature of a gas, mu_f / Pr + r_f (g_f - D) (Simple::scalar_face_diffusivity) where g_f - D is the
