@@ -160,7 +160,8 @@ From one answer to a choice: runs side by side, studies of any number in the cas
 - **A steady gas comes to rest in a third of the iterations.** Sound went to and fro in the domain, fed by the inlet, and the relaxation in use was 0.9 where the
   window said 0.6. The friction on a plate at Mach 0.8 swung by 1 % for ever, and stands still after 1400 iterations now. A heated duct at Mach 0.8 is done
   after 1330 iterations and not 4000.
-- **A gas over a hot floor, and light gas in a closed box, hold.** A steady room with a floor of 400 K got 227 m/s and 881 K. It never has more than 1.6 m/s now.
+- **A gas over a hot floor, and light gas in a closed box, hold.** The air in a steady room with a floor of 400 K was at 227 m/s
+  after 20 iterations and at 16 m/s after 400. Now it goes at 1.75 m/s from the 60th iteration on, and no faster on the way.
 - **A gas or a liquid in a closed box keeps its mass when it gets warmer or mixes.** In a run in time what had no room any more went out through one cell of the
   box, and came in there when there was too little, so a jet stood in that corner. Helium let go under air went at 5.8 m/s where hardly anything moves (0.01 m/s
   now), and a duct with a closed end took nothing of the air that was blown into it. Now the pressure of the whole box rises or falls until the mass has

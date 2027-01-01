@@ -143,11 +143,14 @@ fn fingerprints() -> [u64; 3] {
 /// step: after its first steps from rest its speeds are up to 9 % from what they were, and its pressure, 0.02
 /// Pa at most, up to 42 %. A run of such a room with cells and steps eight times finer is as far from the one
 /// as from the other. In the other two every field is the same within 5·10⁻¹² of itself.
-/// The first and the third were taken again on 2026-12-26 (they were 0xeb4d_03bd_6608_98cd and
-/// 0xee25_8a8e_3647_8b85), when air that weighs came to be held by the pressure in its cells: the steady one,
-/// on its way to its answer after these fifteen steps, is at 0.53 m/s where it was at 0.66, and in the one in
-/// time the speeds moved by up to 2 % and the pressure, 0.03 Pa at most, by up to 5 %.
-const BEFORE: [u64; 3] = [0x2ada_261a_fe1d_1752, 0x13b2_a168_b7eb_05ea, 0x8fc6_94a6_d7b5_66b9];
+/// All three were taken again on 2027-01-01 (they were 0xeb4d_03bd_6608_98cd, 0x13b2_a168_b7eb_05ea and
+/// 0xee25_8a8e_3647_8b85), when air that weighs came to be held by the pressure through the faces of its cells,
+/// and the pressure on a wall came to count what the air beside it does. The first, steady and on its way to
+/// its answer after these fifteen steps, is at 0.53 m/s where it was at 0.66; after nine hundred both are at
+/// 0.55, and their speeds differ by 6 % along the room and 16 % up and down it (root mean squares, as all that
+/// follows). The speeds of the second moved by 5 and 11 %, here as later; those of the third, in time, by 5 and
+/// 7 %, and its pressure, 0.03 Pa at most, by 16 %.
+const BEFORE: [u64; 3] = [0x9aea_9335_1d57_1396, 0x567b_36c6_97a1_7fb9, 0xdc01_aafa_55aa_5a59];
 
 #[test]
 fn runs_without_noise_sources_or_sun_are_unchanged() {

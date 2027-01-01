@@ -518,8 +518,9 @@ fn compare_steps(name: &str, ctx: &Arc<GpuContext>, make: &dyn Fn() -> Simple, p
     tight(&mut s, Some(&mut g), p);
     let mut t = tol(p);
     if p == Precision::F32 {
-        // the time steps of a boundary layer mesh (Courant numbers of 25) leave the pressure of 32-bit numbers three digits (see gpu_transient.rs)
-        t.fields = 3e-3;
+        // the time steps of a boundary layer mesh (Courant numbers of 25) leave the pressure of 32-bit numbers between two and three digits (see
+        // gpu_transient.rs): it is off by 2.3·10⁻³ here and 3.1·10⁻³ with another version of the same driver, the velocity by 5·10⁻⁵
+        t.fields = 5e-3;
     }
     let mut worst = Diff::default();
     let mut worst_res = 0.0f64;

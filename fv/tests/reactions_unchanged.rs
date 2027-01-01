@@ -115,9 +115,11 @@ fn fingerprints() -> [u64; 2] {
 /// they have over the interpolated velocity for a time that goes by the flow and not by the step: in
 /// its first steps the speed along the wall moved by up to 6 % and the one across it, 0.07 m/s at
 /// most, by up to 24 %. In the channel every field is the same within 10⁻¹³ of itself.
-/// The room was taken again on 2026-12-26 (it was 10544580390898226892), when every flow under
-/// gravity came to start from one balance at rest: every field is the same within 4·10⁻¹³ of itself.
-const BEFORE: [u64; 2] = [7241901358748169134, 12942246693303819281];
+/// Both were taken again on 2027-01-01 (they were 10544580390898226892 and 12942246693303819281),
+/// when the pressure on a wall came to count what the gas beside it does, and a gas that weighs
+/// came to be held by the pressure through the faces of its cells: the pressure moved by up to 3 %,
+/// and everything else by less than 0.7 %.
+const BEFORE: [u64; 2] = [18189661673048785048, 11848287556140744807];
 
 /// Species runs without reactions give the same results as before, bit for bit.
 #[test]

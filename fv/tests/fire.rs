@@ -413,13 +413,14 @@ fn fingerprints_without_fires() -> [u64; 4] {
 /// time that goes by the flow and not by the step: the speeds of the two rooms of ideal gas moved by up
 /// to 1 %, and those of the helium mixture, 0.1 mm/s after these few steps, by up to 6 %. In the steady
 /// room every field is the same within 10⁻⁹ of itself.
-/// All four were taken again on 2026-12-26 (they were 534981467122291155, 4132008622585473014,
+/// All four were taken again on 2027-01-01 (they were 534981467122291155, 4132008622585473014,
 /// 15409246446239353940 and 3274305479098177483), when air that weighs came to be held by the pressure
-/// in its cells, still air started from the balance at rest, and what comes in through an opening came
-/// from still surroundings: in the three in time every field is within 7·10⁻⁵ of what it was. In the
-/// steady room the air ran away before, to 227 m/s and 881 K over a floor of 400 K; now it goes at 1.6
-/// m/s at most.
-const WITHOUT_FIRES: [u64; 4] = [9203647431605645310, 5298297635174516197, 16849457031077603907, 10539146123005098514];
+/// through the faces of its cells, still air started from the balance at rest, what comes in through an
+/// opening came from still surroundings, and the pressure on a wall came to count what the air beside
+/// it does. In the three in time every field is within 3 % of what it was. In the steady room, over a
+/// floor of 400 K, the air ran away: it was at 227 m/s after these twenty iterations and at 16 m/s
+/// after four hundred. Now it goes at 1.7 m/s here and at 1.75 after eight hundred.
+const WITHOUT_FIRES: [u64; 4] = [4208533989866194904, 9142180587781343282, 14914039331877738902, 7199650678259524268];
 
 /// Runs without fires (ideal gas with P-1 and with discrete-ordinates radiation, Boussinesq,
 /// a helium mixture) give the same results as before, bit for bit. Where the maths library is

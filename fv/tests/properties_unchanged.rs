@@ -176,16 +176,16 @@ fn fingerprints() -> [u64; 5] {
 /// The flame was taken once more that day (it was 2099270869205557168), when the time term of its velocity took
 /// the densities that go with its continuity equation (`VariableDensity::time_densities`): its pressure moved by
 /// 0.3 % and its speed by 0.14 %, all other fields stayed within 10⁻¹¹ of themselves.
-/// All five were taken again on 2026-12-26 (they were 3938849603023576969, 8203115532954604383,
-/// 15007752752951659444, 631363552074649956 and 16610481074052893285). The heated air channel, when what the
-/// pressure solve leaves of the balance of a cell was taken out of its heat: every field is within 6·10⁻⁸ of
-/// what it was. The water channel, when a fluid that weighs came to be held by the pressure in its cells: its
-/// speeds moved by up to 0.2 %. The two gas rooms, when every flow under gravity came to start from one balance
-/// at rest: the same within 10⁻¹². The flame, when what comes in through an opening came from still
-/// surroundings: gas is drawn in through the open end when the spark goes out, and its pressure moved by 5 % and
-/// its speed by 3 % in the steps after that; after thirty times as many steps every field is the same within
-/// 4·10⁻⁷ of itself.
-const BEFORE: [u64; 5] = [16526526386701899180, 14289869883690278351, 6034353043533291770, 1178347923704554454, 4677151452719508349];
+/// All five were taken again on 2027-01-01 (they were 3938849603023576969, 8203115532954604383,
+/// 15007752752951659444, 631363552074649956 and 16610481074052893285), when the pressure on a wall came to
+/// count what the fluid beside it does, a steady run came to be held back by a time step of its own, what
+/// weighs came to be held by the pressure through the faces of its cells, and what comes in through an opening
+/// came from still surroundings. In the air and the water channel the friction on the walls and the pressure
+/// moved by up to 4 %, the speed by up to 2.4 and 0.8 %; in the two gas rooms the pressure by up to 3 % and the
+/// speed by 0.6 %; in the flame, which draws gas in through the open end when the spark goes out, by up to 7
+/// and 6 %. After sixty times as many steps the channels are within 3 % of what they were then, the speeds of
+/// the gas rooms within 8 % (root mean squares), and the burnt gas is at rest in both.
+const BEFORE: [u64; 5] = [17411615056230609866, 14336598774321376061, 4344314344273865411, 11604482989311624157, 6134073946667160961];
 
 /// Runs with constant properties (and the gas runs with their built-in laws) give the same
 /// results as before, bit for bit.

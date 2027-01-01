@@ -218,8 +218,9 @@ fn same_residuals_but(name: &str, when: &str, p: Precision, which: Which, rc: &R
         }
         assert!(ok, "{name} {p:?} {when}: residual {k} (u, v, p, continuity, temperature): CPU {c:e}, device {d:e} (all: {rc:?} / {rg:?})");
     }
-    // the turbulence model's residuals (k, ω), where there is a model (a little more room in 32 bit: their matrices hold values of many sizes)
-    let res = if p == Precision::F64 { t.res } else { 5.0 * t.res };
+    // the turbulence model's residuals (k, ω), where there is a model. They have more room, since their matrices hold values of many sizes: in 64-bit numbers
+    // ω's residual is off by up to 5·10⁻⁸ of itself where the fields agree to 2·10⁻¹²
+    let res = if p == Precision::F64 { 10.0 } else { 5.0 } * t.res;
     for (k, (c, d)) in rc.turbulence.into_iter().zip(rg.turbulence).enumerate().filter(|(_, (c, _))| *c != 0.0) {
         worst = worst.max((c - d).abs() / (c.abs() + t.floor / res));
         let ok = (c - d).abs() <= res * c.abs() + t.floor;
@@ -236,7 +237,10 @@ fn same_residuals_but(name: &str, when: &str, p: Precision, which: Which, rc: &R
 
 fn same_fields(name: &str, when: &str, p: Precision, slack: f64, d: &Diff) {
     let f = slack * tol(p).fields;
-    let ok = d.u < f && d.p < f && d.flux < f && d.t < f && d.r < f && d.mass < f && d.turb < 3.0 * f;
+    // (in 32-bit numbers the eddy viscosity of a few cells in the second row on a wall, where k is a twentieth of its largest value, follows what the
+    // solve of k leaves of that: 4·10⁻³ of the largest in one iteration with a card made of software, 5·10⁻³ on a Mac. It does not grow over the iterations)
+    let turb = if p == Precision::F64 { 3.0 * f } else { 8.0 * f };
+    let ok = d.u < f && d.p < f && d.flux < f && d.t < f && d.r < f && d.mass < f && d.turb < turb;
     if std::env::var("GPU_PB_NOASSERT").is_ok() {
         if !ok {
             println!("  MISMATCH {name} {p:?} {when}: fields differ: {d:?}");

@@ -156,7 +156,11 @@ const FREE_SURFACE: [u64; 4] = [17334751584332523958, 13888585096050642412, 1062
 /// runs kept theirs. They were taken again on 2026-12-26 (6532032028895837025 and 9007741303746021651), when the step that such a
 /// run picks went by the middle size of a cell and those round it: on this even mesh that is the same size but for the last of its
 /// sixteen digits, and every field is the same within 2e-13 of its largest value.
-const SINGLE_PHASE: [u64; 2] = [14121502210417282000, 2659573173935348134];
+/// Both were taken again on 2027-01-01 (they were 14121502210417282000 and 2659573173935348134), when the pressure on a wall came to count
+/// what the fluid beside it does, the turbulent stress got its transposed half, and the scheme that limits the velocity came to do so with
+/// one share for all of it: the eddies of these runs, on their way on 240 cells, moved by 20 to 50 % and their pressure by 40 to 75 % (root
+/// mean squares). `local_viscosity_unchanged.rs` tells how the two ways compare on finer cells.
+const SINGLE_PHASE: [u64; 2] = [17742929086424069850, 15929270462194867177];
 
 #[test]
 fn free_surface_runs_without_scale_resolving_turbulence_are_unchanged_bit_for_bit() {

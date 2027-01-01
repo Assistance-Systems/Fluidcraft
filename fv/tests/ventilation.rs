@@ -206,11 +206,13 @@ fn moist(mut s: Setup) -> Setup {
 /// step: after its first steps from rest its speeds are up to 9 % from what they were, and its pressure, 0.02 Pa
 /// at most, up to 42 %. A run of such a room with cells and steps eight times finer is as far from the one as from
 /// the other. In the other two every field is the same within 5·10⁻¹² of itself.
-/// All three were taken again on 2026-12-26 (they were 0xeb4d_03bd_6608_98cd, 0xee25_8a8e_3647_8b85 and
-/// 0xc53c_81d7_0774_6ed3), when air that weighs came to be held by the pressure in its cells: the two steady ones
-/// are on their way to their answers after these few steps (the first is at 0.53 m/s where it was at 0.66), and in
-/// the one in time the speeds moved by up to 2 % and the pressure, 0.03 Pa at most, by up to 5 %.
-const BEFORE: [u64; 3] = [0x2ada_261a_fe1d_1752, 0x8fc6_94a6_d7b5_66b9, 0x98bb_0b7b_0c3d_d8c5];
+/// All three were taken again on 2027-01-01 (they were 0xeb4d_03bd_6608_98cd, 0xee25_8a8e_3647_8b85 and
+/// 0xc53c_81d7_0774_6ed3), when air that weighs came to be held by the pressure through the faces of its cells,
+/// and the pressure on a wall came to count what the air beside it does. The two steady ones are on their way
+/// to their answers after these few steps: the first is at 0.53 m/s where it was at 0.66, and after nine
+/// hundred steps both are at 0.55; the third is at 0.18 m/s where it was at 0.24. In the second, in time, the
+/// speeds moved by 5 to 8 % and the pressure, 0.03 Pa at most, by 16 % (root mean squares).
+const BEFORE: [u64; 3] = [0x9aea_9335_1d57_1396, 0xdc01_aafa_55aa_5a59, 0x6a87_6fca_9a98_888c];
 
 #[test]
 fn runs_without_ventilation_results_are_unchanged() {

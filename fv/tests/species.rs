@@ -118,12 +118,14 @@ fn constant_density_fingerprints() -> [u64; 3] {
 /// step hold back, and kept what they have over the interpolated velocity for a time that goes by
 /// the flow and not by the step: its speeds moved by up to 3 %. In the other two every field is the
 /// same within 2·10⁻¹⁴ of itself.
-/// All three were taken again on 2026-12-26 (they were 13048861301014496636, 3727036287278185261 and
-/// 11296706659029391538), when a fluid that weighs came to be held by the pressure in its cells: the
-/// speed across the channel moved by up to 0.01 m/s in the first and by up to 0.03 m/s in the third,
-/// of 0.2 and 1 m/s along it. Both ways go to the same answer on finer meshes, and on this one the
-/// speed across is on the average half as far from it as before.
-const BEFORE: [u64; 3] = [2345372467122745298, 5639265519590195219, 8115254200526314174];
+/// All three were taken again on 2027-01-01 (they were 13048861301014496636, 3727036287278185261 and
+/// 11296706659029391538), when the pressure on a wall came to count what the fluid beside it does, a
+/// steady run came to be held back by a time step of its own, and the turbulent stress got its
+/// transposed half. Only the speed across the channel moved by more than 5 % of its largest value: by
+/// up to 0.009 m/s in the first, 0.004 in the second and 0.03 in the third, where the largest is
+/// 0.014 m/s now and was 0.030, of 0.2, 0.2 and 1 m/s along it. After sixty times as many steps the
+/// three differ by as much.
+const BEFORE: [u64; 3] = [1179702866685885672, 11929772784869682514, 17169245561953227175];
 
 #[test]
 fn constant_density_path_is_unchanged_bit_for_bit() {

@@ -96,7 +96,13 @@ fn fingerprints_without_films() -> [u64; 3] {
 /// the flow and not by the step: its small speeds across the channel moved by up to 1.4 %,
 /// everything else by less than 10⁻⁴ of itself. In the other two every field is the same within
 /// 2·10⁻¹³ of itself.
-const WITHOUT_FILMS: [u64; 3] = [2328808895728703257, 17798271206050020069, 779702916449246029];
+/// All three were taken again on 2027-01-01 (they were 2328808895728703257, 17798271206050020069
+/// and 779702916449246029), when the pressure on a wall came to count what the fluid beside it
+/// does, a steady run came to be held back by a time step of its own, and the turbulent stress got
+/// its transposed half. The pressure moved by up to 4 %, the eddy viscosity of the k-ω SST run by
+/// up to 2 % and the rest by less than 0.3 %. After sixty times as many steps the pressure is
+/// within 5 % of what it was then, and the rest within 1 %.
+const WITHOUT_FILMS: [u64; 3] = [17356756518073946939, 2957092385695953779, 11079034948578018177];
 
 /// Runs without a liquid film give the same results as before, bit for bit.
 #[test]
