@@ -498,8 +498,9 @@ impl Cht {
     }
 
     /// One coupled pass after the fluid's outer iteration: read the fluid's wall cells, solve
-    /// every solid and thin wall with them, and work out the heat each pair carries. Returns the
-    /// largest initial residual of the solids' solves. Follow with [`Cht::to_fluid`].
+    /// every solid and thin wall with them, and work out the heat each pair carries. The solids
+    /// that were solved with the fluid ([`joined`]) only have their surfaces brought up to date.
+    /// Returns the largest initial residual of the solids' solves. Follow with [`Cht::to_fluid`].
     pub fn solve_solids(&mut self, flow: &Simple) -> f64 {
         self.read_fluid(flow);
         // the fluid as each solid's convective surroundings

@@ -24,9 +24,10 @@
 //! ([`Solver::max_dt`]) and time statistics (mean velocity and pressure, RMS, resolved Reynolds
 //! stresses; [`crate::stats`]), which any transient run can switch on.
 //!
-//! Solids that conduct heat (conjugate heat transfer, [`crate::cht`]) are solved after the
-//! fluid in every outer iteration and are zones of their own after the fluid's, with their
-//! temperature, and on their boundary faces the heat flux out of them and their temperature.
+//! Solids that conduct heat (conjugate heat transfer, [`crate::cht`]) are solved as one system
+//! with the fluid's temperature in a steady run, and after the fluid in every outer iteration of
+//! a run in time. They are zones of their own after the fluid's, with their temperature, and on
+//! their boundary faces the heat flux out of them and their temperature.
 
 #![allow(clippy::result_large_err)]
 
