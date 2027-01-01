@@ -726,8 +726,8 @@ fn the_gas_sheds_the_vortex_street_of_the_incompressible_cylinder_at_a_low_mach_
 /// inlet's speed by 70 m/s is a pressure wave of 30 kPa), which the inlet and outlet reflect and nothing damps in a run of
 /// this length: the forces came out 37 % and 45 % high then. With the inlet's speed rising gently the gas keeps the shedding
 /// at the incompressible fluid's frequency, and its forces differ from the incompressible fluid's by the compressibility,
-/// which grows as the square of the Mach number (the speed of the channel's sound waves does not matter: no resonance). There
-/// are no published values to compare with at these Mach numbers.
+/// which grows as the square of the Mach number with a part that grows as its fourth power (the speed of the channel's sound
+/// waves does not matter: no resonance). There are no published values to compare with at these Mach numbers.
 #[test]
 #[ignore = "about 15 minutes with --release: run with --release -- --ignored"]
 fn the_gas_sheds_a_vortex_street_at_a_mach_number_of_a_fifth() {
@@ -741,18 +741,17 @@ fn the_gas_sheds_a_vortex_street_at_a_mach_number_of_a_fifth() {
     // the street is the same one: as many periods, at the frequency of the incompressible fluid's (0.13 % and 1.2 % off)
     assert!(slow.periods == inc.periods && fast.periods == inc.periods, "{} and {} periods against {}", slow.periods, fast.periods, inc.periods);
     assert!((slow.st / inc.st - 1.0).abs() < 0.005 && (fast.st / inc.st - 1.0).abs() < 0.02, "St {} and {} against {}", slow.st, fast.st, inc.st);
-    // the forces rise by the compressibility (drag +1.0 % and +12.2 %, lift +1.7 % and +19.9 %), as the square of the Mach
-    // number: 11.9 and 11.7 times as much at 3.5 times the speed, where the square is 12.25
+    // the forces rise by the compressibility (drag +0.87 % and +12.3 %, lift +1.6 % and +19.7 %): 14.2 and 12.0 times as much at 3.5
+    // times the speed, where the square of the Mach number is 12.25. What the drag has over the square is the next term of the series.
+    // At 10, 20, 40 and 70 times the incompressible flow's speed its peak rose by 0.214, 0.865, 3.598 and 12.296 %, and a M² + b M⁴ fits
+    // all four to 0.02 points (0.214, 0.865, 3.609, 12.308), the fourth power being 18 % of the square at the last. So the drag's ratio
+    // lies over the square's by up to a quarter; the lift's, where that term is small, within 15 % of it.
     let (cd_slow, cd_fast) = (slow.cd_max / inc.cd_max - 1.0, fast.cd_max / inc.cd_max - 1.0);
     let (cl_slow, cl_fast) = (slow.cl_max / inc.cl_max - 1.0, fast.cl_max / inc.cl_max - 1.0);
     assert!(cd_slow > 0.0 && cl_slow > 0.0 && cd_fast > 0.08 && cd_fast < 0.17 && cl_fast > 0.14 && cl_fast < 0.26, "drag {cd_slow} and {cd_fast}, lift {cl_slow} and {cl_fast}");
     let square = (70.0f64 / 20.0).powi(2);
-    assert!(
-        (cd_fast / cd_slow / square - 1.0).abs() < 0.15 && (cl_fast / cl_slow / square - 1.0).abs() < 0.15,
-        "ratios {} and {} against {square}",
-        cd_fast / cd_slow,
-        cl_fast / cl_slow
-    );
+    let (drag, lift) = (cd_fast / cd_slow / square, cl_fast / cl_slow / square);
+    assert!((0.95..1.25).contains(&drag) && (lift - 1.0).abs() < 0.15, "the drag rises by {drag} and the lift by {lift} times the square of the Mach number");
 }
 
 /// The heights of Ghia, Ghia & Shin's (1982) Table I, the profile of u on the vertical centre

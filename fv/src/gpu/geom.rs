@@ -116,7 +116,7 @@ pub mod mark {
     pub const LAYER: u32 = 2;
     /// Its slope of the pressure is held to the rises round it (`FvMesh::giving_way`).
     pub const GIVES_WAY: u32 = 4;
-    /// It is thin and has six faces or more (`FvMesh::thin_boxes`).
+    /// It is thin and has six faces or more, or is one of the thin wedges that meet in an axis (`FvMesh::thin_boxes`).
     pub const THIN_BOX: u32 = 8;
     /// It has fewer than six faces.
     pub const FEW_SIDES: u32 = 16;
@@ -193,7 +193,7 @@ pub struct GpuGeom {
     /// The marks that some cell has.
     pub marked: u32,
     /// The normal that the thin cells of layers that bend lie across (3 planes of `n_cells`) and the least area that a lid of them has, seen along it
-    /// (one more), zero in the others; `None` on a mesh without such layers.
+    /// (one more), with a minus at a sharp edge, zero in the others; `None` on a mesh without such layers.
     pub layers: Option<wgpu::Buffer>,
     /// How much of its slopes every cell keeps where they take the velocity to the faces (`FvMesh::kept_slopes`); `None` on a mesh where all keep them whole.
     pub kept_slopes: Option<wgpu::Buffer>,

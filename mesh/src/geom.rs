@@ -504,11 +504,11 @@ mod tests {
         assert!((held[1] - 0.5).abs() < 1.01 * reach && (held[0] - 1.0).abs() < 0.25 && (0.0..=0.01).contains(&held[2]), "{held:?}");
         assert!(m.face_centres()[1..] == before[1..] && m.face_areas() == areas);
         // and a mesh without such faces keeps them all, however its faces bend
-        for shape in [CellShape::Hex, CellShape::Prism, CellShape::Poly] {
-            let mut m = BlockMesh::new([4; 3], [0.0; 3], [4.0, 4.0, 0.1]).shape(shape).distort(0.3).build().unwrap();
+        for (shape, height, crooked) in [(CellShape::Hex, 4.0, 0.3), (CellShape::Prism, 4.0, 0.3), (CellShape::Poly, 4.0, 0.3), (CellShape::Hex, 1.0, 0.1)] {
+            let mut m = BlockMesh::new([4; 3], [0.0; 3], [4.0, 4.0, height]).shape(shape).distort(crooked).build().unwrap();
             let before = m.face_centres().to_vec();
             m.hold_face_centres();
-            assert!(m.face_centres() == before, "{shape:?}");
+            assert!(m.face_centres() == before, "{shape:?}, {height} high");
         }
     }
 

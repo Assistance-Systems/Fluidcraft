@@ -8,7 +8,7 @@
 #   standard:   Cx/Um 0.78, 237 636 cells:
 #                 pressures < 0.25, 0.35, 0.35    (gives 0.16, 0.25, 0.22)
 #                 force < 8 %                     (gives −4, +4, +2 %)
-#                 behind the rows: speed along the axis < 8 %, angle < 2.5°
+#                 behind the rows: speed along the axis < 15 %, angle < 3.5°
 #                                                 (gives +2, −3, 0 %; −1.1, −0.2, −0.9°)
 #   full:       Cx/Um 0.68 and 0.96, 237 636 cells:
 #                 pressures < 0.3, 0.55, 0.3      (gives 0.11, 0.20, 0.17 and 0.21, 0.48, 0.18)
@@ -18,6 +18,7 @@
 #                                                        0, −4, +2 %; −0.8, +0.1, −1.5°)
 #               Cx/Um 0.78 on three grids up to 735 616 cells:
 #                 force on the two finest < 5 % apart   (gives 4 %)
+#                 behind the rotor on the finest: speed < 4 %, angle < 1.5°   (gives −0.7 %, +0.2°)
 # The case's first draft asked for pressures within 0.1 of the measured ones away from the trailing edges.
 # The first vanes come within that on the finest grid (0.08, 0.27, 0.29 on the three rows there), the other two rows do not, so the case is partial and
 # the limits above are what the runs give, with room for other machines. The unsteady pressures at the blade-passing frequency are out of

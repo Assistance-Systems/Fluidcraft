@@ -153,10 +153,14 @@ fn duct(kind: &str, shape: CellShape) -> Duct {
             d.set("eulerian.set", json!({"eulerian": {"phases": [{"name": "bubbles", "material": {"type": "bubbles", "gas": "Air"}, "diameter": 0.004, "initial": 0.05}]}}));
             d
         }
+        // (the water is as high at both ends, and nothing holds the stream back, so it goes on as it starts)
         "water under air" => {
             let mut d = Duct::new(kind, shape, rans("transient"));
             let phases = json!({"type": "free_surface", "liquid": "Water", "gas": "Air", "compressible_gas": false});
             d.with_physics(json!({"time": "transient", "gravity": [0.0, 0.0, -9.81], "phases": phases, "initial": {"type": "calm_water", "level": 0.1}}));
+            d.on("boundary.water_level", "in", json!({"level": 0.1}));
+            d.on("boundary.type", "out", json!({"type": "calm_sea", "level": 0.1}));
+            d.on("boundary.type", "walls", json!({"type": "slip_wall"}));
             d
         }
         _ => panic!("no kind called {kind}"),
@@ -186,14 +190,14 @@ fn a_fluid_that_is_warmed_flows_out_with_its_mass_and_more_volume() {
 #[test]
 fn a_gas_on_the_density_based_solver_flows_out_with_its_mass() {
     for (shape, f) in on_every_shape("gas on the density-based solver", 600) {
-        assert!(more(f.mass).abs() < 1e-3, "{shape:?}: {f:?}");
+        assert!(more(f.mass).abs() < 1e-6, "{shape:?}: {f:?}");
     }
 }
 
-/// Several fluids in time.
+/// Several fluids in time. (The bubbles rise and gather under the lid as they go, and it takes 300 steps before as many go out as come in.)
 #[test]
 fn mixtures_and_free_surfaces_flow_out_with_their_mass() {
-    for (kind, steps) in [("sand in water", 100), ("bubbles in water", 100), ("water under air", 60)] {
+    for (kind, steps) in [("sand in water", 100), ("bubbles in water", 300), ("water under air", 60)] {
         for (shape, f) in on_every_shape(kind, steps) {
             assert!(more(f.mass).abs() < 1e-3 && more(f.volume).abs() < 1e-3, "{kind}, {shape:?}: {f:?}");
         }

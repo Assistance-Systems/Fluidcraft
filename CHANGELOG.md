@@ -107,7 +107,7 @@ From one answer to a choice: runs side by side, studies of any number in the cas
   each are 1.8 times as thick as the last, the torque was 3.8 % off and the rise of the pressure 3.4 %. They are 0.8 and 0.1 % off now.
 - **The stream leaves a sharp edge sooner, and nearer to where it should.** Beside an edge the cells kept hold of the stream. On an automated mesh of a car
   the drag rises by 8 to 15 % with that. Up a ramp of 45°, where cells that resolve the layer at the wall give a force of 0.74, the cells of such a mesh gave
-  0.47 and give 0.64 now, and up one of 30°, where 0.42 is right, 0.31 and 0.35. **Drags of parts with sharp edges are not to be compared with those from
+  0.47 and give 0.66 now, and up one of 30°, where 0.42 is right, 0.31 and 0.34. **Drags of parts with sharp edges are not to be compared with those from
   older versions.**
 - **The pressure on a curved wall turns the whole flow beside it.** The cells on a wall got half of the push that keeps them on its curve. Water that goes
   round a shaft lost 17 to 27 % of its speed in less than half a turn, and in very thick oil the pressure on the wall was off by up to a tenth. Now the
@@ -124,7 +124,8 @@ From one answer to a choice: runs side by side, studies of any number in the cas
 - **Single cells no longer swing for ever in a steady run on coarse, flat cells.** With a turbulence model the flow came to rest, but for some cells whose
   speed went up and down by more than 0.5 m/s from one iteration to the next: 136 of the 19 829 cells round a turned cogwheel on an automated mesh, still after
   120 iterations, and 63 of 26 214 at a coarse car after 80. Now there are three and one. For one thing, the slopes that take the velocity to the faces were
-  held back twice in the first iterations and in cells out of shape.
+  held back twice in the first iterations and in cells out of shape. *Robust start iterations*, which hold them back first, count only in steady runs without
+  a turbulence model now, and the row is greyed in the others.
 - **Water in a box that turns or is pushed goes with the box.** In a closed box that turns with its walls the water was up to 4 % of the speed of its corners
   off on even cells and 22 % on stretched ones. It is exact on boxes, triangles and polyhedra now. In a box that is pushed the cells at the walls were 52 to
   85 % behind.
@@ -160,6 +161,10 @@ From one answer to a choice: runs side by side, studies of any number in the cas
   window said 0.6. The friction on a plate at Mach 0.8 swung by 1 % for ever, and stands still after 1400 iterations now. A heated duct at Mach 0.8 is done
   after 1330 iterations and not 4000.
 - **A gas over a hot floor, and light gas in a closed box, hold.** A steady room with a floor of 400 K got 227 m/s and 881 K. It never has more than 1.6 m/s now.
+- **A gas or a liquid in a closed box keeps its mass when it gets warmer or mixes.** In a run in time what had no room any more went out through one cell of the
+  box, and came in there when there was too little, so a jet stood in that corner. Helium let go under air went at 5.8 m/s where hardly anything moves (0.01 m/s
+  now), and a duct with a closed end took nothing of the air that was blown into it. Now the pressure of the whole box rises or falls until the mass has
+  room. How much the gas warms when its pressure rises is not counted yet.
 - **Turbulence pushes with the whole of its stress.** The half of it that makes no difference where the eddy viscosity is the same all over was left out. In a
   channel that turns, the two walls had a friction Reynolds number of 940 and 1119 where 1016 is right for both. They have 1016 and 1015 now. Curved
   flows, swirls and wakes change a little with it, also in LES.

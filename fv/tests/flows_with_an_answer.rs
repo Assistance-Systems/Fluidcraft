@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Steady flows whose answer is known, on the cells that a mesher makes and set up as the program does it: water through a nozzle on four kinds of
-//! cells and round a bend on two, a cylinder that draws in the water round it through thin layers, one that turns and takes the fluid along, and a stream that
-//! goes up a ramp with thin layers on it. All of them were wrong in 0.14.0, and most hung on the relaxation or on the shape of the cells: what pushes a cell came from the slope of the
-//! pressure in it and not from the pressure on its faces, and what goes through a face took the pressure's slope apart in another way than the cell.
+//! Steady flows whose answer is known, on the cells that a mesher makes and set up as the program does it: water through a nozzle on four kinds of cells and round a
+//! bend on two, a cylinder that draws in the water round it through thin layers, one that turns and takes the fluid along, and a stream that goes up a ramp and
+//! down a step with thin layers on them. All but the step were wrong in 0.14.0, and most hung on the relaxation or on the shape of the cells: what pushes a cell
+//! came from the slope of the pressure in it and not from the pressure on its faces, and what goes through a face took the pressure's slope apart in another way
+//! than the cell.
 
 use fluidcraft_fv::ops::Convection;
 use fluidcraft_fv::simple::{FlowBc, Settings, Simple};
@@ -286,14 +287,16 @@ fn spread(d: f64, n: usize, grow: f64, most: f64, end: f64) -> Vec<f64> {
     x
 }
 
-/// A stream 6 m high at a Reynolds number of a million that goes up a ramp of 45°, 1 m high, with eight thin layers on the floor and eight cells in the
-/// height of the ramp: the ramp's drag by pressure over ρ U²/2.
-fn drag_of_a_ramp(n: usize) -> f64 {
-    let (d, top) = (0.125, 6.0);
-    let floor = |x: f64| x.clamp(0.0, 1.0);
-    let mut xs: Vec<f64> = spread(d, 12, 1.2, 8.0 * d, 6.0).iter().rev().map(|x| -x).collect();
-    xs.extend((1..8).map(|i| d * i as f64));
-    xs.extend(spread(d, 24, 1.2, 8.0 * d, 13.0).iter().map(|x| 1.0 + x));
+/// A stream 6 m high at a Reynolds number of a million that goes up a ramp of `angle` degrees, 1 m high, or `down` one, with eight thin layers on the floor and
+/// eight cells in the height of the ramp: the ramp's drag by pressure over ρ U²/2 after `n` iterations.
+fn drag_of_a_ramp(angle: f64, down: bool, n: usize) -> f64 {
+    let (d, top, long) = (0.125, 6.0, 1.0 / angle.to_radians().tan());
+    let floor = |x: f64| (x / long).clamp(0.0, 1.0);
+    // from where the stream comes up, or to where it goes down; the roof is on the other side
+    let (low, high, grow) = if down { (12.0, 6.0 - long, 1.05) } else { (6.0, 13.0, 1.2) };
+    let mut xs: Vec<f64> = spread(d, 12, grow, 8.0 * d, low).iter().rev().map(|x| -x).collect();
+    xs.extend((1..8).map(|i| long * d * i as f64));
+    xs.extend(spread(d, 24, grow, 8.0 * d, high).iter().map(|x| long + x));
     // the layers, and the cells over them, as shares of the way from the last layer to the top
     let mut layers = vec![0.0];
     (0..8).for_each(|j| layers.push(layers[j] + 0.0025 * 1.3f64.powi(j as i32)));
@@ -316,7 +319,7 @@ fn drag_of_a_ramp(n: usize) -> f64 {
         [0, 1].map(|k| (a[k] + b[k]) / (1.0 + a[0] * b[0] + a[1] * b[1]))
     };
     let (nx, ny) = (xs.len() - 1, 8 + up.len() - 1);
-    let names = [(0, "in", PatchKind::Patch), (1, "out", PatchKind::Patch), (2, "floor", PatchKind::Wall), (3, "top", PatchKind::Symmetry)];
+    let names = [(0, "left", PatchKind::Patch), (1, "right", PatchKind::Patch), (2, "floor", PatchKind::Wall), (3, "top", PatchKind::Symmetry)];
     let mut mesh = names.iter().fold(BlockMesh::new_2d(nx, ny, [0.0; 2], [1.0; 2], 0.1), |b, (k, name, kind)| b.side(*k, name, *kind)).build().unwrap();
     let points = mesh.points().iter().map(|p| {
         let (i, j) = ((p[0] * nx as f64).round() as usize, (p[1] * ny as f64).round() as usize);
@@ -331,19 +334,30 @@ fn drag_of_a_ramp(n: usize) -> f64 {
     });
     let points = points.collect();
     mesh.set_points(points);
-    let sides = [("in", FlowBc::inlet(|_| [1.0, 0.0, 0.0])), ("out", FlowBc::Outlet(0.0)), ("floor", FlowBc::Wall([0.0; 3])), ("top", FlowBc::Symmetry)];
+    let way = if down { -1.0 } else { 1.0 };
+    let (front, back) = if down { ("right", "left") } else { ("left", "right") };
+    let sides = [(front, FlowBc::inlet(move |_| [way, 0.0, 0.0])), (back, FlowBc::Outlet(0.0)), ("floor", FlowBc::Wall([0.0; 3])), ("top", FlowBc::Symmetry)];
     let mut s = steady(mesh, &sides, 1e-6, Convection::LimitedLinear, 0.6);
     s.potential_start();
     s.enable_turbulence(Model::KOmegaSst, WallTreatment::AllYPlus, Inflow::from_intensity(1.0, 0.01, 1.0, 1e-6), &[]).unwrap();
     iterate(&mut s, n);
-    s.patch_face_force_split(&["floor"]).iter().flat_map(|(_, faces)| faces).map(|(_, _, pressure)| pressure[0]).sum::<f64>() / 0.05
+    s.patch_face_force_split(&["floor"]).iter().flat_map(|(_, faces)| faces).map(|(_, _, pressure)| way * pressure[0]).sum::<f64>() / 0.05
 }
 
 /// With cells so fine that they resolve the friction layer where it leaves the ramp the drag is 0.74 to 0.75, on two meshes of which one is twice as fine.
 /// On these coarse ones 0.14.0 gave 0.47: the stream was held on to the roof.
 #[test]
 fn a_stream_leaves_a_ramp_at_its_upper_edge() {
-    let drag = drag_of_a_ramp(600);
+    let drag = drag_of_a_ramp(45.0, false, 600);
     println!("drag of the ramp by pressure: {drag:.4}");
     assert!((0.6..0.78).contains(&drag), "a drag of {drag:.4}");
+}
+
+/// Down a step of 80° the stream leaves the wall for good at the edge. With cells that resolve the friction layer there the drag is 0.31. On these it was 0.40 while
+/// the two layers at the edge counted as one: too little went straight on, and the pressure behind the step was too low.
+#[test]
+fn a_stream_leaves_a_steep_step_at_its_edge() {
+    let drag = drag_of_a_ramp(80.0, true, 300);
+    println!("drag of the step by pressure: {drag:.4}");
+    assert!((0.27..0.35).contains(&drag), "a drag of {drag:.4}");
 }

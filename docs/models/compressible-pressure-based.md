@@ -125,9 +125,10 @@ in the six validation cases `fv-gas-*` and in [VALIDATION.md](../../VALIDATION.m
   Re 100 with isothermal walls agrees to 2.6·10⁻⁷.
 * **The vortex street behind the DFG cylinder** (Re 100, a transient run with a real mean flow):
   at Mach 0.004 the peak drag, the peak lift and the Strouhal number are the incompressible
-  solver's to 4·10⁻⁵ (7 periods). At Mach 0.06 and 0.2 the forces rise by the compressibility,
-  the drag by 1.0 and 12.2 % and the lift by 1.7 and 19.9 %, as the square of the Mach number
-  (11.9 and 11.7 times the first rise for 12.25), and the Strouhal number moves by 0.1 and 1.2 %.
+  solver's to 3·10⁻⁵ (7 periods). At Mach 0.06 and 0.2 the forces rise by the compressibility,
+  the drag by 0.9 and 12.3 % and the lift by 1.6 and 19.7 %, as the square of the Mach number
+  (14.2 and 12.0 times the first rise for 12.25; the drag also has a part that goes as the fourth
+  power), and the Strouhal number moves by 0.1 and 1.2 %.
 * **k-ω SST with the gas, a turbulent flat plate** (the Turbulence Modeling Resource's layout
   and free stream, 5 million per metre, adiabatic, 76 × 80 cells, first cell at y⁺ about 1): at
   Mach 0.2 the friction at x = 0.97 is 1.0 % below the Resource's value, and between Re_θ 5000 and

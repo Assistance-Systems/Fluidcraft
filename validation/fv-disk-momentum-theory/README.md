@@ -34,22 +34,23 @@ C_T = 0.5, 1, 2 and the braking −0.5 and −8/9 (Betz optimum, a = 1/3).
 
 ## Results
 Speeds over the stream's, the step in total pressure over ½ρU². In brackets the distance from
-momentum theory. 200 to 300 iterations each, main of 2026-12-26 (03de8259).
+momentum theory. 200 to 300 iterations each, on 2027-01-01; the two on 20 cells along the radius with main of
+2026-12-26 (03de8259).
 
 | C_T | Cells along the radius | Cells | Speed through the disk | Speed of the wake | Step in total pressure |
 |---|---|---|---|---|---|
-| 2 | 10 | 185 856 | 1.3716 (+0.41 %) | 1.7320 (0.00 %) | 1.9983 (−0.09 %) |
+| 2 | 10 | 185 856 | 1.3717 (+0.41 %) | 1.7319 (−0.01 %) | 1.9986 (−0.07 %) |
 | 2 | 20 | 450 560 | 1.3673 (+0.09 %) | 1.7320 (0.00 %) | 1.9997 (−0.01 %) |
-| 1 | 5 | 94 743 | 1.2135 (+0.53 %) | 1.4142 (0.00 %) | 1.0022 (+0.22 %) |
-| 1 | 10 | 185 856 | 1.2099 (+0.23 %) | 1.4142 (0.00 %) | 0.9992 (−0.08 %) |
-| 0.5 | 10 | 185 856 | 1.1139 (+0.14 %) | 1.2247 (0.00 %) | 0.4996 (−0.08 %) |
-| −0.5 | 10 | 185 856 | 0.8530 (−0.07 %) | 0.7073 (+0.02 %) | −0.4996 (−0.07 %) |
-| −8/9 | 10 | 185 856 | 0.6730 (+0.95 %) | 0.3344 (+0.32 %) | −0.8883 (−0.07 %) |
+| 1 | 5 | 94 743 | 1.2136 (+0.53 %) | 1.4144 (+0.01 %) | 1.0021 (+0.21 %) |
+| 1 | 10 | 185 856 | 1.2100 (+0.24 %) | 1.4141 (0.00 %) | 0.9993 (−0.07 %) |
+| 0.5 | 10 | 185 856 | 1.1139 (+0.14 %) | 1.2247 (0.00 %) | 0.4997 (−0.06 %) |
+| −0.5 | 10 | 185 856 | 0.8529 (−0.07 %) | 0.7072 (+0.02 %) | −0.4997 (−0.06 %) |
+| −8/9 | 10 | 185 856 | 0.6728 (+0.92 %) | 0.3342 (+0.26 %) | −0.8884 (−0.06 %) |
 | −8/9 | 20 | 450 560 | 0.6751 (+1.27 %) | 0.3345 (+0.35 %) | −0.8888 (−0.01 %) |
 
 The wake is within 0.4 % and the step in total pressure within 0.3 % of the theory in every run. The mean
 speed through the disk is within 0.6 % for the propellers and the light turbine, and comes nearer as the
-cells get finer. At Betz' limit it is 1.0 to 1.3 % too high, and finer cells do not help. The theory has no friction. Here the
+cells get finer. At Betz' limit it is 0.9 to 1.3 % too high, and finer cells do not help. The theory has no friction. Here the
 edge of the wake takes up speed from the stream from the disk on, and so more of the stream goes through the disk. On
 10 cells along the radius the speed is 0.6 % too high with a tenth of the viscosity, 1.0 % with the case's own and 2.8 %
 with ten times as much. A disk half as thick gives 0.9 %.

@@ -11,6 +11,7 @@ use super::super::fvk::Role::*;
 use super::super::fvops::{FvDevice, Op, Plan, Step};
 use super::super::geom::mark;
 use super::{view, GpuForce};
+use crate::periodic::For;
 use crate::simple::Simple;
 
 /// What the equations have of the velocity, for HbyA's parts.
@@ -105,7 +106,7 @@ impl ToFaces {
     /// faces.
     pub fn keep(&self, dev: &FvDevice, plan: &mut Plan, i: usize, u: &GpuField, g: &GpuArray, kept: &GpuArray) -> Result<(), String> {
         let How::Parts(parts) = &self.how else { return Ok(()) };
-        let g = dev.to_faces(plan, u, g, true, &self.held)?;
+        let g = dev.to_faces(plan, u, g, For::HeldFaces, &self.held)?;
         self.slopes(dev, plan, parts, i, g, Some((kept, i)), 1 + u32::from(i > 0), &parts.latest)
     }
 
@@ -134,7 +135,7 @@ impl ToFaces {
     #[allow(clippy::too_many_arguments)]
     pub fn given(&self, dev: &FvDevice, plan: &mut Plan, i: usize, u: &GpuField, g: &GpuArray, eq: Equations, out: &GpuArray) -> Result<(), String> {
         let How::Parts(parts) = &self.how else { return Ok(()) };
-        let g = dev.to_faces(plan, u, g, true, &self.held)?;
+        let g = dev.to_faces(plan, u, g, For::HeldFaces, &self.held)?;
         self.share(dev, plan, parts, i, eq, 0)?;
         self.slopes(dev, plan, parts, i, g, Some((&parts.share, 0)), 0, out)
     }
@@ -202,10 +203,10 @@ impl ToFaces {
                 }
                 How::Parts(parts) if solved => {
                     let ints = [i as u32, 0, 0, 0, parts.layers];
-                    let g = dev.to_faces(plan, &field[i], &self.slope, false, &self.held)?;
+                    let g = dev.to_faces(plan, &field[i], &self.slope, For::Faces, &self.held)?;
                     let io = [cells, (Ie, &g.buf), (Oa, &out.buf)];
                     put(plan, dev.op("k_parts_values", &[Own, Nbr, Wt, Cc, Fc, Fcn, Mrk, Acr, Sf], &io, &[], &ints, ni))?;
-                    let g = if dev.geom.kept_slopes.is_some() { dev.to_faces(plan, &field[i], &self.slope, true, &self.held)? } else { g };
+                    let g = if dev.geom.kept_slopes.is_some() { dev.to_faces(plan, &field[i], &self.slope, For::HeldFaces, &self.held)? } else { g };
                     let share = match hbya {
                         Some((eq, _)) => {
                             self.share(dev, plan, parts, i, eq, 1)?;

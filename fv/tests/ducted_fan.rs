@@ -375,11 +375,12 @@ fn the_fan_at_its_design_flow() {
     }
 }
 
-/// The curvature correction that the advisor suggests for all that turns: the rise comes within 5 % (it is 8 % high without).
+/// The curvature correction that the advisor suggests for all that turns: the rise comes within 5 % (it is 11 % high without). It takes some 2400 iterations to
+/// rest: half-way there the rise is still 6.5 % high.
 #[test]
 #[ignore = "minutes: 120 000 cells, the curvature correction on (standard tier)"]
 fn the_curvature_correction_brings_the_rise_nearer() {
-    let p = compared(0.7, 1200, 0.005, Closure::Corrected);
+    let p = compared(0.7, 2400, 0.005, Closure::Corrected);
     within(DESIGN, &p, 0.05, 0.05);
 }
 
@@ -407,7 +408,7 @@ fn the_curvature_correction_along_the_characteristic() {
 #[test]
 #[ignore = "a quarter of an hour: 120 000 cells, the transition equation on (full tier)"]
 fn the_transition_equation_brings_the_fan_nearer() {
-    let p = run(DESIGN, 0.7, 1200, 0.005, Closure::Transition);
+    let p = run(DESIGN, 0.7, 2400, 0.005, Closure::Transition);
     within(DESIGN, &p, 0.07, 0.04);
 }
 

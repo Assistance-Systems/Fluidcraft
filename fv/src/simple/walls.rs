@@ -162,7 +162,7 @@ impl InTime {
             for &f in m.mesh.cell_faces(c).iter().filter(|f| **f < ni) {
                 if far > 0.0 && m.mesh.coupled_face(f).is_none() && !m.goes_by_parts(f, own[f]) && !m.goes_by_parts(f, nb[f]) {
                     let part = if own[f] == c { m.share_of_way(f) } else { 1.0 - m.share_of_way(f) };
-                    let more = part * dot(share, m.way(f, c, sub(fc[f], cc[c]))) * dot(s, sf[f]) / far;
+                    let more = part * dot(share, m.way_of_hbya(f, c, sub(fc[f], cc[c]))) * dot(s, sf[f]) / far;
                     if more != 0.0 {
                         all.tells.push((f, more));
                     }

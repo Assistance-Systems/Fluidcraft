@@ -1,14 +1,15 @@
 // The cells that need care: thin ones in layers that bend, those that overreach, and those with few sides or faces that are not flat.
 //
 // The marks of a cell (`mrk`: OVERREACHES, LAYER, GIVES_WAY, THIN_BOX, FEW_SIDES, BY_FACES) are made by fvk.rs from geom.rs. `acr` has the normal that the
-// thin cells of layers that bend lie across (3 planes of nc) and the least area that a lid of them has, seen along it (one more), and zero in the others.
+// thin cells of layers that bend lie across (3 planes of nc) and the least area that a lid of them has, seen along it (one more), with a minus in the
+// cells at a sharp edge, and zero in the others.
 
 fn across_at(c: u32) -> V { return V(acr[c], acr[p.nc + c], acr[2u * p.nc + c]); }
 
 // whether inner face f is a side of the layer that cell c lies in, where the layer goes on (BentLayers::has_side); not in the cells that are in
 // no such layer
 fn is_side(f: u32, c: u32) -> bool {
-    let lid = acr[3u * p.nc + c];
+    let lid = abs(acr[3u * p.nc + c]);
     if (lid == real(0)) { return false; }
     let s = sf_at(f);
     let over = abs(dotv(s, across_at(c)));
@@ -20,6 +21,15 @@ fn way_at(f: u32, c: u32, v: V) -> V {
     if (!is_side(f, c)) { return v; }
     let n = across_at(c);
     return subv(v, scalev(n, dotv(v, n)));
+}
+
+// whether HbyA goes along the layer in cell c (BentLayers::leads): in the cells of such layers, but not at a sharp edge
+fn leads(c: u32) -> bool { return acr[3u * p.nc + c] > real(0); }
+
+// the way v from the centre of cell c to its inner face f as HbyA goes it (FvMesh::way_of_hbya)
+fn way_of_hbya(f: u32, c: u32, v: V) -> V {
+    if (!leads(c)) { return v; }
+    return way_at(f, c, v);
 }
 
 // ---- slopes for the convection (grad::for_convection) ---------------------------------------------
@@ -48,13 +58,13 @@ fn k_kept_slopes(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workg
 }
 
 // In the thin cells of layers that bend: the slope along the layer from the values on the faces, and across it that of the least squares, which
-// stands in oa (BentLayers::slope).  ia phi, ib boundary values, ic conditions; oa.
+// stands in oa (BentLayers::slope).  ia phi, ib boundary values, ic conditions; oa.  p.i0 = 1: not at a sharp edge.
 @compute @workgroup_size(256)
 fn k_layer_slope(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
     let c = gid(g, nw);
     if (c >= p.n) { return; }
     let n = across_at(c);
-    if (n.x == real(0) && n.y == real(0) && n.z == real(0)) { return; }
+    if ((n.x == real(0) && n.y == real(0) && n.z == real(0)) || (p.i0 == 1u && !leads(c))) { return; }
     let vc = ia[c];
     var s = V(real(0), real(0), real(0));
     for (var k = cst[c]; k < cst[c + 1u]; k = k + 1u) {

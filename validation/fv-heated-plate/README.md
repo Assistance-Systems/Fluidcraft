@@ -10,8 +10,8 @@ Full write-up: [VALIDATION.md, heat](../../VALIDATION.md#heat-turbulent-flat-pla
 * **Set-up:** the NASA TMR flat plate (Re 5·10⁶ per unit length), plate at T = 1, inflow at
   T = 0, air (Pr = 0.71). `fv/tests/heat_plate.rs`.
 * **Result:** St +3.4, +6.9 and +9.5 % of Kays & Crawford at Re_x 2.5·10⁶, 4.85·10⁶ and 7.5·10⁶
-  with the sublayer resolved (+0.7, +3.2 and +5.5 % with wall functions); +4.1 to +4.5 % above Reynolds'
-  analogy with the resolved sublayer and −0.7 % below it with wall functions. Before SST took the cell mean of
+  with the sublayer resolved (+0.7, +3.3 and +5.6 % with wall functions); +4.1 to +4.5 % above Reynolds'
+  analogy with the resolved sublayer and 0.6 % below it with wall functions. Before SST took the cell mean of
   its ω sources next to walls (2026-12-19) the same runs read −0.5, +3.1 and +5.7 % (resolved) and −0.9, +1.5
   and +3.8 % (wall functions): the skin friction was 4 % low then, which brought the Stanton number close to
   the correlation. The friction is TMR's now (−0.4 % at x = 0.97), 2.9 % above the 1/5-power-law friction the

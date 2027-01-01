@@ -28,6 +28,13 @@
 //! layer only, is exact on layers of prisms too, but the shares of the cells in it have no such bounds: with it the flow
 //! round the ball and the wing ran away.
 //!
+//! Where the wall turns sharply away from the fluid ([`EDGE`]), as at the back of a car or at the trailing edge of a wing, the stream does not follow it: what
+//! comes along the one side leaves through the lids of the cells on the other. There the layers on the two sides are not one. HbyA, what the velocity is without the
+//! pressure's push (`Simple::face_flux_with`), took too little through the face between them, the mean of a stream along the wall and of the slow fluid behind the
+//! edge, and the pressure had to draw the rest through. It was too low behind the edge, by up to 0.3 of the stream's own, and the wing section and the body of
+//! Ahmed with a slant of 35 degrees had 10 to 20 % too much drag. So HbyA goes to the faces of the cells at such an edge as in all other cells
+//! ([`BentLayers::leads`]). The scheme's own slopes go along the layer there too: without them the stream loses too little on its way over the edge.
+//!
 //! [`least_squares`]: super::least_squares
 
 use super::walls::has_a_top;
@@ -51,13 +58,23 @@ pub(crate) const SIDE: f64 = std::f64::consts::FRAC_1_SQRT_2;
 /// its plane by hundreds of its thicknesses, and one that leaned by 47° got a velocity that rose across the layer for all that way: a car
 /// with five layers of 0.2 mm in all under cells of 53 mm was lost in 31 iterations. No lid lies further off the plane than the cell is thick.
 const LID: f64 = 0.2;
+/// The wall turns away from the fluid at a sharp edge where the cosine between the normals of the widest faces of two cells beside each other is less than this: 62
+/// degrees. (The force on a ramp 1 m high with cells 0.125 m long on it, with HbyA along the layers over its edge and not, against that on cells which resolve the
+/// friction layer: 0.92 and 0.74 against 0.99 at 60 degrees, 1.22 and 1.07 against 1.19 at 75, 1.39 and 1.29 against 1.31 at 85. On a step down of 80 degrees, where
+/// the stream leaves the wall for good, 0.40 and 0.33 against 0.31.)
+const EDGE: f64 = 0.47;
+/// Two sides of a cell make it a thin wedge where the cosine of the angle between them is at least this: 37 degrees, so ten and more round an axis.
+const SHARP: f64 = 0.8;
+/// So many wedges beside each other that meet in one edge go round an axis. (Two do at the end of a row of flat triangles whose corners do not lie straight.)
+const ROUND: usize = 4;
 
 /// The thin cells of layers that bend, or whose sides lean so far that they overreach ([`FvMesh::overreaching`]).
 #[derive(Clone, Debug)]
 pub(crate) struct BentLayers {
     /// Per cell the unit normal of its widest face, which the layer lies across; zero in the cells that are in no such layer.
     across: Vec<V3>,
-    /// Per cell the least area that a lid of it has, seen along that normal ([`LID`]); zero in the cells that are in no such layer.
+    /// Per cell the least area that a lid of it has, seen along that normal ([`LID`]), and with a minus where the cell lies at a sharp edge ([`EDGE`]); zero in the cells
+    /// that are in no such layer.
     lids: Vec<f64>,
 }
 
@@ -66,10 +83,50 @@ impl BentLayers {
     pub(crate) fn find(m: &FvMesh) -> Option<BentLayers> {
         let of = crate::team::map(m.n_cells(), crate::par::MIN_LEN, |c| normal_of(m, c).unwrap_or(([0.0; 3], 0.0)));
         let (across, lids): (Vec<V3>, Vec<f64>) = of.into_iter().unzip();
-        across.iter().any(|n| *n != [0.0; 3]).then_some(BentLayers { across, lids })
+        let mut layers = across.iter().any(|n| *n != [0.0; 3]).then_some(BentLayers { across, lids })?;
+        for c in layers.at_edges(m) {
+            layers.lids[c] *= -1.0;
+        }
+        Some(layers)
     }
 
-    /// Per cell the unit normal that the layer lies across and the least area of a lid, seen along it; zero in the cells that are in no such layer.
+    /// The cells at a sharp edge ([`EDGE`]) of the walls that the layers lie on: the layer goes on down the other side of it, seen from the wall.
+    fn at_edges(&self, m: &FvMesh) -> Vec<usize> {
+        let (own, nb, ni) = (m.mesh.owner(), m.mesh.neighbour(), m.n_internal());
+        // 1 where the normal points away from the wall that is nearest by the number of cells, −1 where it points to it, and 0 in cells that are on no wall
+        let mut up = vec![0i8; m.n_cells()];
+        let sign = |x: f64| if x > 0.0 { 1 } else { -1 };
+        let is_lid = |f: usize, c: usize| self.holds(c) && !self.has_side(m, f, c);
+        let mut stacks: Vec<usize> = Vec::new();
+        for f in (ni..m.mesh.n_faces()).filter(|&f| m.boundary_kind(f) != PatchKind::Empty && is_lid(f, own[f])) {
+            if up[own[f]] == 0 {
+                up[own[f]] = sign(-dot(m.mesh.face_areas()[f], self.across[own[f]]));
+                stacks.push(own[f]);
+            }
+        }
+        let mut next = 0;
+        while let Some(&c) = stacks.get(next) {
+            next += 1;
+            let out = self.across[c].map(|x| f64::from(up[c]) * x);
+            for &f in m.mesh.cell_faces(c).iter().filter(|&&f| f < ni && m.mesh.coupled_face(f).is_none() && is_lid(f, c)) {
+                let o = if own[f] == c { nb[f] } else { own[f] };
+                if up[o] == 0 && self.holds(o) && dot(m.delta_from(f, c), out) > 0.0 {
+                    up[o] = sign(dot(out, self.across[o]));
+                    stacks.push(o);
+                }
+            }
+        }
+        let turns = |c: usize, f: usize| {
+            let o = if own[f] == c { nb[f] } else { own[f] };
+            let down = f64::from(up[c]) * dot(m.delta_from(f, c), self.across[c]) < 0.0;
+            down && thin(m, o).is_some_and(|(wide, _)| dot(m.area_seen_by(wide, o), self.across[c]).abs() < EDGE * norm(m.mesh.face_areas()[wide]))
+        };
+        stacks.retain(|&c| m.mesh.cell_faces(c).iter().any(|&f| f < ni && m.mesh.coupled_face(f).is_none() && self.has_side(m, f, c) && turns(c, f)));
+        stacks
+    }
+
+    /// Per cell the unit normal that the layer lies across and the least area of a lid, seen along it, with a minus at a sharp edge; zero in the cells that are in no
+    /// such layer.
     #[cfg(feature = "gpu")]
     pub(crate) fn across(&self) -> (&[V3], &[f64]) {
         (&self.across, &self.lids)
@@ -80,9 +137,14 @@ impl BentLayers {
         self.across[c] != [0.0; 3]
     }
 
-    /// Whether the cell `c` lies in one of them and the inner face `f` is a side of it, where its layer goes on.
+    /// Whether HbyA goes along the layer in the cell `c`: in all cells of these layers but those at a sharp edge ([`EDGE`]).
+    pub(crate) fn leads(&self, c: usize) -> bool {
+        self.lids[c] > 0.0
+    }
+
+    /// Whether the cell `c` lies in one of them and the face `f` is a side of it, where its layer goes on.
     pub(crate) fn has_side(&self, m: &FvMesh, f: usize, c: usize) -> bool {
-        self.holds(c) && is_side(m.area_seen_by(f, c), self.across[c], self.lids[c])
+        self.holds(c) && is_side(m.area_seen_by(f, c), self.across[c], self.lids[c].abs())
     }
 
     /// The way `v` from the centre of the cell `c` to its inner face `f`, or to the centre behind it, as the slopes of these layers go it:
@@ -135,10 +197,72 @@ fn thin(m: &FvMesh, c: usize) -> Option<(usize, f64)> {
 }
 
 /// The thin cells with six faces or more, as boxes have (in a 2D mesh the empty sides are two of them), whether their layer bends or
-/// not. `None` where there are none. See [`FvMesh::thin_boxes`].
+/// not, and the thin wedges [`round_an_axis`]. `None` where there are none. See [`FvMesh::thin_boxes`].
 pub(crate) fn thin_boxes(m: &FvMesh) -> Option<Vec<bool>> {
-    let marks = crate::team::map(m.n_cells(), crate::par::MIN_LEN, |c| m.mesh.cell_faces(c).len() >= 6 && thin(m, c).is_some());
+    let marks = crate::team::map(m.n_cells(), crate::par::MIN_LEN, |c| match m.mesh.cell_faces(c).len() {
+        0..=4 => false,
+        5 => round_an_axis(m, c),
+        _ => thin(m, c).is_some(),
+    });
     marks.contains(&true).then_some(marks)
+}
+
+/// Whether the cell `c` is a thin wedge among others that all meet in one edge, as the innermost cells round an axis do: boxes like those outside them, whose
+/// inner side has shrunk to nothing. Flat triangles are wedges too, but the next one has its edge at the other end.
+///
+/// The middles of the two sides of a wedge lie nearer to the axis than its own centre. What the pressure does on them pushes the fluid in the wedge harder than it
+/// pushes the fluid through them, by a third and more. Pushed that way, still water in a round tank with 288 cells round the axis got a thousand times as much
+/// noise in 60 iterations, and with 96 none. The fan FAN-01 was lost on 355 000 cells, and ran on 120 000. Pushed by the slope the noise dies out with any number.
+/// Shorter steps of the pressure, a smaller coefficient in its equation, cure still water as well, but not a fluid that goes round the axis in large steps: there what
+/// goes through the sides is made of the push itself, and the noise grows however short the pressure's steps are.
+fn round_an_axis(m: &FvMesh, c: usize) -> bool {
+    let Some((edge, sides)) = wedge(m, c) else { return false };
+    // how many cells behind a side meet in the edge too, one after the other, up to [`ROUND`]; `None` where the first does not
+    let behind = |side: usize| {
+        let (mut cell, mut side) = (c, side);
+        for n in 0..ROUND {
+            if side >= m.n_internal() {
+                return Some(n);
+            }
+            if m.mesh.coupled_face(side).is_some() {
+                return Some(ROUND);
+            }
+            cell = if m.mesh.owner()[side] == cell { m.mesh.neighbour()[side] } else { m.mesh.owner()[side] };
+            match wedge(m, cell) {
+                Some((e, [a, b])) if e == edge => side = if a == side { b } else { a },
+                _ => return (n > 0).then_some(n),
+            }
+        }
+        Some(ROUND)
+    };
+    matches!(sides.map(behind), [Some(a), Some(b)] if 1 + a + b >= ROUND)
+}
+
+/// The edge in which two sides of the cell `c` meet at a sharp angle ([`SHARP`]), by its points, and the two sides. `None` where it is no wedge: one has five faces, its
+/// two sides are about as long as each other, and the edge goes straight through it from lid to lid, the two faces with three corners. (A flat triangle that leans has
+/// a second sharp corner, between its longest side and its shortest. A thin prism on a wall whose sides lean has sharp corners all round.)
+fn wedge(m: &FvMesh, c: usize) -> Option<([usize; 2], [usize; 2])> {
+    let faces = m.mesh.cell_faces(c);
+    if faces.len() != 5 {
+        return None;
+    }
+    let out = |f: usize| m.area_seen_by(f, c).map(|x| if m.mesh.owner()[f] == c { x } else { -x });
+    let straight = |p: usize, q: usize| {
+        let (a, b) = (m.mesh.points()[p], m.mesh.points()[q]);
+        let edge = [0, 1, 2].map(|k| b[k] - a[k]);
+        faces.iter().filter(|&&f| m.mesh.face(f).len() == 3).all(|&f| dot(edge, out(f)).abs() > 0.5 * norm(edge) * norm(out(f)))
+    };
+    let pairs = faces.iter().enumerate().flat_map(|(i, &a)| faces[i + 1..].iter().map(move |&b| (a, b)));
+    pairs.into_iter().find_map(|(a, b)| {
+        let (s, t) = (out(a), out(b));
+        let (l, k) = (norm(s), norm(t));
+        if dot(s, t) > -SHARP * l * k || l.min(k) < 0.5 * l.max(k) {
+            return None;
+        }
+        let mut shared = m.mesh.face(a).iter().copied().filter(|p| m.mesh.face(b).contains(p));
+        let (Some(p), Some(q), None) = (shared.next(), shared.next(), shared.next()) else { return None };
+        straight(p, q).then_some(([p.min(q), p.max(q)], [a, b]))
+    })
 }
 
 /// The unit normal of the widest face of the cell `c`, if it is a thin cell of a layer and the layer bends there or the cell overreaches, and
@@ -166,6 +290,7 @@ mod tests {
     use super::*;
     use crate::grad::least_squares;
     use fluidcraft_mesh::block::{BlockMesh, CellShape};
+    use fluidcraft_mesh::build::{build, PatchSpec};
     use fluidcraft_mesh::PolyMesh;
 
     /// The angles round 90 degrees of a wall between which its `n` faces lie, each a little narrower than the one before.
@@ -225,6 +350,44 @@ mod tests {
         }
         // a tetrahedron has no top
         assert!(BentLayers::find(&round_a_wall(CellShape::Tet, 16, 5e-4, false, false)).is_none());
+    }
+
+    /// Two rings of `around` cells round an axis, 1 m wide and `deep` m along it. The innermost cells are wedges that meet in the axis.
+    fn rings(around: usize, deep: f64) -> FvMesh {
+        let corner = |i: usize, j: usize| if i == 0 { 0 } else { 1 + (i - 1) * around + j % around };
+        let at = |k: usize| ((1 + k / around) as f64 / 2.0, (k % around) as f64 * std::f64::consts::TAU / around as f64);
+        let (up, mut points) = (1 + 2 * around, vec![]);
+        for z in [0.0, deep] {
+            points.push([0.0, 0.0, z]);
+            points.extend((0..2 * around).map(at).map(|(r, a)| [r * a.cos(), r * a.sin(), z]));
+        }
+        let cell = |(i, j)| {
+            let mut round = vec![corner(i, j), corner(i + 1, j), corner(i + 1, j + 1), corner(i, j + 1)];
+            round.truncate(3 + i);
+            let mut faces: Vec<Vec<usize>> = (0..round.len()).map(|k| (round[k], round[(k + 1) % round.len()])).map(|(a, b)| vec![a, b, b + up, a + up]).collect();
+            faces.push(round.iter().map(|a| a + up).collect());
+            faces.push(round);
+            faces
+        };
+        let cells: Vec<_> = (0..2).flat_map(|i| (0..around).map(move |j| (i, j))).map(cell).collect();
+        FvMesh::new(build(points, &cells, &[PatchSpec::new("wall", PatchKind::Wall)], |_, _| 0).unwrap())
+    }
+
+    #[test]
+    fn thin_wedges_count_as_thin_boxes_where_they_meet_in_an_axis() {
+        // (in the shallow tank the widest side of a wedge is its floor, not one of the two that meet in the axis)
+        for (around, deep, thin) in [(8, 0.5, false), (96, 0.5, true), (96, 0.002, true)] {
+            let m = rings(around, deep);
+            assert!((0..around).all(|c| m.mesh.cell_faces(c).len() == 5));
+            let marked = m.thin_boxes().map_or(0, |t| t[..around].iter().filter(|t| **t).count());
+            assert_eq!(marked, if thin { around } else { 0 }, "{around} round the axis, {deep} m deep");
+        }
+        // flat triangles in a row, each with its edge at the other end, and prisms under each other, whose lids do not meet
+        for size in [[1.0, 0.04, 1.0], [0.04, 1.0, 1.0], [1.0, 1.0, 0.04]] {
+            let m = FvMesh::new(BlockMesh::new([4; 3], [0.0; 3], size).shape(CellShape::Prism).build().unwrap());
+            assert!((0..m.n_cells()).all(|c| m.mesh.cell_faces(c).len() == 5 && thin(&m, c).is_some()), "{size:?}");
+            assert!(m.thin_boxes().is_none(), "{size:?}");
+        }
     }
 
     #[test]
@@ -297,6 +460,42 @@ mod tests {
                 }
             }
             assert!(most > lean.to_radians().sin() - 0.02, "{most} at {lean} degrees");
+        }
+    }
+
+    /// Eight thin rows of cells and a thick one over a wall that turns by `turn` degrees half-way along, away from the fluid where that is more than 0; with `lid` a
+    /// second wall lies on the eight thin rows.
+    fn round_an_edge(turn: f64, lid: bool) -> FvMesh {
+        let rows = if lid { 8 } else { 9 };
+        let mut mesh = BlockMesh::new_2d(16, rows, [0.0; 2], [1.0; 2], 0.1).build().unwrap();
+        let half = 0.5 * turn.to_radians();
+        let points = mesh.points().iter().map(|p| {
+            let (i, j) = ((p[0] * 16.0).round() - 8.0, (p[1] * rows as f64).round());
+            let height = 5e-4 * (1.2f64.powf(j.min(8.0)) - 1.0) / 0.2 + if j > 8.0 { 0.1 } else { 0.0 };
+            // (seen from the edge, with the line that halves it straight up)
+            let (side, along) = (i.signum(), i.abs() / 8.0);
+            let out = if i == 0.0 { [0.0, 1.0 / half.cos()] } else { [side * half.sin(), half.cos()] };
+            [side * along * half.cos() + height * out[0], -along * half.sin() + height * out[1], p[2]]
+        });
+        let points = points.collect();
+        mesh.set_points(points);
+        FvMesh::new(mesh)
+    }
+
+    #[test]
+    fn hbya_goes_along_no_layer_in_the_cells_at_a_sharp_edge() {
+        // (by how much the wall turns, whether another wall lies on the thin rows, and how many of them are at the edge)
+        for (turn, lid, rows) in [(90.0, false, 8), (65.0, false, 8), (60.0, false, 0), (20.0, false, 0), (-90.0, false, 0), (90.0, true, 4), (-90.0, true, 4)] {
+            let m = round_an_edge(turn, lid);
+            let layers = BentLayers::find(&m).unwrap();
+            for c in 0..m.n_cells() {
+                let (column, row) = (c % 16, c / 16);
+                let beside = (7..9).contains(&column) && row < 8;
+                assert_eq!(layers.holds(c), beside, "the wall turns by {turn}, column {column}, row {row}");
+                // between two walls that go round a corner together the edge belongs to the one that stands out, and the rows nearest to that
+                let edge = beside && if turn > 0.0 { row < rows } else { row >= 8 - rows };
+                assert_eq!(beside && !layers.leads(c), edge, "the wall turns by {turn}, another on top {lid}, column {column}, row {row}");
+            }
         }
     }
 

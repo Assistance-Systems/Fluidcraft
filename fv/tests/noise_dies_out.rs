@@ -20,6 +20,9 @@
 //! - **Thin wedges that meet at an axis**, wide and narrow ones in turn. Where cells are thin across the faces between them, the usual weights feed noise even
 //!   if every other one is only half as wide again as those beside it (`simple/coefficient.rs`). 0.14.0: 10^4 times as much with a relaxation of 0.6 where every
 //!   other one is nine times as wide.
+//!   And all alike, but many: what the pressure on the wide sides of a wedge does to the fluid in it is more than what it does to the fluxes through them, by a third and
+//!   more (`grad/layers.rs`). With 96 round the axis friction holds that down, with 288 it does not. 0.14.0 pushed every cell by the slope of the pressure in it,
+//!   and the noise died out.
 //! - **A zone whose frame turns, in still air.** The frame's force turns what the air does round, and an iteration that took it from where it started ended further out
 //!   (`mrf.rs`). This one grew on plain boxes too. 0.14.0: 10^9 to 10^12 times as much on boxes and bricks, whatever the relaxation.
 
@@ -110,7 +113,7 @@ fn tank(around: usize, wide: f64) -> PolyMesh {
 
 #[test]
 fn noise_dies_out_between_wedges_that_meet_at_an_axis() {
-    for (around, wide) in [(96, 1.5), (96, 2.5), (24, 9.0)] {
+    for (around, wide) in [(96, 1.5), (96, 2.5), (24, 9.0), (288, 1.0), (576, 1.0)] {
         for alpha_u in [0.3, 0.6, 0.9] {
             dies_out(at_rest(tank(around, wide), 1e-4, alpha_u), &format!("{around} wedges, every other one {wide} times as wide as those beside it"));
         }

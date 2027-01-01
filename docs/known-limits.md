@@ -132,8 +132,8 @@ have to find them by trial. Each one is checked against the code or the docs of 
   all three blades on the same cells when it had 19 288 of them, and 0.5 % more when it had 69 648
   ([VALIDATION.md](../VALIDATION.md#rotating-parts)). Run a sector from 0.13.0 again if its grid is coarse.
 * Round a sharp edge the drag depends on cells far smaller than those of an automated mesh, since a thin layer
-  of slow air at the wall decides where the stream leaves it. A turbulent stream up a ramp pushes on it with 18 %
-  too little force at 30°, 15 % too little at 45°, 3 % too little at 60° and 10 % too much at 20°, against cells
+  of slow air at the wall decides where the stream leaves it. A turbulent stream up a ramp pushes on it with 19 %
+  too little force at 30°, 12 % too little at 45°, 10 % too little at 75° and 9 % too much at 20°, against cells
   that resolve that layer (a ramp 1 m high on cells of 0.125 m, against 0.02 mm at the wall and 0.2 mm along it). Up to
   0.14.0 the ramps of 30° and 45° had 28 and 37 % too little. A plate square to the stream is within 1 % with 16 cells
   in its height, and has 4 % too little with eight.
@@ -141,6 +141,9 @@ have to find them by trial. Each one is checked against the code or the docs of 
   a far heavier one), are followed in time on every usual cell. Small disturbances still grow in tetrahedra far out of shape
   where one fluid is a thousand times as heavy as the other and friction is strong (up to 90 times in twenty steps; 0.14.0
   lost such a run in less than forty). Take shorter time steps or a mesh of boxes if a run like that gets restless.
+* A gas in a vessel that is shut tight keeps its mass in a run in time: its pressure rises when it is warmed or more is blown
+  in. Reports and pictures do not show that rise, and what it warms the gas by is left out, so air warms by 1 °C where
+  it should warm by 1.4 °C. A steady run has no mass to go by and keeps the pressure at its reference.
 * [Actuator lines](models/actuator-line.md) give a rotor too much power as long as the cells are
   large beside its blades. The force is spread over two cells, and the tip vortices it leaves slow
   the air at the tips too little: 18 % too much for a model wind turbine at its design point with 8

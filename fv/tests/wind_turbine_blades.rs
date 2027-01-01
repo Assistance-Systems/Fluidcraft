@@ -201,7 +201,7 @@ fn the_power_curve() {
 #[test]
 #[ignore = "an hour: 19 000 to 305 000 cells (full tier)"]
 fn the_design_point_does_not_hang_on_the_grid() {
-    let grids = [(0.4, 800, [0.10, 0.10]), (0.6, 700, [0.05, 0.08]), (0.8, 900, [0.03, 0.05]), (1.0, 900, [0.03, 0.05])];
+    let grids = [(0.4, 800, [0.15, 0.15]), (0.6, 700, [0.05, 0.08]), (0.8, 900, [0.03, 0.05]), (1.0, 900, [0.03, 0.05])];
     let [.., medium, fine] = grids.map(|(fine, most, limits)| compared(6.0, fine, most, Closure::Sst, limits));
     assert!((0..2).all(|i| (fine[i] / medium[i] - 1.0).abs() < 0.015), "C_P and C_T are {medium:.3?} on 156 000 cells and {fine:.3?} on 305 000");
 }

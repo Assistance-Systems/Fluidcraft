@@ -41,5 +41,5 @@
 #     experiment's turbulence; a bound this loose is a guard, not a claim
 #   NOT asserted: the shells above j = 8, which are 35 to 213 % high (the pile-up), and the comparison with the experiment's total energy (it includes scales the
 #     box does not resolve)
-# Full run, 64^3 (workstation, not run yet): finite fields, the energy never grows, shells 1-3 within TOL_LARGE_SCALES. Its error bounds are
-#   to be set from its first measured result, with the reason written here, before the case can be called validated.
+# Full run, 64^3: finite fields, the energy never grows, shells 1-3 within TOL_LARGE_SCALES (18.3 %: WALE at station 171). Error bounds of its own are
+#   to be set, with the reason written here, before the case can be called validated.

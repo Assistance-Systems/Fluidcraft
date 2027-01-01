@@ -28,6 +28,7 @@ use crate::grad::jumps::{less_steep, slopes_of_pressure, Jumps};
 use crate::grad::walls::{leaning_cells, LeaningCells, Side};
 use crate::matrix::LduMatrix;
 use crate::ops::{self, Convection};
+use crate::periodic::For;
 use crate::solve::{self, Controls};
 use crate::turbulence::{Inflow, Model, TurbBc, Turbulence, WallTreatment};
 use crate::CellConstraint;
@@ -66,6 +67,8 @@ use coefficient::{mean_by_mass, mean_by_way, owners_part, without_the_change};
 /// Bodies in the flow that hold it back: filters, nets, plants.
 mod resistance;
 use resistance::{Held, Resistance};
+/// A fluid whose density changes, in a box that nothing lets out.
+mod sealed;
 /// The pressure on walls and symmetry planes.
 pub(crate) mod walls;
 use walls::{BesideSides, ClosedSides};
@@ -909,7 +912,7 @@ impl Simple {
     /// many of its thicknesses: what the pressure changes across the layers makes slopes along them, one way in one iteration and the
     /// other way in the next. Two narrow cells at the front edge of a wing swapped their shares of what the wide cell beside them
     /// sends out, by 6 m/s in every iteration, for as long as the run went on. All slopes are made along the layer in these cells, and through
-    /// their sides the way goes along it too.
+    /// their sides the way goes along it too. Not so in the cells at a sharp edge, where the stream leaves the wall.
     ///
     /// A velocity (no `hbya`) has its own slopes everywhere. On those faces they are held, as those of the parts are, in cells that overreach beside a much
     /// thinner one ([`FvMesh::kept_slopes`]).
@@ -949,13 +952,13 @@ impl Simple {
         let apart = m.has_few_sided_cells() || m.bent_layers().is_some();
         let mut held = (apart && (parts.is_some() || m.kept_slopes().is_some())).then(|| {
             let mut g = grads.clone();
-            crate::periodic::slopes_to_faces(m, &comps, &mut g, self.dims, true);
+            crate::periodic::slopes_to_faces(m, &comps, &mut g, self.dims, For::HeldFaces);
             match parts {
                 Some(p) => p.slopes(g, self.dims),
                 None => g,
             }
         });
-        crate::periodic::slopes_to_faces(m, &comps, &mut grads, self.dims, false);
+        crate::periodic::slopes_to_faces(m, &comps, &mut grads, self.dims, For::Faces);
         if let Some(steepness) = self.jumps().and_then(|j| j.steepness(m)) {
             grads.iter_mut().chain(held.iter_mut().flatten()).for_each(|g| *g = less_steep(g, &steepness));
         }
@@ -992,7 +995,7 @@ impl Simple {
                     // the face as it sees it, turned into the owner's frame
                     return dot(crate::periodic::face_vector(m, f, v, grads, dims), sf[f]);
                 }
-                let (xp, xn) = (m.way(f, p, sub(fc[f], cc[p])), m.way(f, n, sub(fc[f], cc[n])));
+                let (xp, xn) = (m.way_of_hbya(f, p, sub(fc[f], cc[p])), m.way_of_hbya(f, n, sub(fc[f], cc[n])));
                 let mut vf = [0.0; 3];
                 for i in 0..dims {
                     vf[i] = w * (v[i][p] + dot(grads[i][p], xp)) + (1.0 - w) * (v[i][n] + dot(grads[i][n], xn));
@@ -1124,6 +1127,8 @@ impl Simple {
             let frozen: Option<Vec<bool>> = self.constraint.as_ref().map(|k| k.frozen().to_vec());
             return self.transport([0.0; 3], 0.0, frozen);
         }
+        // (the first round of a step: the density is that of the step before)
+        self.keep_the_mass();
         let inflows = self.breathe();
         self.adjust_outlet_targets();
         let mut src = self.prepare_sources();
@@ -1272,7 +1277,7 @@ impl Simple {
                 }
                 None => gus.clone(),
             };
-            crate::periodic::slopes_to_faces(m, &self.u, &mut g, self.dims, true);
+            crate::periodic::slopes_to_faces(m, &self.u, &mut g, self.dims, For::HeldFaces);
             g
         });
         // a scheme that weighs the slopes against the change from cell to cell weighs the whole velocity, not each component by itself
@@ -1285,7 +1290,7 @@ impl Simple {
             // (none of them held back first: the scheme never goes beyond the value half way to the next cell, and holds the slopes back itself. Held back twice, 40 to
             // 80 cells of a mesh round a turned cross went up and down by more than 0.5 m/s in every iteration, in a wind of 30 m/s)
             let mut g = turned.as_ref().or(to_faces.as_ref()).unwrap_or(&gus).clone();
-            crate::periodic::slopes_to_faces(m, &self.u, &mut g, self.dims, false);
+            crate::periodic::slopes_to_faces(m, &self.u, &mut g, self.dims, For::Scheme);
             ops::velocity_shares(m, &conv_flux, &self.u, &g[..self.dims], st.convection)
         });
         for i in 0..3 {
@@ -1450,7 +1455,7 @@ impl Simple {
         let inertia = self.inertia();
         let held = resistance.as_ref().map(|r| r.held(m, &most, keeps, inertia.as_deref()));
         let parts = latest.map(|latest| {
-            crate::periodic::slopes_to_faces(m, &self.u, &mut gs, self.dims, true);
+            crate::periodic::slopes_to_faces(m, &self.u, &mut gs, self.dims, For::HeldFaces);
             // what comes in from outside brings its own velocity, as what comes from the neighbours does
             let mut brought = h1.clone();
             for f in m.n_internal()..m.mesh.n_faces() {
@@ -1765,6 +1770,8 @@ impl Simple {
         // 7. Variable density: the density follows the new temperature and composition.
         let relax = self.density.as_ref().map_or(1.0, |d| d.relax);
         self.take_density(if self.transient.is_some() { 1.0 } else { relax }, INFLOW_FOLLOWS);
+        // (in a closed box its level is that of the mass there)
+        self.keep_the_mass();
         let m = &self.m;
         let div = ops::divergence(m, &self.flux);
         let total: f64 = self.flux.iter().map(|f| f.abs()).sum::<f64>() * 0.5 + 1e-300;

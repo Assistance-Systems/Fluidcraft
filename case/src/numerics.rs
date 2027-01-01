@@ -629,10 +629,10 @@ impl FvNumerics {
                 Resolved::auto(
                     60.0,
                     "fv.robust_start",
-                    "a steady run limits the convection gradient (towards first-order upwinding where the flow is steep) for its first 60 iterations, until the flow has settled from its start; then it runs on to the more accurate unlimited solution (a mesh of tetrahedra keeps the limiter for the whole run, in time too: without it a disturbance grew upstream after about 300 iterations)",
+                    "a steady run without a turbulence model limits the convection gradient (towards first-order upwinding where the flow is steep) for its first 60 iterations, until the flow has settled from its start; then it runs on to the more accurate unlimited solution (a mesh of tetrahedra keeps the limiter for the whole run, in time too: without it a disturbance grew upstream after about 300 iterations). With a turbulence model the velocity's scheme (limited linear) limits itself in every iteration, and needs no such start",
                     vec![],
                 ),
-                steady,
+                steady && !shape.turbulence && self.momentum_convection != Some(Order::First),
                 Kind::Count,
             ),
             "pressure_tolerance" => (
@@ -797,7 +797,12 @@ mod tests {
         // what rises where it is warm does not take the temperature all the way at once
         let warm = RunShape { heat: true, buoyant: true, ..steady };
         assert_eq!(n.row("energy_relaxation", warm).map(|r| (r.value.value, r.used)), Some((0.9, true)));
-        assert!(!n.row("start_iterations", RunShape { transient: true, ..steady }).unwrap().used);
+        // and it limits linear upwind's slopes: the scheme of a run with a turbulence model holds its own back, and upwind has none
+        let laminar = RunShape::default();
+        assert!(n.row("start_iterations", laminar).unwrap().used && !n.row("start_iterations", steady).unwrap().used);
+        assert!(!n.row("start_iterations", RunShape { transient: true, ..laminar }).unwrap().used);
+        let first = FvNumerics { momentum_convection: Some(Order::First), ..FvNumerics::default() };
+        assert!(!first.row("start_iterations", laminar).unwrap().used);
         n.set("momentum_relaxation", Some(0.4)).unwrap();
         n.set("mesh_correction_passes", Some(2.0)).unwrap();
         let r = n.row("momentum_relaxation", steady).unwrap();

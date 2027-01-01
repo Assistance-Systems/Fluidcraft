@@ -27,6 +27,8 @@
 //! ```
 //!
 //! with ∂r/∂t from the latest temperature and composition and no compressibility (∂ρ/∂p) term.
+//! In a part of the mesh that nothing lets out the pressure of the law is not fixed: in a run in time
+//! it is the one at which the part has its mass (`simple/sealed.rs`).
 //! After the scalars are solved the density follows them (under-relaxed in steady runs).
 //!
 //! Buoyancy and pressure are balanced on the faces: the body force (r − 1) g enters the face

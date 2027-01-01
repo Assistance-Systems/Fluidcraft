@@ -567,12 +567,12 @@ peak drag within 1 %, peak lift within 5 %, Strouhal number within 3 %).
 
 | Input h and cell count | Δt | Courant number (max) | max C_D | max C_L | St |
 |---|---|---|---|---|---|
-| 0.01 (D/10), 2 808 cells | 0.01 | 4.8 | 3.2209 | 0.9511 | 0.2951 |
+| 0.01 (D/10), 2 808 cells | 0.01 | 4.8 | 3.2210 | 0.9658 | 0.2945 |
 | 0.005 (D/20), 11 119 cells | 0.005 | about 5 | 3.2218 | 0.9782 | 0.3006 |
 | Schäfer & Turek (1996) band | | | 3.22–3.24 | 0.99–1.01 | 0.295–0.305 |
 
-The D/10 row was measured again on 2026-12-03 (max C_D read 3.2065 and max C_L 0.9502 on
-2026-11-28); the D/20 row is the example run of 2026-11-28.
+The D/10 row was measured again on 2027-01-01, with the pressure's push taken through the faces of
+each cell (max C_L read 0.9511 and St 0.2951 before); the D/20 row is the example run of 2026-11-28.
 
 At D/20 the peak drag and the Strouhal number are inside the benchmark band and the peak
 lift is 1.2 % below it, on a mesh with a quarter of the cells per diameter the LBM solver
@@ -590,7 +590,7 @@ there (drag changes by 2.5e-4 at Courant numbers up to 4.8).
 Small flows whose answer is known, on the four shapes of cells that a mesher makes, each set up with the numbers that the program itself
 uses. They were made to find what the solver got wrong on cells that are not boxes, and where thin and thick cells meet: until version 0.14.0
 what pushes a cell was worked out from the slope of the pressure in it, and not from the pressure on its faces. All of them are tests with
-limits close to the numbers here (`flows_with_an_answer.rs`, `turned_by_walls.rs`, `moving.rs`).
+limits close to the numbers here (`flows_with_an_answer.rs`, `turned_by_walls.rs`, `moving.rs`, `sealed_box.rs`).
 
 | Flow, and what is compared | Cells | 0.14.0 | Now |
 |---|---|---|---|
@@ -618,6 +618,11 @@ limits close to the numbers here (`flows_with_an_answer.rs`, `turned_by_walls.rs
 | | prisms | 0.24, 0.19 | 0.055, 0.030 |
 | | tetrahedra | 0.32, 0.31 | 0.056, 0.024 |
 | | polyhedra | 0.14, 0.070 | 0.18, 0.075 |
+| **Air blown into a duct with a closed end**, 1 m long, at 1 m/s for 0.2 s: the mass that it should have taken and has not, and the speed along it is off by, at the most (m/s) | boxes | 9.1 %, 3.4 | 0.0 %, 0.06 |
+| | prisms | 9.1 %, 4.6 | 0.0 %, 0.13 |
+| | tetrahedra | 9.1 %, 7.8 | 0.0 %, 0.19 |
+| | polyhedra | 9.1 %, 1.9 | 0.0 %, 0.10 |
+| **Air that is warmed evenly in a closed box**, by 0.1 K a second: how fast it goes (right: not at all) | boxes, prisms, tetrahedra, polyhedra | 5, 5, 10, 2 mm/s | less than 0.0001 mm/s |
 | **Ramp** of 45°, 1 m high, in a stream at a Reynolds number of 10⁶, 8 cells in its height: the drag coefficient by pressure (0.74 to 0.75 with the friction layer resolved) | boxes, thin layers | 0.47 | 0.66 |
 
 The errors are roots of the mean square. On boxes and polyhedra the pressure of very thick oil on a wall is less exact than it was on the same
@@ -986,6 +991,9 @@ changes C_f by less than 1e-6. Case files:
 | CFL3D on TMR's 69 × 49 grid | | | 0.002651 | −2.35 % |
 | CFL3D on TMR's 137 × 97 grid | | | 0.002691 | −0.87 % |
 
+Three of these rows were run again on 2027-01-01, with the solver's new rules for the pressure's push:
+0.002642 at y+ 1 (low y+ and all y+) and 0.002699 at y+ 0.25, 0.04 to 0.08 % more than in the table.
+
 On TMR's layout the boundary layer turns turbulent at the leading edge by itself, and the offset
 to CFL3D is the same all along the plate (−2.8 ± 0.1 % from x = 0.25 to 1.5 at y+ 1). It comes
 from the buffer layer, as for SST: with the first cell at y+ 1 (four cells below y+ 10), ω is
@@ -1206,9 +1214,9 @@ Stanton number St = q/(U ΔT) on the plate:
 | Resolved sublayer, y+ ≈ 1 (80 cells) | 0.5 (2.5·10⁶) | 1.7875·10⁻³ | +3.4 % | +4.5 % |
 | | 0.97 (4.85·10⁶) | 1.6189·10⁻³ | +6.9 % | +4.3 % |
 | | 1.5 (7.5·10⁶) | 1.5204·10⁻³ | +9.5 % | +4.1 % |
-| Wall function, y+ ≈ 40 (30 cells) | 0.5 | 1.7408·10⁻³ | +0.7 % | −0.7 % |
-| | 0.97 | 1.5633·10⁻³ | +3.2 % | −0.7 % |
-| | 1.5 | 1.4648·10⁻³ | +5.5 % | −0.7 % |
+| Wall function, y+ ≈ 40 (30 cells) | 0.5 | 1.7414·10⁻³ | +0.7 % | −0.4 % |
+| | 0.97 | 1.5644·10⁻³ | +3.3 % | −0.5 % |
+| | 1.5 | 1.4657·10⁻³ | +5.6 % | −0.6 % |
 
 The Stanton numbers are 3 to 7 % above the correlation up to its stated range (Re_x 5·10⁶), with the
 sublayer resolved, and 1 to 3 % with the wall function; the difference grows downstream with
@@ -1220,7 +1228,7 @@ above). The friction is TMR's now (−0.4 % at x = 0.97), which is 2.9 % above t
 friction that the correlation rests on at x = 0.97 and 5.2 % above it at x = 1.5, so the heat
 transfer that follows the friction is further from the correlation; against Reynolds' analogy
 with the run's own friction it is where it was. With the wall function the
-heat flux follows Reynolds' analogy to 0.7 %. With the sublayer resolved it is 4.1–4.5 %
+heat flux follows Reynolds' analogy to 0.6 %. With the sublayer resolved it is 4.1–4.5 %
 above the analogy: the molecular Prandtl number then sets the conductive sublayer, which the
 Pr^0.4 factor only approximates. The flow converges to round-off; the temperature residual
 levels off near 10⁻⁵ from a few dozen cells at the edge of the thermal layer (T < 10⁻³, the
@@ -1840,19 +1848,27 @@ A gas that moves at a few thousandths of the speed of sound must be the incompre
 |---|---|---|
 | DFG 2D-1, Re 20, coarse mesh, Mach 0.0009 at the peak of the inlet profile (steady) | drag 1.0·10⁻⁶, pressure difference 1.1·10⁻⁶ | C_D 5.5790 against 5.5795: −0.01 %; Δp 0.11768 against 0.11752: +0.14 % |
 | Lid-driven cavity, Re 100, 32 × 32, lid at Mach 0.003, walls isothermal (steady) | centre-line speed 2.6·10⁻⁷ | (the incompressible solver's own agreement with Ghia et al., in `fv-cavity-re100`) |
-| DFG 2D-2, Re 100, Mach 0.0043 at the peak, started at once, to 8 s (BDF2) | max C_D +0.002 %, max C_L +0.004 %, Strouhal number +0.000 %, the same 7 periods | max C_D 3.2209 against 3.2200: +0.03 %; max C_L 0.9511 against 0.9859: −3.5 %; St 0.2951 against 0.30188: −2.3 % (the incompressible solver's own errors on this coarse mesh) |
+| DFG 2D-2, Re 100, Mach 0.0043 at the peak, started at once, to 8 s (BDF2) | max C_D +0.002 %, max C_L +0.003 %, Strouhal number +0.000 %, the same 7 periods | max C_D 3.2210 against 3.2200: +0.03 %; max C_L 0.9658 against 0.9859: −2.0 %; St 0.2945 against 0.30188: −2.4 % (the incompressible solver's own errors on this coarse mesh) |
 
-At higher speeds the gas should differ from the incompressible fluid by the compressibility, and a first-order law says how much: the difference grows as the square of the Mach number. The same vortex street at 20 and 70 times the speed (Mach 0.06 and 0.2 at the mean speed of the inlet, 0.09 and 0.3 at its peak; the kinematic viscosity raised in step, so that the Reynolds number stays 100), the inlet's speed rising over 6 s of the incompressible flow's time (0.3 s and 0.09 s of the gas's, at least eight times the time a sound wave takes to cross the channel), to 14 s:
+At higher speeds the gas should differ from the incompressible fluid by the compressibility, and a law says how much: the difference grows as the square of the Mach number, with a smaller part that grows as its fourth power. The same vortex street at 20 and 70 times the speed (Mach 0.06 and 0.2 at the mean speed of the inlet, 0.09 and 0.3 at its peak; the kinematic viscosity raised in step, so that the Reynolds number stays 100), the inlet's speed rising over 6 s of the incompressible flow's time (0.3 s and 0.09 s of the gas's, at least eight times the time a sound wave takes to cross the channel), to 14 s:
 
 | | Incompressible | Gas, Mach 0.06 | Gas, Mach 0.2 |
 |---|---|---|---|
-| max C_D | 3.2209 | 3.2538 (+1.02 %) | 3.6133 (+12.18 %) |
-| max C_L | 0.9511 | 0.9673 (+1.70 %) | 1.1408 (+19.94 %) |
-| Strouhal number | 0.2951 | 0.2954 (+0.125 %) | 0.2985 (+1.16 %) |
+| max C_D | 3.2211 | 3.2490 (+0.87 %) | 3.6172 (+12.30 %) |
+| max C_L | 0.9647 | 0.9806 (+1.65 %) | 1.1549 (+19.72 %) |
+| Strouhal number | 0.2945 | 0.2948 (+0.103 %) | 0.2979 (+1.17 %) |
 | periods in the last third | 13 | 13 | 13 |
-| outer iterations per step | 9.4 | 10.6 | 11.1 |
+| outer iterations per step | 8.7 | 8.6 | 8.3 |
 
-The rise of the drag at Mach 0.2 is 11.9 times that at Mach 0.06 and the rise of the lift 11.7 times, for the 12.25 of the square of the speed ratio (3.5), so the gas differs from the incompressible fluid by a compressibility that grows as M² and by nothing else: a resonance between the shedding and the sound waves of the channel would break the law. There are no published values at these Mach numbers; the test asks for the same number of periods, the Strouhal number within 0.5 % and 2 %, the forces' rise between 8 and 17 % (drag) and 14 and 26 % (lift) at Mach 0.2, and the square law to 15 %.
+The rise of the lift at Mach 0.2 is 12.0 times that at Mach 0.06 and the rise of the drag 14.2 times, for the 12.25 of the square of the speed ratio (3.5). What the drag has over the square is the next term of the series, which two more speeds show:
+
+| Times the incompressible flow's speed (Mach number) | 10 (0.03) | 20 (0.06) | 40 (0.12) | 70 (0.2) |
+|---|---|---|---|---|
+| Rise of max C_D | 0.214 % | 0.865 % | 3.598 % | 12.296 % |
+| a M² + b M⁴, with a and b from the two slowest | 0.214 % | 0.865 % | 3.609 % | 12.308 % |
+| Rise of the mean C_D | 0.194 % | 0.794 % | 3.27 % | |
+
+The fourth power comes to 18 % of the square at Mach 0.2. So the gas differs from the incompressible fluid by its compressibility and by nothing else: a resonance between the shedding and the sound waves of the channel would break the law. There are no published values at these Mach numbers; the test asks for the same number of periods, the Strouhal number within 0.5 % and 2 %, the forces' rise between 8 and 17 % (drag) and 14 and 26 % (lift) at Mach 0.2, the square law to 15 % for the lift, and for the drag a ratio between 0.95 and 1.25 times the square's, the fourth power being in it. Before 2027-01-01 the drag rose by 1.02 % at Mach 0.06, which lay 0.15 points off this law, and the test held the drag to 15 % of the square alone.
 
 **A start at once rings the channel.** The same street started at once at Mach 0.2 has forces 37 and 45 % too high: a jump of the inlet's speed by 70 m/s is a pressure wave of about 30 kPa, which the inlet and the outlet reflect and nothing damps in a run of this length. The solver has no non-reflecting boundary yet, so a case of this kind has to raise the speed of its inlet over a few sound crossings of the domain, as the runs above do. Status: validated (the limit and the published values it inherits); the two faster streets have no published value and are checked by the law.
 
@@ -3289,7 +3305,8 @@ with the same model (0.729 and 0.075 with the bounded central part it had before
 What even plain central differencing loses is the coupling of pressure and velocity, and up to 0.13.0 it lost more the longer the time step was. What the flow
 through a face has over the interpolated velocity takes energy from eddies of a few cells while it lasts, and it lasted ten steps, however long they were. Since
 2026-12-25 it lasts for a twentieth of the time the flow takes through a cell (`Simple::old_share`). The share of the exact energy that the vortex keeps, and WALE's
-resolved energy over the measured at station 98 in the box of the next section (Courant numbers in brackets):
+resolved energy over the measured at station 98 in the box of the next section (Courant numbers in brackets; the box with the first half of the subgrid stress only,
+as the solver had it up to 2026-12-30):
 
 | Time step | Vortex at rest | Carried along at its own speed | Box of the next section |
 |---|---|---|---|
@@ -3298,6 +3315,7 @@ resolved energy over the measured at station 98 in the box of the next section (
 | As an LES takes it | 0.875, now 0.948 (0.12) | 0.888, now 0.943 (0.25) | 1.289, now 1.358 (0.41) |
 
 So the box holds more energy than it did, though it held too much already: that is what the run goes to with shorter steps, and the rest is the subgrid model's part.
+With the whole subgrid stress it holds 1.407 in the longest of the three steps (next section).
 
 ### LES of decaying isotropic turbulence: Comte-Bellot & Corrsin (`fv-les-decaying-isotropic`, partial)
 
@@ -3306,16 +3324,18 @@ file of the University of Utah Turbulence Generator, agree with a second file of
 paper's own table was not readable here). The LES (periodic box of 11 M, air, 32³ cells, WALE C_w 0.325 and Smagorinsky C_s 0.17, plain central convection, BDF2 at M/U0, about 0.4 s a step)
 starts at station 42 from a random solenoidal field with the measured shell spectrum (spectral synthesis, fixed seed, the solver's own projection: divergence 2 → 4e-12 1/s, energy −0.6 %),
 runs the time t = x/U0 to the later stations and is compared below the box's cut-off (1.74 1/cm). Resolved energy over the measured energy below the same wavenumber, stations 98 / 171
-(WALE | Smagorinsky): shells 1–3 (k < 0.39 1/cm) 0.950 / 0.680 | 0.973 / 0.760; shells 1–8 (k < 0.96 1/cm) 1.130 / 0.807 | 1.125 / 0.898; all 15 resolved shells 1.358 / 1.160 | 1.241 / 1.071;
-decay 98 → 171 14.6 % | 13.7 % too fast; single shells 2–8 within 51 / 37 % | 37 / 26 %, shells 9–15 up to 134 / 190 % | 69 / 80 % high. The result does not depend on the seed or the time step (about 1 %).
+(WALE | Smagorinsky): shells 1–3 (k < 0.39 1/cm) 0.955 / 0.681 | 0.969 / 0.756; shells 1–8 (k < 0.96 1/cm) 1.152 / 0.815 | 1.115 / 0.890; all 15 resolved shells 1.407 / 1.208 | 1.225 / 1.054;
+decay 98 → 171 14.1 % | 14.0 % too fast; single shells 2–8 within 57 / 37 % | 35 / 27 %, shells 9–15 up to 150 / 213 % | 65 / 74 % high. The result does not depend on the seed or the time step (about 1 %).
+**Changed on 2026-12-30:** the solver takes the whole subgrid stress, ν_t(∇u + ∇uᵀ), and not the first half of it alone. WALE has most of its eddy viscosity where the fluid turns more than it stretches, and there the
+whole takes less energy than the half: 1.358 times the measured energy over all shells became 1.407. Smagorinsky's follows the stretching and takes a little more (1.241 became 1.225). The bound of a single shell went from 55 to 61 %.
 **Changed on 2026-12-25:** the coupling of pressure and velocity takes less from the smallest eddies (the table above), so all shells hold 5 to 8 % more energy than in 0.13.0, and their bound went from 35 to 42 %.
 **Changed on 2026-12-18:** LES took plain central differencing (it had the bounded central scheme, which gave energy 0.898 / 0.915 over all shells, 1.050 / 0.969 for the shells 1–3, 1.078 / 1.105 for 1–8, decay +1.9 %), and the
-bounds of the quick run were moved out with it (shells 1–3 from 10 to 40 %, 1–8 from 15 to 30 %, all shells from 20 to 35 %, the decay from 6 to 25 %; the single-shell bound stays at 55 %); the reason is that the bounded scheme drains eddies
+bounds of the quick run were moved out with it (shells 1–3 from 10 to 40 %, 1–8 from 15 to 30 %, all shells from 20 to 35 %, the decay from 6 to 25 %; the single-shell bound stayed at 55 % then); the reason is that the bounded scheme drains eddies
 by the speed of the mean flow (it fails the exact translating-vortex test, and a channel at Re_τ 395 ran 69 % too fast with it), and this box has no mean flow, so there its dissipation had been standing in for a subgrid model that is
 too weak on 32³ cells; the scheme alone gives 1.717 / 1.729 and the shells 1–3 at 0.920 / 0.520. All eight variants of the run are in the case's README. **Partial**: the energy-containing
-shells and the decay are within 32 %, the spectrum near the cut-off piles up and single shells do not match. **The 64³ run was made** (WALE, plain central differencing, 258 steps of M/(2 U0), Courant number 0.45, again on 2026-12-25, 22 minutes on one core):
-the pile-up in the range the 32³ box resolves is gone (the shells 9–15 hold 0.96 to 1.19 times the measured energy at station 98, against 1.7 to 2.3), the shells 1–3 are 1.2 % high at station 98 and 17.8 % low at 171, the shells 1–8 8.0 % and 29.6 % low, all resolved
-shells (below 3.54 1/cm) 9.7 % high and 18.1 % low (5.4 and 19.2 % before that day's change); the shells next to its cut-off still hold 1.2 to 2.1 times the measured energy, the shells 6–15 are 23 to 50 % low at station 171, and the decay 98 → 171 is 25.3 % too fast (0.382 against 0.512): the grid helps the spectrum and not the decay, whose cause is not found. With Smagorinsky (C_s 0.17) the 64³ run gives the shells 1–3 4.9 % high and 12.0 % low, the shells 1–8 right and 13.8 % low, all resolved shells 4.9 % high and 11.7 % low, every single shell within 21 % (station 98) and 26 % (station 171), and the decay 98 → 171 15.8 % too fast (0.431 against 0.512): the same grid and scheme with the larger eddy viscosity (mean ν_t/ν 3.0 and 1.9 against WALE's 2.1 and 1.3) shows no pile-up, so the one of the WALE run is its weak eddy viscosity at the cut-off of this grid, not the scheme alone.
+shells and the decay are within 32 %, the spectrum near the cut-off piles up and single shells do not match. **The 64³ run was made** (WALE, plain central differencing, 258 steps of M/(2 U0), Courant number 0.45, again on 2027-01-01, 8 minutes on four cores):
+the pile-up in the range the 32³ box resolves is gone (the shells 9–15 hold 0.97 to 1.23 times the measured energy at station 98, against 1.8 to 2.5), the shells 1–3 are 0.8 % high at station 98 and 18.3 % low at 171, the shells 1–8 8.5 % and 31.1 % low, all resolved
+shells (below 3.54 1/cm) 12.8 % high and 17.0 % low; the shells next to its cut-off hold 1.3 to 2.3 times the measured energy, the shells 6–15 are 21 to 52 % low at station 171, and the decay 98 → 171 is 26.4 % too fast (0.376 against 0.512): the grid helps the spectrum and not the decay, whose cause is not found. With Smagorinsky (C_s 0.17) the 64³ run gives the shells 1–3 4.8 % high and 12.0 % low, the shells 1–8 right and 13.9 % low, all resolved shells 3.7 % high and 12.5 % low, every single shell within 18 % (station 98) and 25 % (station 171), and the decay 98 → 171 15.6 % too fast (0.432 against 0.512): the same grid and scheme with the larger eddy viscosity (mean ν_t/ν 2.9 and 1.8 against WALE's 2.2 and 1.3) shows no pile-up, so the one of the WALE run is its weak eddy viscosity at the cut-off of this grid, not the scheme alone.
 
 ### Viscous decay of a standing wave with scale-resolving models on (`vof-standing-wave-viscous-decay`, partial)
 
@@ -4291,7 +4311,7 @@ since.
 | Far-field noise | `acoustics-cylinder-revell` | Revell, Prydz & Hays (1977), Lockheed Report 28074 (NASA NAS1-14403) | Far-field spectrum and level of a cylinder at Re 89 000, M 0.2 | Not validated yet: data to be digitised |
 | Far-field noise | `acoustics-tandem-cylinders` | Lockard et al. (2007), AIAA 2007-3450 (NASA BART/QFF, BANC-I) | Far-field spectra of tandem cylinders | Not validated yet: data to be digitised |
 | Propeller disk | `fv-disk-channel` | Exact momentum balance (Rankine 1865, Froude 1889; Glauert 1947) | Pressure jump T/A and thrust of a disk filling a slip channel | **Verified** (pressure ahead of the disk within 1 %, the force on the fluid equal to the thrust to round-off) |
-| Propeller disk | `fv-disk-momentum-theory` | Momentum theory (Rankine 1865, Froude 1889, Glauert 1926; Burton et al. 2011) | Speed of the slipstream, speed through the disk and step in total pressure, for propellers up to C_T = 2 and turbines up to Betz' limit | **Verified** (10 cells along the radius: slipstream within 0.4 %, step in total pressure within 0.1 %, speed through the disk within 0.5 %, at Betz' limit 1.0 %) |
+| Propeller disk | `fv-disk-momentum-theory` | Momentum theory (Rankine 1865, Froude 1889, Glauert 1926; Burton et al. 2011) | Speed of the slipstream, speed through the disk and step in total pressure, for propellers up to C_T = 2 and turbines up to Betz' limit | **Verified** (10 cells along the radius: slipstream within 0.4 %, step in total pressure within 0.1 %, speed through the disk within 0.5 %, at Betz' limit 0.9 %) |
 | Propeller disk | `fv-disk-wake-lignarolo` | Lignarolo et al. (2016), stereo-PIV of a porous actuator disc | Wake deficit and spreading over the first 2.2 diameters | Not validated yet: data to be digitised |
 | Propeller disk | `kcs-self-propulsion-body-force` | Tokyo 2015 Workshop case 2.5 (Hino et al. 2021), KP505 curve (Çınar et al. 2025) | Self-propulsion rotation rate, KT, KQ, sinkage and trim of KCS | Not validated yet (free-surface runs now take the propeller disk) |
 | Cavitation | `vof-cavitation-head-form` | Rouse & McNown (1948), Iowa Studies in Engineering Bulletin 32 | Surface pressure coefficient and cavity length on a hemispherical head form at several σ | Not validated yet: data to be digitised |

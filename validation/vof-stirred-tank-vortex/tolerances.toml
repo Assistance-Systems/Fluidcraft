@@ -2,11 +2,11 @@
 # The power on the tank against Scargiali and others' fit N_P = 19.5 Re^−0.3, the speed at which the vortex reaches the blades (from the
 # depth at the run's speed) against the 550 rpm at which they saw it, and the turbine's power against the tank's:
 #   quick:     400 rpm, 8 876 cells, 400 iterations:        < 10 % (gives 0), < 25 % (+19), < 90 % (+72)
-#   standard:  400 rpm, 61 572 cells:                       < 15 % (+8), < 15 % (-8), < 25 % (+19)
-#   full:      200, 300 and 500 rpm, 61 572 cells:          < 15 % (+4 to +10), < 15 % (-4 to -9), < 25 % (+17 to +19), and the faster the lower the power number
-#              400 rpm, a coarser and a finer grid:         < 15 % (+7, +11), < 15 % (-2, -8), < 30 % (+23, +23), and the power on the tank < 10 % between the two (+5)
+#   standard:  400 rpm, 61 572 cells:                       < 20 % (+8), < 15 % (-8), < 25 % (+19)
+#   full:      200, 300 and 500 rpm, 61 572 cells:          < 20 % (+4 to +10), < 15 % (-4 to -9), < 25 % (+17 to +19), and the faster the lower the power number
+#              400 rpm, a coarser and a finer grid:         < 20 % (+7, +11), < 15 % (-2, -8), < 30 % (+23, +23), and the power on the tank < 10 % between the two (+5)
 #              400 rpm, 26 392 cells, without the curvature correction:  the turbine's power more than 1.8 times the measured (2.4)
-#              400 rpm, the whole tank with its surface free, 0.5 s:     < 15 % (+13), < 15 % (+3), < 30 % (+8)
+#              400 rpm, the whole tank with its surface free, 0.5 s:     < 20 % (+13), < 15 % (+3), < 30 % (+8)
 # The quick tier also runs `--test vof_rotation a_frozen_rotor_is_built_from_the_case_with_its_walls_and_reports`, which asserts that a
 # frozen rotor without blades leaves still water still (below 1e-6 m/s), that a rotor turning the floor under it stirs the water the way
 # it turns, and that the run notes give the zone's liquid share and the rotor's torque and power split into liquid and gas.

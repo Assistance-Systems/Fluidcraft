@@ -498,8 +498,8 @@ impl FvMesh {
         1.0 - self.weight[f]
     }
 
-    /// The thin cells with six faces or more, `None` on a mesh without any. The pressure pushes the fluid in them by its slope, and in the
-    /// others through their faces (`grad::through_faces`).
+    /// The thin cells with six faces or more, and the thin wedges that meet in an axis, `None` on a mesh without any. The pressure pushes the fluid in them by
+    /// its slope, and in the others through their faces (`grad::through_faces`).
     pub(crate) fn thin_boxes(&self) -> Option<&[bool]> {
         self.thin_boxes.get_or_init(|| grad::layers::thin_boxes(self)).as_deref()
     }
@@ -516,9 +516,9 @@ impl FvMesh {
     }
 
     /// Whether HbyA goes from the cell `c` to its face `f` by its parts (`simple::parts`): in cells with fewer than six faces, and through the sides of the
-    /// thin cells in a layer that bends.
+    /// thin cells in a layer that bends, but not beside a sharp edge.
     pub(crate) fn goes_by_parts(&self, f: usize, c: usize) -> bool {
-        self.mesh.cell_faces(c).len() < 6 || self.bent_layers().is_some_and(|l| l.has_side(self, f, c))
+        self.mesh.cell_faces(c).len() < 6 || self.bent_layers().is_some_and(|l| l.leads(c) && l.has_side(self, f, c))
     }
 
     /// Whether cell `c` is a thin cell of a layer that bends (`grad::layers`).
@@ -534,6 +534,16 @@ impl FvMesh {
         match self.bent_layers() {
             Some(l) => l.way(self, f, c, v),
             None => v,
+        }
+    }
+
+    /// The way that HbyA goes from the cell `c` to its inner face `f`, where `v` is the straight one: that of [`FvMesh::way`], but the straight one
+    /// in the cells at a sharp edge (`grad::layers`).
+    #[inline]
+    pub(crate) fn way_of_hbya(&self, f: usize, c: usize, v: V3) -> V3 {
+        match self.bent_layers() {
+            Some(l) if l.leads(c) => l.way(self, f, c, v),
+            _ => v,
         }
     }
 

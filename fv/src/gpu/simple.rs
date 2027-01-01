@@ -132,6 +132,7 @@ use super::viscosity::GpuViscosity;
 use super::Precision;
 use crate::amg::AmgSettings;
 use crate::ops::{ddt_coefficients, Convection, TimeScheme};
+use crate::periodic::For;
 use crate::simple::{LinearControls, Residuals, Settings, Simple, StepReport, Transient};
 use crate::solve::SolveInfo;
 #[allow(unused_imports)]
@@ -536,7 +537,7 @@ impl GpuSimple {
                 match &change {
                     // (a scheme that weighs them holds the slopes back itself)
                     Some(change) if i < dims => {
-                        let slopes = dev.to_faces(plan, &u[i], &gu, false, &gl)?;
+                        let slopes = dev.to_faces(plan, &u[i], &gu, For::Scheme, &gl)?;
                         dev.weigh_change(plan, i, &conv_flux, &u[i], slopes, change)?;
                     }
                     Some(_) => {}

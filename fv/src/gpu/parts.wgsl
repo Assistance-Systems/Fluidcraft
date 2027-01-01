@@ -168,7 +168,7 @@ fn by_parts(f: u32) -> bool {
     let a = own[f];
     let b = nbr[f];
     if (((mrk[a] | mrk[b]) & FEW_SIDES) != 0u) { return true; }
-    return p.i4 == 1u && (is_side(f, a) || is_side(f, b));
+    return p.i4 == 1u && ((leads(a) && is_side(f, a)) || (leads(b) && is_side(f, b)));
 }
 
 // What the slopes ie add to the flux through these faces, from the owner and from the neighbour, times the plane p.i1 of the cells' shares ia (p.i3 = 1:
@@ -186,8 +186,8 @@ fn k_parts_slopes(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_work
         var x = subv(fc_at(f), cc_at(a));
         var y = subv(fcv_at(f, b), cc_at(b));
         if (p.i4 == 1u) {
-            x = way_at(f, a, x);
-            y = way_at(f, b, y);
+            x = way_of_hbya(f, a, x);
+            y = way_of_hbya(f, b, y);
         }
         let s = sf_part(f, p.i0);
         mine = s * w * dotv(gr_at(a), x);

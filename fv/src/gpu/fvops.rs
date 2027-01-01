@@ -48,6 +48,7 @@ use super::mesh::GpuMesh;
 use super::work::{dispatch_dims, Fuse, Work};
 use crate::field::Bc;
 use crate::ops::{ddt_coefficients, Convection, TimeScheme};
+use crate::periodic::For;
 use crate::solve::{Controls, SolveInfo};
 use crate::{FvMesh, ScalarField};
 use fluidcraft_mesh::PatchKind;
@@ -909,7 +910,7 @@ impl FvDevice {
         } else {
             self.copy(plan, g, out)?;
         }
-        self.layer_slopes(plan, phi, out)
+        self.layer_slopes(plan, phi, For::Scheme, out)
     }
 
     /// [`grad::limited_for_convection`](crate::grad::limited_for_convection): [`FvDevice::for_convection`] with the gradient limited in every
@@ -919,7 +920,7 @@ impl FvDevice {
             return self.barth_jespersen(plan, phi, g, out);
         }
         self.limit_marked(plan, phi, g, [mark::LAYER, 0], out)?;
-        self.layer_slopes(plan, phi, out)
+        self.layer_slopes(plan, phi, For::Scheme, out)
     }
 
     /// [`grad::unlimited_for_convection`](crate::grad::unlimited_for_convection): [`FvDevice::for_convection`] without a limiter anywhere. On a
@@ -929,22 +930,21 @@ impl FvDevice {
             return Ok(false);
         }
         self.copy(plan, g, out)?;
-        self.layer_slopes(plan, phi, out)?;
+        self.layer_slopes(plan, phi, For::Scheme, out)?;
         Ok(true)
     }
 
-    /// `periodic::slopes_to_faces` of the processor: the gradient `g` of a component `phi` of the velocity as it takes it to the faces, with `hold` a part of
-    /// it in cells that overreach beside a much thinner one, and in the thin cells of layers that bend a slope of its own. In `out`, or `g` itself where there are no
-    /// such cells.
-    pub(super) fn to_faces<'a>(&self, plan: &mut Plan, phi: &GpuField, g: &'a GpuArray, hold: bool, out: &'a GpuArray) -> Result<&'a GpuArray, String> {
-        if let Some(kept) = self.geom.kept_slopes.as_ref().filter(|_| hold) {
+    /// `periodic::slopes_to_faces` of the processor: the gradient `g` of a component `phi` of the velocity as it is `meant`, a part of it in cells that overreach
+    /// beside a much thinner one, and in the thin cells of layers that bend a slope of its own. In `out`, or `g` itself where there are no such cells.
+    pub(super) fn to_faces<'a>(&self, plan: &mut Plan, phi: &GpuField, g: &'a GpuArray, meant: For, out: &'a GpuArray) -> Result<&'a GpuArray, String> {
+        if let Some(kept) = self.geom.kept_slopes.as_ref().filter(|_| meant == For::HeldFaces) {
             self.push(plan, self.op("k_kept_slopes", &[], &[(Ia, kept), (Ie, &g.buf), (Oa, &out.buf)], &[], &[], self.n_cells()))?;
         } else if self.geom.layers.is_none() {
             return Ok(g);
         } else {
             self.copy(plan, g, out)?;
         }
-        self.layer_slopes(plan, phi, out)?;
+        self.layer_slopes(plan, phi, meant, out)?;
         Ok(out)
     }
 
@@ -972,13 +972,13 @@ impl FvDevice {
     }
 
     /// Put the slopes of the thin cells of layers that bend in `out`, which has the least-squares gradient of `phi` there
-    /// (`grad::layers`). Nothing on a mesh without such layers.
-    fn layer_slopes(&self, plan: &mut Plan, phi: &GpuField, out: &GpuArray) -> Result<(), String> {
+    /// (`grad::layers`), but for the faces not in those at a sharp edge. Nothing on a mesh without such layers.
+    fn layer_slopes(&self, plan: &mut Plan, phi: &GpuField, meant: For, out: &GpuArray) -> Result<(), String> {
         if self.geom.layers.is_none() {
             return Ok(());
         }
         let io = [(Ia, &phi.cells.buf), (Ib, &phi.boundary.buf), (Ic, &phi.bc_table), (Oa, &out.buf)];
-        self.push(plan, self.op("k_layer_slope", &[Own, Nbr, Cst, Cfc, Fpat, Vol, Sf, Wt, Acr], &io, &[], &[], self.n_cells()))
+        self.push(plan, self.op("k_layer_slope", &[Own, Nbr, Cst, Cfc, Fpat, Vol, Sf, Wt, Acr], &io, &[], &[u32::from(meant != For::Scheme)], self.n_cells()))
     }
 
     // ---- faces ------------------------------------------------------------------------------------

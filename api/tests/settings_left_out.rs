@@ -542,6 +542,7 @@ const HARMLESS: &[Reason] = &[
     ("time step", Kind::steady, "a steady run has no time steps"),
     ("adaptive time steps", Kind::steady, "a steady run has no time steps"),
     ("start iterations", Kind::in_time, "they belong to a steady run"),
+    ("start iterations", |k| k == Turbulent, "the velocity's scheme with a turbulence model limits itself in every iteration"),
     ("start velocity", |k| k.steady() && k.density_based(), "a steady answer does not hang on its start"),
     ("start velocity by a formula", |k| k.steady() && k.density_based(), "a steady answer does not hang on its start"),
     ("start of the region", |k| k.steady() && k.density_based(), "a steady answer does not hang on its start"),

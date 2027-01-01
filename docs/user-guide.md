@@ -508,12 +508,12 @@ the flow, or *Second order (accurate)*), *Time discretization* of a run in time 
 *Turbulence* and *Energy under-relaxation* (the share of each iteration's change that is taken,
 above 0 and at most 1), *Mesh correction passes* (extra pressure corrections for a
 non-orthogonal mesh, 0 to 5) and *Robust start iterations* (the first iterations of a steady run
-limit the convection gradient until the flow has settled). Each is *Auto*, the solver's own value
+without a turbulence model limit the convection gradient until the flow has settled). Each is *Auto*, the solver's own value
 with its rule on hover (momentum 0.6 steady and 0.9 in time, pressure 1.0, turbulence 0.7,
 energy 1.0, one pass, 60 iterations), until you set it, which locks it; *Reset* hands it back. A
 row the run does not use is greyed with the reason (the turbulence values without a RANS
 model, the time discretization of a steady run, the energy relaxation without heat or in time,
-the robust start in time). The
+the robust start in time and with a turbulence model). The
 pressure-velocity coupling is shown, not chosen: SIMPLEC for steady runs, PIMPLE in time. A case
 that sets none runs exactly as before; the run's notes list what you set. When a steady run
 diverges, its message names the Momentum under-relaxation and its value, and Studio opens the row:

@@ -485,10 +485,13 @@ fn a_coarse_turbine_loads_its_rows_about_as_measured() {
     held(1, COARSE, 200, Closure::Sst, [0.2, 0.4, 0.4], 0.12, None);
 }
 
+/// The flow behind the rotor is not that of the finest grid yet: the stream along the axis at midspan is 8 to 11 % slower than the probe found it and leaves
+/// up to 2.4° farther from the axis, as on the coarse grid. On some computers it comes to rest like that after 400 iterations, on others it swings a little
+/// for 600. At the two other flows this grid has it within 3 %, and the finest at this flow within 1 % ([`the_design_flow_on_three_grids`]).
 #[test]
 #[ignore = "about ten minutes on four processors"]
 fn the_turbine_at_its_design_flow() {
-    held(1, MIDDLE, 600, Closure::Sst, [0.25, 0.35, 0.35], 0.08, Some([0.08, 2.5]));
+    held(1, MIDDLE, 600, Closure::Sst, [0.25, 0.35, 0.35], 0.08, Some([0.15, 3.5]));
 }
 
 /// The pressures follow the angle that each row is met with: the second vanes' stream comes 19 degrees off their own direction at 0.68 and 5
@@ -518,4 +521,5 @@ fn the_design_flow_on_three_grids() {
     for k in 0..3 {
         assert!((fine.force[k] / middle.force[k] - 1.0).abs() < 0.05, "{}: the force moves from {:.3} to {:.3}", NAMES[k], middle.force[k], fine.force[k]);
     }
+    assert!((fine.speed[1] - 1.0).abs() < 0.04 && fine.angle[1].abs() < 1.5, "behind the rotor: {:.3} of the measured speed, turned {:+.1} degrees", fine.speed[1], fine.angle[1]);
 }

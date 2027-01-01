@@ -54,8 +54,8 @@ pub fn noise(n: usize, seed: u64) -> Vec<f64> {
     (0..n).map(|_| next()).collect()
 }
 
-/// Meshes of every shape: even and distorted, flat cells, narrow and wide ones in turn, thin layers over a hill, a block with sharp edges on the floor, a
-/// 2D mesh with empty sides, and layers a ten thousandth as thick as the cells over them.
+/// Meshes of every shape: even and distorted, flat cells, narrow and wide ones in turn, thin layers over a hill and over a sharp edge, a block with sharp edges on
+/// the floor, a 2D mesh with empty sides, and layers a ten thousandth as thick as the cells over them.
 pub fn meshes() -> Vec<(&'static str, FvMesh)> {
     let block = |shape: CellShape, size: V3, distort: f64| FvMesh::new(BlockMesh::new([6, 5, 4], [0.0; 3], size).shape(shape).distort(distort).build().unwrap());
     // (its layers may lean, by the tangent `lean` in the middle and not at all at the ends)
@@ -94,7 +94,10 @@ pub fn meshes() -> Vec<(&'static str, FvMesh)> {
         ("a hill of boxes", hill(CellShape::Hex, 0.0)),
         ("a hill of prisms", hill(CellShape::Prism, 0.0)),
         ("a hill under layers that lean by 58 degrees", hill(CellShape::Hex, 1.6)),
+        ("layers of boxes over an edge", over_an_edge(CellShape::Hex)),
+        ("layers of prisms over an edge", over_an_edge(CellShape::Prism)),
         ("round a block", round_a_block()),
+        ("wedges that meet in an axis", round_an_axis()),
         ("in a plane", FvMesh::new(BlockMesh::new_2d(9, 7, [0.0, 0.0], [1.0, 0.8], 0.1).shape(CellShape::Prism).distort(0.15).build().unwrap())),
     ];
     all.extend(thin_and_wide::meshes(1e-4).map(|(name, mesh)| (name, FvMesh::new(mesh))));
@@ -104,6 +107,24 @@ pub fn meshes() -> Vec<(&'static str, FvMesh)> {
 /// Whether `name` is one of [`meshes`] with layers a ten thousandth as thick as the cells over them.
 pub fn as_thin_as_paper(name: &str) -> bool {
     thin_and_wide::NAMES.contains(&name)
+}
+
+/// Five thin layers and a thick one on a wall that turns away from them by 80 degrees halfway along: in the thin cells on both sides of the edge HbyA goes along no layer.
+fn over_an_edge(shape: CellShape) -> FvMesh {
+    let mut mesh = BlockMesh::new([8, 4, 6], [0.0; 3], [1.0; 3]).shape(shape).build().unwrap();
+    let half = 40f64.to_radians();
+    let points = mesh.points().iter().map(|&[x, y, z]| {
+        let (from, level) = ((8.0 * x).round() - 4.0, (6.0 * z).round());
+        let height = 0.002 * (1.4f64.powf(level.min(5.0)) - 1.0) + if level > 5.0 { 0.3 } else { 0.0 };
+        // (out from the wall, and at the edge halfway between its two sides)
+        let out = if from == 0.0 { [0.0, 1.0 / half.cos()] } else { [from.signum() * half.sin(), half.cos()] };
+        [0.25 * from * half.cos() + height * out[0], y, -0.25 * from.abs() * half.sin() + height * out[1]]
+    });
+    let points = points.collect();
+    mesh.set_points(points);
+    let m = FvMesh::new(mesh);
+    assert!(m.bent_layers().is_some_and(|l| (0..m.n_cells()).any(|c| l.holds(c) && !l.leads(c))), "no cell of {shape:?} lies at the edge");
+    m
 }
 
 /// Boxes, none of them quite straight, round a block that stands on the floor.
@@ -140,6 +161,36 @@ fn round_a_block() -> FvMesh {
     let sides = SIDE_NAMES.map(|name| PatchSpec::new(name, PatchKind::Patch));
     let side = |_: &[usize], p: &[V3]| (0..6).find(|side| p.iter().all(|x| x[side / 2] == (side % 2) as f64)).unwrap_or(4);
     FvMesh::new(build(kept, &cells, &sides, side).unwrap())
+}
+
+/// A room of which every cell goes round its middle, in two layers: 48 thin wedges that meet there, and 48 boxes from them to the sides.
+fn round_an_axis() -> FvMesh {
+    const AROUND: usize = 48;
+    const LEVELS: [f64; 3] = [0.0, 0.4, 1.0];
+    // round a square from corner to corner, 12 steps along each side
+    let on_square = |k: usize| {
+        let t = (k % 12) as f64 / 6.0 - 1.0;
+        [[t, -1.0], [1.0, t], [-t, 1.0], [-1.0, -t]][k / 12]
+    };
+    let (at, up) = (|i: usize, j: usize| if i == 0 { 0 } else { 1 + (i - 1) * AROUND + j % AROUND }, 1 + 2 * AROUND);
+    let mut points = vec![];
+    for z in LEVELS {
+        points.push([0.5, 0.5, z]);
+        points.extend((0..2 * AROUND).map(|k| (on_square(k % AROUND), 0.25 * (1 + k / AROUND) as f64)).map(|(way, far)| [0.5 + far * way[0], 0.5 + far * way[1], z]));
+    }
+    let mut cells = vec![];
+    for (k, i, j) in (0..2).flat_map(|k| (0..2).flat_map(move |i| (0..AROUND).map(move |j| (k, i, j)))) {
+        let mut round = vec![at(i, j), at(i + 1, j), at(i + 1, j + 1), at(i, j + 1)];
+        round.truncate(3 + i);
+        round.iter_mut().for_each(|a| *a += k * up);
+        let mut faces: Vec<Vec<usize>> = (0..round.len()).map(|a| (round[a], round[(a + 1) % round.len()])).map(|(a, b)| vec![a, b, b + up, a + up]).collect();
+        faces.push(round.iter().map(|a| a + up).collect());
+        faces.push(round);
+        cells.push(faces);
+    }
+    let sides = SIDE_NAMES.map(|name| PatchSpec::new(name, PatchKind::Patch));
+    let side = |_: &[usize], p: &[V3]| (0..6).find(|side| p.iter().all(|x| x[side / 2] == (side % 2) as f64)).unwrap();
+    FvMesh::new(build(points, &cells, &sides, side).unwrap())
 }
 
 /// Two flat cells over each other in every column of a slab, cut at another height than in the columns beside it: all of

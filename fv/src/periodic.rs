@@ -182,17 +182,27 @@ fn convected_gradient_at(m: &FvMesh, u: &[ScalarField; 3], i: usize, g: V3, c: u
     }
 }
 
-/// The slopes `g` of the velocity `u` (its first `dims` components) for taking it to the faces that the fluid crosses, over the ways of
-/// [`FvMesh::way`]: made along the layer in the thin cells of layers that bend ([`grad::layers`]), and with `hold` only a part of them in cells
-/// that overreach beside a much thinner one ([`FvMesh::kept_slopes`]).
-pub(crate) fn slopes_to_faces(m: &FvMesh, u: &[ScalarField], g: &mut [Vec<V3>], dims: usize, hold: bool) {
-    let (layers, kept) = (m.bent_layers(), m.kept_slopes().filter(|_| hold));
+/// What slopes of a velocity are for ([`slopes_to_faces`]).
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(crate) enum For {
+    /// To weigh them against the change from cell to cell (`ops::velocity_shares`), over the ways of [`FvMesh::way`].
+    Scheme,
+    /// To take HbyA, or a velocity, to the faces that the fluid crosses, over the ways of [`FvMesh::way_of_hbya`].
+    Faces,
+    /// The same, with only a part of them in cells that overreach beside a much thinner one ([`FvMesh::kept_slopes`]).
+    HeldFaces,
+}
+
+/// The slopes `g` of the velocity `u` (its first `dims` components) as they are `meant`: made along the layer in the thin cells of layers that
+/// bend ([`grad::layers`]), but for the faces not beside a sharp edge.
+pub(crate) fn slopes_to_faces(m: &FvMesh, u: &[ScalarField], g: &mut [Vec<V3>], dims: usize, meant: For) {
+    let (layers, kept) = (m.bent_layers(), m.kept_slopes().filter(|_| meant == For::HeldFaces));
     if layers.is_none() && kept.is_none() {
         return;
     }
     for (i, g) in g.iter_mut().enumerate().take(dims) {
         let across = |f: usize, o: usize| velocity_across(m, u, f, o)[i];
-        let new = crate::team::map(m.n_cells(), crate::par::MIN_LEN, |c| match layers.filter(|l| l.holds(c)) {
+        let new = crate::team::map(m.n_cells(), crate::par::MIN_LEN, |c| match layers.filter(|l| if meant == For::Scheme { l.holds(c) } else { l.leads(c) }) {
             Some(l) => l.slope(m, &u[i], g[c], c, across),
             None => kept.map_or(g[c], |kept| g[c].map(|x| kept[c] * x)),
         });
@@ -242,12 +252,12 @@ fn ls_matrix(m: &FvMesh, phi: &ScalarField, c: usize) -> [[f64; 3]; 3] {
 
 /// The velocity on coupled internal face `f` (periodic or interface) in its owner's frame:
 /// each cell's value extrapolated with its gradient to the face as that cell sees it (over the
-/// way of [`FvMesh::way`]), the neighbour's turned into the owner's frame, then the mean of the two
+/// way of [`FvMesh::way_of_hbya`]), the neighbour's turned into the owner's frame, then the mean of the two
 /// by their shares of the way between the centres. `v` holds the cell values per component, `grads` their gradients (the first `dims`).
 pub fn face_vector(m: &FvMesh, f: usize, v: &[Vec<f64>], grads: &[Vec<V3>], dims: usize) -> V3 {
     let (p, n) = (m.mesh.owner()[f], m.mesh.neighbour()[f]);
     let cc = m.mesh.cell_centres();
-    let (xp, xn) = (m.way(f, p, sub(m.mesh.face_centres()[f], cc[p])), m.way(f, n, sub(m.mesh.face_centre_seen_by(f, n), cc[n])));
+    let (xp, xn) = (m.way_of_hbya(f, p, sub(m.mesh.face_centres()[f], cc[p])), m.way_of_hbya(f, n, sub(m.mesh.face_centre_seen_by(f, n), cc[n])));
     let mut vp = [0.0; 3];
     let mut vn = [0.0; 3];
     for i in 0..dims {
@@ -902,7 +912,7 @@ mod tests {
                     s
                 });
                 let mut g = velocity_gradients(&m, &u);
-                slopes_to_faces(&m, &u, &mut g, 3, true);
+                slopes_to_faces(&m, &u, &mut g, 3, For::HeldFaces);
                 g
             };
             let plain = slopes(&|c| [0, 1, 2].map(|i| noise(c, i)));

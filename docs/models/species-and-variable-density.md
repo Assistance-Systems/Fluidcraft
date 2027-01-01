@@ -204,9 +204,12 @@ until their full runs are done):
 * **Diffusion**: Fick's law of each gas against the carrier. No multicomponent (Stefan–Maxwell)
   diffusion, no thermal diffusion (Soret effect); fine for one or two gases diluted in air,
   approximate for concentrated mixtures of several gases.
-* **Low Mach number**: one thermodynamic pressure for the whole domain, fixed. Closed vessels
-  being filled (where the pressure rises) and flows above Mach 0.3 need the density-based
-  solver.
+* **Low Mach number**: one thermodynamic pressure for the whole domain. Where the domain has an
+  opening it is fixed. In a closed vessel it rises and falls in a run in time so that the gas keeps
+  its mass: the density changes by the same share in every cell. Reports and pictures do not show
+  that rise of the pressure, and what it warms the gas by is left out, so air in a vessel that is shut
+  tight warms by 1 °C where it should warm by 1.4 °C. In a steady run of a closed vessel the pressure
+  stays at its reference. Flows above Mach 0.3 need the density-based solver.
 * **Release zones with constant density** add the gas without adding volume (a dilute release);
   with variable density they are true mass sources.
 * **Puffs with BDF2**: a release that switches on and off in the middle of a run is integrated
