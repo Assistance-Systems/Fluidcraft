@@ -51,7 +51,7 @@ fn k_kept_slopes(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workg
     for (var i = 0u; i < 3u; i = i + 1u) { oa[i * p.nc + c] = ia[c] * ie[i * p.nc + c]; }
 }
 
-// In the thin cells of layers that bend: the slope along the layer from the values on the faces, and across it that of the least squares, which
+// In the thin cells of layers that bend: the slope along the layer from the values on their sides, and across it that of the least squares, which
 // stands in oa (BentLayers::slope).  ia phi, ib boundary values, ic conditions; oa.
 @compute @workgroup_size(256)
 fn k_layer_slope(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
@@ -63,6 +63,8 @@ fn k_layer_slope(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workg
     var s = V(real(0), real(0), real(0));
     for (var k = cst[c]; k < cst[c + 1u]; k = k + 1u) {
         let f = cfc[k];
+        // (the wall and the lid say nothing of what changes along the layer)
+        if (!is_side(f, c)) { continue; }
         // how much more the face has than the cell, along the outward normal
         var over: real;
         if (f >= p.ni) {

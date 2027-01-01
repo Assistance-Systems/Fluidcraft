@@ -16,9 +16,11 @@
 //! The cells of a layer belong together along it, however it bends, as those of a flat and even one do. So in the thin cells of such a
 //! layer ([`BentLayers`])
 //!
-//! * the slope along the layer is made of the values on the faces, Σ φ_f S_f / V. A side counts for as much as it is wide, no matter
+//! * the slope along the layer is made of the values on the sides of the cell, Σ φ_f S_f / V. A side counts for as much as it is wide, no matter
 //!   how far off the plane the cell behind it lies, and none can count more than half. In a layer of boxes that lies flat it
 //!   is the least-squares slope;
+//! * the wall and the lid do not count in it. In coarse cells on something round they lean on each other by a degree or two, and the velocity is nothing on the wall:
+//!   where a cell is thirty times as wide as it is thick, a wall that leans by one degree took a quarter of its speed from one side and gave it to the other;
 //! * the slope across the layer, along the normal of the widest face, stays that of the least squares, which there is as good as in a
 //!   flat layer: it is made by the cells over and under;
 //! * through a side of the cell the way to the face, or to the next centre, goes along the layer only
@@ -117,11 +119,14 @@ impl BentLayers {
         [0, 1, 2].map(|k| v[k] - off * n[k])
     }
 
-    /// The slope of `phi` in the cell `c`, which lies in one of them, where `g` is that of the least squares. `beyond(f, o)` is the value in
-    /// the cell `o` behind the inner face `f`, as `c` sees it. Over a sharp edge the cell sees nothing but its own.
+    /// The slope of `phi` in the cell `c`, which lies in one of them, where `g` is that of the least squares: along the layer what its sides say. `beyond(f, o)` is the
+    /// value in the cell `o` behind the inner face `f`, as `c` sees it. Over a sharp edge the cell sees nothing but its own.
     pub(crate) fn slope(&self, m: &FvMesh, phi: &ScalarField, g: V3, c: usize, beyond: impl Fn(usize, usize) -> f64) -> V3 {
         let (own, nb, ni) = (m.mesh.owner(), m.mesh.neighbour(), m.n_internal());
         self.by_faces(m, g, c, |f| {
+            if !self.has_side(m, f, c) {
+                return 0.0;
+            }
             if f >= ni {
                 return if *phi.bc_of(m, f) == Bc::Empty { 0.0 } else { phi.boundary[f - ni] - phi.cells[c] };
             }
@@ -392,6 +397,42 @@ mod tests {
             }
             println!("{shape:?}, in 2D {two}: a side gets at most {most:.2e} of a cell's value too much, by least squares {before:.2e}; the next cell is up to {off:.1} times as far off the plane as the wall");
             assert!(most < 0.02 && before > 0.5 && off > 10.0, "{shape:?}: {most}, {before}, {off}");
+        }
+    }
+
+    #[test]
+    fn a_lid_that_leans_on_the_wall_does_not_change_the_speed_along_the_layer() {
+        let n = 16;
+        for (shape, two) in [(CellShape::Hex, true), (CellShape::Hex, false), (CellShape::Prism, false)] {
+            // every other line of points that goes out from the wall is 40 % longer, so the lids lean now the one way and now the other
+            let mut m = round_a_wall(shape, n, 5e-4, two, false);
+            let points = m.mesh.points().iter().map(|p| {
+                let (east, north) = (p[0], if two { p[1] } else { p[2] });
+                let (out, turn) = (east.hypot(north), north.atan2(east));
+                let line = (0..=n).find(|i| (turn - corner(*i as f64, n)).abs() < 1e-6).unwrap();
+                let more = if line % 2 == 0 { (1.0 + 1.4 * (out - 1.0)) / out } else { 1.0 };
+                if two {
+                    [more * p[0], more * p[1], p[2]]
+                } else {
+                    [more * p[0], p[1], more * p[2]]
+                }
+            });
+            let points = points.collect();
+            m.set_points(points);
+            // a stream that is as fast in every cell, and stands still on the wall
+            let mut s = field(&m, |_| 30.0);
+            let wall = m.mesh.patches().iter().position(|p| p.name == if two { "ymin" } else { "zmin" }).unwrap();
+            let ni = m.n_internal();
+            m.mesh.patches()[wall].faces().for_each(|f| s.boundary[f - ni] = 0.0);
+            let layers = BentLayers::find(&m).unwrap();
+            for (c, plain) in least_squares(&m, &s).into_iter().enumerate() {
+                let g = layers.slope(&m, &s, plain, c, |_, o| s.cells[o]);
+                for &f in m.mesh.cell_faces(c).iter().filter(|f| **f < ni && layers.has_side(&m, **f, c)) {
+                    let to = [0, 1, 2].map(|k| m.mesh.face_centres()[f][k] - m.mesh.cell_centres()[c][k]);
+                    let gets = dot(g, layers.way(&m, f, c, to));
+                    assert!(gets.abs() < 1e-9, "{shape:?}, in 2D {two}: a side of cell {c} gets {gets:.3} m/s more than the cell has");
+                }
+            }
         }
     }
 
