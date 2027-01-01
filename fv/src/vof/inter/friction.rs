@@ -24,9 +24,17 @@
 //! J. Comput. Phys. 199, 2004, 221–259) show for one fluid. It takes one more thing on cells whose
 //! velocities stand in the cells' centres: V/A is so small that the pressure answers 1 + λ times too strongly to what
 //! the mean of two cells' velocities has of a source, though the flux through the face between them has none. In
-//! cells 0.1 mm thin that pressure grew from step to step. So the neighbours' share of the velocity on a face
-//! comes from the flux itself while the pressure is made ([`TwoPhase::off_the_mean`]); the flux that the step ends
-//! with is again the mean's, so that fluxes and cells cannot drift apart.
+//! cells 0.1 mm thin that pressure grew from step to step. So while the pressure is made, a flux goes on from what it
+//! was, with what friction and convection do to the cells beside it ([`TwoPhase::off_the_mean`]); the flux that the
+//! step ends with is again the mean's, so that fluxes and cells cannot drift apart.
+//!
+//! Two things that this needs showed in cells much higher than they are wide, where noise grew from step to step. The
+//! flux through an open side goes on in the same way as those inside. And where friction is strong the two cells beside
+//! a face count by how much their halves of the way between the centres stand against a force, as they do for the
+//! pressure. Friction moves air a thousand times as easily as the thick fluid under it, and with the mean of the two the
+//! fluid's pressure answered what it did to the air. That let noise grow where λ was 200 and more. In weaker friction the two
+//! count by how near they are, as in thin fluids: a wave on a thick fluid, at λ of 1 to 3, then dies out 0.2 to 0.7 % too slowly,
+//! and 1.4 to 2.3 % the other way. [`strong`] goes over from the one to the other.
 //!
 //! The momentum equations solved before the correctors, with the pressure of the last step
 //! ([`super::Settings::momentum_predictor`]), bring all the friction in too, and are as exact on even cells while λ is
@@ -48,6 +56,29 @@ use fluidcraft_mesh::geom::dot;
 /// [`Settings::pressure_tolerance`] lower.)
 pub(crate) fn velocity_tolerance(st: &Settings) -> Controls {
     Controls { tolerance: st.pressure_tolerance.min(1e-12), rel_tol: st.predictor_rel_tol.min(1e-4), max_iter: 1000 }
+}
+
+/// An old level of time for the correctors of a step: how much of the velocities in the cells comes from it, `by` one number for
+/// all components or one for each, the velocities `u` that it had, and its fluxes.
+pub(super) struct Level<'a> {
+    pub by: &'a [Vec<f64>],
+    pub u: &'a [Vec<f64>; 3],
+    pub flux: &'a [f64],
+}
+
+/// How the fluxes of a thick fluid go on from what they were ([`TwoPhase::off_the_mean`]): the same for all correctors that use one matrix.
+pub(super) struct GoesOn<'a> {
+    levels: Vec<Level<'a>>,
+    /// How much of what friction does beside each inner face is its owner's.
+    shares: Vec<f64>,
+    /// For each level how much of the velocity on every face comes from it.
+    by: Vec<Vec<f64>>,
+}
+
+/// Whether friction is strong, from 0 to 1, where the share `kept` of what makes a velocity is its neighbours', λ/(1 + λ): its sixteenth power.
+/// That is 0.03 at λ = 4, a half at 23 and 0.92 at 200.
+fn strong(kept: f64) -> f64 {
+    kept.clamp(0.0, 1.0).powi(16)
 }
 
 impl TwoPhase {
@@ -95,42 +126,46 @@ impl TwoPhase {
         nu * dt > from
     }
 
-    /// How much of the velocity through every inner face is the neighbours', by the momentum matrices `mats` (one for each component, or
-    /// one for all). Between a crushed cell and a much larger one the two count by their shares of the way, as what the neighbours do is
-    /// taken there: by the distance to the face, a jet of oil beside cells 10 µm thin was lost.
-    pub(super) fn neighbours_share(&self, mats: &[LduMatrix]) -> Vec<f64> {
+    /// How the fluxes go on from the old `levels` (see [`self`]). `shares` is how much of each inner face is its owner's by how the two cells stand
+    /// against a force ([`TwoPhase::shares_of_the_way`]).
+    pub(super) fn goes_on<'a>(&self, levels: Vec<Level<'a>>, shares: &[f64]) -> GoesOn<'a> {
         let m = &self.m;
         let (own, nb, ni) = (m.mesh.owner(), m.mesh.neighbour(), m.n_internal());
-        let cells: Vec<Vec<f64>> = mats
-            .iter()
-            .map(|a| {
-                par::map(m.n_cells(), |c| {
-                    let near: f64 = m.mesh.cell_faces(c).iter().filter(|f| **f < ni).map(|&f| if own[f] == c { a.upper[f] } else { a.lower[f] }).sum();
-                    (-near / a.diag[c]).clamp(0.0, 1.0)
-                })
-            })
-            .collect();
-        let mut faces = through_faces(m, &cells, |x| {
-            let mut on_faces = ops::interpolate(m, x);
-            for &f in &m.lopsided {
-                let w = ops::way_weight(m.weight[f]);
-                on_faces[f] = w * x[own[f]] + (1.0 - w) * x[nb[f]];
-            }
-            on_faces
+        let on_faces = |shares: &[f64]| -> Vec<Vec<f64>> {
+            let of = |x: &[f64]| par::map(m.mesh.n_faces(), |f| if f < ni { shares[f] * x[own[f]] + (1.0 - shares[f]) * x[nb[f]] } else { x[own[f]] });
+            levels.iter().map(|l| through_faces(m, l.by, of)).collect()
+        };
+        let old = on_faces(shares);
+        let shares: Vec<f64> = par::map(ni, |f| {
+            let near = ops::way_weight(m.weight[f]);
+            near + strong(1.0 - old.iter().map(|by| by[f]).sum::<f64>()) * (shares[f] - near)
         });
-        faces.truncate(ni);
-        faces
+        let by = on_faces(&shares);
+        GoesOn { levels, shares, by }
     }
 
-    /// What the flux through every inner face is off the mean of its two cells' velocities, times `share`.
-    pub(super) fn off_the_mean(&self, share: &[f64]) -> Vec<f64> {
+    /// How much more goes through each face between two cells, and through each open one, when its flux goes on from what it was (see
+    /// [`self`]) than what a corrector has `made` of `hbya`, the velocities in the cells without the forces on the faces.
+    pub(super) fn off_the_mean(&self, hbya: &[Vec<f64>; 3], made: &(dyn Fn(usize) -> f64 + Sync), on: &GoesOn) -> Vec<f64> {
         let m = &self.m;
-        let (own, nb) = (m.mesh.owner(), m.mesh.neighbour());
+        let (own, nb, ni) = (m.mesh.owner(), m.mesh.neighbour(), m.n_internal());
         let sf = m.mesh.face_areas();
-        par::map(share.len(), |f| {
-            let w = m.weight[f];
-            let mean: f64 = (0..3).map(|i| (w * self.u[i].cells[own[f]] + (1.0 - w) * self.u[i].cells[nb[f]]) * sf[f][i]).sum();
-            share[f] * (self.flux[f] - mean)
+        // what friction and convection do to the cells' velocities by themselves
+        let gains: Vec<V3> = par::map(m.n_cells(), |c| {
+            [0, 1, 2].map(|i| {
+                let u = self.u[i].cells[c];
+                on.levels.iter().fold(hbya[i][c] - u, |x, l| x + l.by[i.min(l.by.len() - 1)][c] * (u - l.u[i][c]))
+            })
+        });
+        par::map(m.mesh.n_faces(), |f| {
+            if !self.open(f) {
+                return 0.0;
+            }
+            let was = self.flux[f];
+            let since: f64 = on.levels.iter().zip(&on.by).map(|(l, by)| by[f] * (l.flux[f] - was)).sum();
+            let near = dot(gains[own[f]], sf[f]);
+            let gain = if f < ni { on.shares[f] * near + (1.0 - on.shares[f]) * dot(m.from_neighbour(f, gains[nb[f]]), sf[f]) } else { near };
+            was + since + gain - made(f)
         })
     }
 
@@ -198,7 +233,7 @@ impl TwoPhase {
                 let w = m.weight[f];
                 w * dot(gained(o), sf[f]) + (1.0 - w) * dot(gained(nb[f]), sf[f]) - remembered[f]
             } else if *self.p_rgh.bc_of(m, f) == Bc::Fixed {
-                dot(gained(o), sf[f])
+                dot(gained(o), sf[f]) - remembered[f]
             } else {
                 0.0
             }

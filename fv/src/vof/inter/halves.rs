@@ -102,11 +102,13 @@ impl TwoPhase {
     }
 
     /// How much of what a face moves belongs to its owner (0 to 1): each cell counts by how near it is, and by how much its half of the way between the
-    /// two centres stands against a force, with the pressure's coefficients `r_a` of the cells.
+    /// two centres stands against a force across the face, with the pressure's coefficients `r_a` of the cells.
     pub(super) fn shares_of_the_way(&self, r_a: &[Vec<f64>], halves: &Halves) -> Vec<f64> {
         let m = &self.m;
-        let (own, nb) = (m.mesh.owner(), m.mesh.neighbour());
-        let stands = |c: usize, f: usize| halves.moved(m, &self.crossed, c, f) * r_a.iter().map(|r| 1.0 / r[c]).sum::<f64>();
+        let (own, nb, sf) = (m.mesh.owner(), m.mesh.neighbour(), m.mesh.face_areas());
+        // (between two planes close together a thick fluid hardly moves towards them: that says nothing about the other ways)
+        let across = |c: usize, f: usize| if r_a.len() == 1 { 1.0 / r_a[0][c] } else { r_a.iter().zip(sf[f]).map(|(r, s)| s * s / r[c]).sum() };
+        let stands = |c: usize, f: usize| halves.moved(m, &self.crossed, c, f) * across(c, f);
         par::map(m.n_internal(), |f| {
             let near = ops::way_weight(m.weight[f]);
             let (o, n) = (near * stands(own[f], f), (1.0 - near) * stands(nb[f], f));

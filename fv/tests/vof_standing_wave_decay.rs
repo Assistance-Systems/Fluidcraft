@@ -28,7 +28,7 @@
 //! ∇·(μ ∇u) and leaves out ∇·(μ (∇u)ᵀ), which at the interface halves the normal viscous stress that
 //! damps the wave: its decay rate is 43 % too low at 32 cells per wavelength. With `Settings::full_viscous_stress`
 //! on (the case's `full_viscous_stress`, `fv/src/vof/inter/stress.rs`) the wave is run against the exact
-//! values: −0.2 % in the decay rate and −1.2 % in the frequency at 32 cells (the quick test), −0.7 % and
+//! values: −0.2 % in the decay rate and −1.2 % in the frequency at 32 cells (the quick test), −0.8 % and
 //! −0.3 % at 64 (workstation), −0.2 % and −0.2 % at 128, +1.7 % and −3.6 % at 16.
 #![allow(clippy::needless_range_loop)]
 
@@ -648,7 +648,7 @@ fn with_full_stress_converged(s: &mut Settings) {
 const TOL_STRESS_DECAY_32: f64 = 0.02;
 /// Angular frequency on 32 cells per wavelength, over the exact one: measured −1.2 % (off: −0.02 %).
 const TOL_STRESS_FREQUENCY_32: f64 = 0.02;
-/// Decay rate on 64 cells per wavelength: measured −0.7 %. It was 10 % too low while a cell on the surface took the slip between the two fluids
+/// Decay rate on 64 cells per wavelength: measured −0.8 %. It was 10 % too low while a cell on the surface took the slip between the two fluids
 /// for a shear (`fluidcraft_fv::vof::inter`, stress), and the bound was 13 %.
 const TOL_STRESS_DECAY_64: f64 = 0.02;
 /// Angular frequency on 64 cells per wavelength: measured −0.3 %.

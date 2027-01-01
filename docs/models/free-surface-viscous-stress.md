@@ -5,7 +5,7 @@
 Status: **implemented, verified.** An option of the free-surface (VOF) solver, off by default: with it
 off every run is bit for bit what it was. With it on, the decay of a small standing wave on a viscous liquid
 (`vof-standing-wave-viscous-decay`, exact answer of Lamb, Chandrasekhar and Prosperetti) comes out within 1.7 % on 16
-to 128 cells per wavelength, and within 0.7 % from 32 cells on. Without it the wave dies out at a little over half the right rate.
+to 128 cells per wavelength, and within 0.8 % from 32 cells on. Without it the wave dies out at a little over half the right rate.
 
 ## What it does
 
@@ -80,12 +80,12 @@ see the profile through three cells and spread the jump of μ over them.
 
 Error of the decay rate and of the angular frequency against the exact values 0.66037 1/s and 7.7195 rad/s (a small
 standing wave of one tank width, a k = 0.1, ν = 0.01 m²/s, under air, free-slip tank, time step 5 ms, BDF2, PISO with
-3 correctors; `fv/tests/vof_standing_wave_decay.rs`, release build, measured on 2026-12-31):
+3 correctors; `fv/tests/vof_standing_wave_decay.rs`, release build, measured on 2027-01-01):
 
 | Cells per wavelength | 16 | 32 | 64 | 128 |
 |---|---|---|---|---|
-| option off (the default) | −35.9 % / −2.5 % | −43.3 % / 0.0 % | −44.9 % / +0.8 % | −44.0 % / +1.0 % |
-| **option on** | **+1.7 % / −3.6 %** | **−0.2 % / −1.2 %** | **−0.7 % / −0.3 %** | **−0.2 % / −0.2 %** |
+| option off (the default) | −35.9 % / −2.5 % | −43.3 % / 0.0 % | −44.9 % / +0.9 % | −44.1 % / +1.0 % |
+| **option on** | **+1.7 % / −3.6 %** | **−0.2 % / −1.2 %** | **−0.8 % / −0.3 %** | **−0.2 % / −0.2 %** |
 | option on, coupling converged inside each step (momentum predictor, 3 outer iterations) | +1.3 % / −3.7 % | −0.5 % / −1.2 % | −1.5 % / −0.4 % | |
 | option on, time step 2.5 ms | | | −1.2 % / −0.3 % | |
 

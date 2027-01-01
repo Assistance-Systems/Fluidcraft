@@ -2481,9 +2481,9 @@ impl TwoPhase {
                 0.0
             }
         });
+        let coef_prev: Vec<Vec<f64>> = previous.iter().flat_map(|_| r_a.iter().map(|r| par::map(n, |c| -e2 * self.rho[c] * r[c] / dt))).collect();
         if let Some(p) = &previous {
-            let coef: Vec<Vec<f64>> = r_a.iter().map(|r| par::map(n, |c| -e2 * self.rho[c] * r[c] / dt)).collect();
-            let coef_f = through_faces(m, &coef, |x| ops::interpolate(m, x));
+            let coef_f = through_faces(m, &coef_prev, |x| ops::interpolate(m, x));
             let flux_u_prev = self.face_flux(&p.u);
             par::update(&mut ddt_corr[..ni], |f, x| {
                 x + coef_f[f] * (p.flux[f] - flux_u_prev[f])
@@ -2527,7 +2527,7 @@ impl TwoPhase {
             par::update(started.to_mut(), |f, x| x + by[f]);
         }
         let mut net = slanted.then(|| self.gain(&started, &r_auf, &halves));
-        let shares = if slanted { self.shares_of_the_way(&r_a, &halves) } else { Vec::new() };
+        let shares = if slanted || thick { self.shares_of_the_way(&r_a, &halves) } else { Vec::new() };
 
         // Momentum predictor: each velocity component from its own matrix, with the cell force
         // of the balanced face forces (gravity, the pressure of the last solve and the rest of
@@ -2582,8 +2582,12 @@ impl TwoPhase {
 
         // 3. PISO correctors.
         let sf_all = m.mesh.face_areas();
-        // in a thick fluid the neighbours' share of a face's velocity comes from its flux (see `friction`)
-        let shared = thick.then(|| self.neighbours_share(&mats[..each]));
+        // in a thick fluid the fluxes go on from what they were (see `friction`)
+        let goes_on = thick.then(|| {
+            let now = friction::Level { by: &ddt_coef, u: &u_old, flux: &flux_old };
+            let before = previous.iter().map(|p| friction::Level { by: &coef_prev, u: &p.u, flux: &p.flux });
+            self.goes_on([now].into_iter().chain(before).collect(), &shares)
+        });
         let mut remembered: Vec<f64> = Vec::new();
         let mut latest_force: Vec<V3> = Vec::new();
         // Where no boundary gives the pressure, the first solved cell holds its level (overset: cell 0
@@ -2639,9 +2643,9 @@ impl TwoPhase {
                 let (o, n) = (gain(own[f]), m.from_neighbour(f, gain(nb[f])));
                 phi_hbya[f] += (1.0 - 2.0 * m.weight[f]) * (dot(o, sf_all[f]) - dot(n, sf_all[f]));
             }
-            if let Some(share) = &shared {
-                remembered = self.off_the_mean(share);
-                par::update(&mut phi_hbya[..ni], |f, x| x + remembered[f]);
+            if let Some(on) = &goes_on {
+                remembered = self.off_the_mean(&hbya, &|f| phi_hbya[f] - phig[f], on);
+                par::update(&mut phi_hbya, |f, x| x + remembered[f]);
             }
             // Frozen-rotor frames: the Coriolis force from the latest velocities, as a face flux
             // with the gravity flux (`frame`).

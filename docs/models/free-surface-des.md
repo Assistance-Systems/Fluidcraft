@@ -145,7 +145,7 @@ tank, 32 cells per wavelength; the exact decay rate 0.66037 1/s and frequency 7.
 and checked against Lamb's closed form (nine digits), the inviscid limit and mirror symmetry. Run with LES (WALE, Smagorinsky), SST-DDES, SST-IDDES, SST-SAS, SST-DDES with
 interface damping (B = 10) and SA-DDES, the decay rate is within 0.14 % and the frequency within 0.005 % of the run without a model (0.17 and 0.008 % on 64 cells), the eddy viscosity stays below 2e-3 of ν, and the damping lowers it in the
 interface cells from 1.1e-3 to 1e-8 of ν: the models do no harm to a laminar flow (and a model that is wrong in ν_t by 100 % would pass, as ν_t is a thousandth of ν). With the
-option "Full viscous stress at the interface" (off by default; [free-surface-viscous-stress.md](free-surface-viscous-stress.md)) the wave decays at the exact rate: +1.7, −0.2, −0.7 and −0.2 % on 16, 32, 64
+option "Full viscous stress at the interface" (off by default; [free-surface-viscous-stress.md](free-surface-viscous-stress.md)) the wave decays at the exact rate: +1.7, −0.2, −0.8 and −0.2 % on 16, 32, 64
 and 128 cells per wavelength, the frequency −3.6, −1.2, −0.3 and −0.2 %. Without it the decay rate is 36 to 45 % too low, on fine cells as on coarse ones: the VOF momentum
 equation takes the viscous stress as ∇·(μ∇u) without ∇·(μ(∇u)ᵀ), which halves the normal stress that damps a potential flow at the interface of a viscous liquid (water and air are much less
 sensitive). The 64-cell run for a workstation is `cargo test --release -p fluidcraft-fv --test vof_standing_wave_decay full_64 -- --ignored --nocapture` (about 15 minutes).

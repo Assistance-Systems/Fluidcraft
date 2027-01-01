@@ -241,13 +241,13 @@ fn push(plan: &mut Plan, op: Result<Op, String>) -> Result<(), String> {
 
 /// How [`through_faces`] takes what the cells have to a face between two of them.
 #[derive(Clone, Copy)]
-enum OnFaces {
+enum OnFaces<'a> {
     /// Interpolated, by the distance to the face.
     Linear,
     /// As the pressure's coefficient (`on_the_faces`), by how heavy the halves of the way between the centres are.
     Coefficient,
-    /// As `Linear`, but between a crushed cell and a much larger one by their shares of the way.
-    ByTheWay,
+    /// Each cell by its share of what the face moves, of which these are the owners' ([`HowFacesCount::shares_of_the_way`]).
+    ByShares(&'a GpuArray),
     /// As `Coefficient`, with halves that are all as heavy as their cells.
     EvenCoefficient,
 }
@@ -257,22 +257,30 @@ enum OnFaces {
 fn through_faces(dev: &FvDevice, plan: &mut Plan, by: &[GpuArray], how: OnFaces, faces: &HowFacesCount, out: &GpuArray) -> Result<(), String> {
     match (by, how) {
         ([one], OnFaces::Linear) => dev.interpolate(plan, one, out),
-        ([one], OnFaces::ByTheWay) => push(plan, dev.op("k_tp_byway", &[Own, Nbr, Wt], &[(Ia, &one.buf), (Oa, &out.buf)], &[], &[], dev.n_faces())),
+        ([one], OnFaces::ByShares(w)) => push(plan, dev.op("k_tp_byshares", &[Own, Nbr], &[(Ia, &one.buf), (Ih, &w.buf), (Oa, &out.buf)], &[], &[], dev.n_faces())),
         ([one], _) => {
             let weigh = matches!(how, OnFaces::Coefficient) as u32;
             push(plan, dev.op("k_tp_behind", &[Own, Nbr, Wt], &[(Ia, &one.buf), (Ih, &faces.0.buf), (Oa, &out.buf)], &[], &[weigh], dev.n_faces()))
         }
-        _ => push(
-            plan,
-            dev.op(
-                "k_tp_through",
-                &[Own, Nbr, Wt, Sf],
-                &[(Ia, &by[0].buf), (Ib, &by[1].buf), (Ic, &by[by.len() - 1].buf), (Ih, &faces.0.buf), (Oa, &out.buf)],
-                &[],
-                &[how as u32, by.len() as u32],
-                dev.n_faces(),
-            ),
-        ),
+        _ => {
+            let (kind, count) = match how {
+                OnFaces::Linear => (0, &faces.0),
+                OnFaces::Coefficient => (1, &faces.0),
+                OnFaces::ByShares(w) => (2, w),
+                OnFaces::EvenCoefficient => (3, &faces.0),
+            };
+            push(
+                plan,
+                dev.op(
+                    "k_tp_through",
+                    &[Own, Nbr, Wt, Sf],
+                    &[(Ia, &by[0].buf), (Ib, &by[1].buf), (Ic, &by[by.len() - 1].buf), (Ih, &count.buf), (Oa, &out.buf)],
+                    &[],
+                    &[kind, by.len() as u32],
+                    dev.n_faces(),
+                ),
+            )
+        }
     }
 }
 
@@ -1896,7 +1904,7 @@ impl GpuTwoPhase {
             pending.extend(&self.phig_plan);
             pending.extend(&self.plans.net);
             if let Some(f) = &friction {
-                pending.extend(&f.share);
+                pending.extend(&f.goes_on);
             }
             if !merged {
                 self.dev.run(&pending);

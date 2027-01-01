@@ -264,21 +264,21 @@ fn k_tp_halves(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgro
     }
 }
 
-// Interpolated from the cells' ia, between a crushed cell and a much larger one by their shares of the way; on the boundary the
-// cell's own. One thread per face.  own, nbr, wt; ia the cells'; oa the faces'.
+// From the cells' ia, each cell by its share of what the face moves (`k_tp_shares`); on the boundary the cell's own. One thread per
+// face.  own, nbr; ia the cells', ih the owners' shares; oa the faces'.
 @compute @workgroup_size(256)
-fn k_tp_byway(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+fn k_tp_byshares(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
     let f = gid(g, nw);
     if (f >= p.n) { return; }
     let x = ia[own[f]];
-    if (f < p.ni) { oa[f] = tp_lin(way_weight(wt[f]), x, ia[nbr[f]]); } else { oa[f] = x; }
+    if (f < p.ni) { oa[f] = tp_lin(ih[f], x, ia[nbr[f]]); } else { oa[f] = x; }
 }
 
 // On the faces, a quantity of the cells of which each component of the velocity has its own (`through_faces` in
 // vof/inter.rs): each component counts by how much of the face it goes through. With p.i0 = 1 it is the pressure's
-// coefficient (`k_tp_behind`), with p.i0 = 3 as with halves that are all as heavy, else interpolated, with p.i0 = 2 as in `k_tp_byway`.
+// coefficient (`k_tp_behind`), with p.i0 = 3 as with halves that are all as heavy, else interpolated, with p.i0 = 2 as in `k_tp_byshares`.
 // p.i1 is the number of components the case has (2 or 3). One thread per face.
-// own, nbr, wt, sf; ia, ib, ic the components' in the cells, ih how the faces count (`counts_as`); oa the faces'.
+// own, nbr, wt, sf; ia, ib, ic the components' in the cells, ih how the faces count (`counts_as`), or the owners' shares; oa the faces'.
 @compute @workgroup_size(256)
 fn k_tp_through(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
     let f = gid(g, nw);
@@ -289,7 +289,7 @@ fn k_tp_through(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgr
     if (f < p.ni) {
         let q = nbr[f];
         var w = wt[f];
-        if (p.i0 == 2u) { w = way_weight(w); }
+        if (p.i0 == 2u) { w = ih[f]; }
         let y = scalev(V(ia[q], ib[q], ic[q]), real(1) / moved(p.nf + f, p.i0 == 1u));
         if (p.i0 == 1u || p.i0 == 3u) {
             x = V(tp_behind(w, x.x, y.x), tp_behind(w, x.y, y.y), tp_behind(w, x.z, y.z));
@@ -502,23 +502,24 @@ fn k_tp_net(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups
 }
 
 // How much of what a face between two cells moves is its owner's (TwoPhase::shares_of_the_way): each cell counts by how near it is, and by how
-// much its half of the way stands against a force. One thread per inner face (p.n = n_internal).
-// own, nbr, wt; ia, ib, ic what a force makes of the components in the cells (r_A), p.i0 how many have one of their own, ih how the faces
+// much its half of the way stands against a force across the face. One thread per inner face (p.n = n_internal).
+// own, nbr, wt, sf; ia, ib, ic what a force makes of the components in the cells (r_A), p.i0 how many have one of their own, ih how the faces
 // count; oa the share.
 @compute @workgroup_size(256)
 fn k_tp_shares(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
     let f = gid(g, nw);
     if (f >= p.n) { return; }
     let near = way_weight(wt[f]);
-    let o = near * (moved(f, true) * stands(own[f]));
-    let n = (real(1) - near) * (moved(p.nf + f, true) * stands(nbr[f]));
+    let s = sf_at(f);
+    let o = near * (moved(f, true) * stands(own[f], s));
+    let n = (real(1) - near) * (moved(p.nf + f, true) * stands(nbr[f], s));
     oa[f] = o / (o + n);
 }
 
-fn stands(c: u32) -> real {
-    var against = real(1) / ia[c];
-    if (p.i0 > 1u) { against = against + real(1) / ib[c]; }
-    if (p.i0 > 2u) { against = against + real(1) / ic[c]; }
+fn stands(c: u32, s: V) -> real {
+    if (p.i0 == 1u) { return real(1) / ia[c]; }
+    var against = s.x * s.x / ia[c] + s.y * s.y / ib[c];
+    if (p.i0 > 2u) { against = against + s.z * s.z / ic[c]; }
     return against;
 }
 
@@ -1071,38 +1072,63 @@ fn k_tp_ucorr(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgrou
 
 // ---- the friction inside a thick fluid (vof/inter/friction.rs) ---------------------------------------------
 
-// How much of a component of a cell's velocity is its neighbours', by its momentum matrix (TwoPhase::neighbours_share).
-// own, cst, cfc; ia upper, ib lower, ic diag; oa the share.
+// How much of what friction does beside an inner face is its owner's: by how the two cells stand against a force where friction is strong, and by how near
+// they are elsewhere (TwoPhase::goes_on, friction::strong). One thread per inner face.
+// wt; ia how much of the velocity there comes from the old level, and ib from the one before, with the owners' shares by how they stand in oa; oa the new shares.
 @compute @workgroup_size(256)
-fn k_tp_share(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
-    let c = gid(g, nw);
-    if (c >= p.n) { return; }
-    var near = real(0);
-    for (var k = cst[c]; k < cst[c + 1u]; k = k + 1u) {
-        let f = cfc[k];
-        if (f < p.ni) {
-            if (own[f] == c) { near = near + ia[f]; } else { near = near + ib[f]; }
-        }
-    }
-    oa[c] = clamp(-near / ic[c], real(0), real(1));
+fn k_tp_strong(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+    let f = gid(g, nw);
+    if (f >= p.n) { return; }
+    var strong = clamp(real(1) - ia[f] - ib[f], real(0), real(1));
+    for (var i = 0u; i < 4u; i = i + 1u) { strong = strong * strong; }
+    let near = way_weight(wt[f]);
+    oa[f] = near + strong * (oa[f] - near);
 }
 
-// What the flux through an inner face is off the mean of its two cells' velocities, times the neighbours' share
-// (TwoPhase::off_the_mean), and the flux of HbyA with it. One thread per inner face (p.n = n_internal).
-// own, nbr, wt, sf; ia, ib, ic the velocity's components, id the flux, ie the share; oa what the flux is off, ob the flux
-// of HbyA.
+// How much of a face's flux goes on from what it is, and what it has of the old levels' (TwoPhase::off_the_mean). One thread per face.
+// ia the old flux, ib the one before; oa how much of the velocity there comes from the old level, ob from the one before, and out of them the two.
+@compute @workgroup_size(256)
+fn k_tp_goeson(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+    let f = gid(g, nw);
+    if (f >= p.n) { return; }
+    let old = oa[f];
+    let before = ob[f];
+    oa[f] = real(1) - old - before;
+    ob[f] = old * ia[f] + before * ib[f];
+}
+
+// What friction and convection do by themselves to a component of the cells' velocities (TwoPhase::off_the_mean). One thread per cell.
+// ia its HbyA, ib what it is, ic and ie how much of it comes from the old level and from the one before, id and ig what it was there; oa the
+// gains (3 planes of nc, p.i0 is the component's).
+@compute @workgroup_size(256)
+fn k_tp_byitself(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+    let c = gid(g, nw);
+    if (c >= p.n) { return; }
+    let u = ib[c];
+    oa[p.i0 * p.nc + c] = ia[c] - u + ic[c] * (u - id[c]) + ie[c] * (u - ig[c]);
+}
+
+// The flux of HbyA in a thick fluid: every flux between two cells, and through a face whose pressure is given, goes on from what it was, with what
+// friction and convection do to the cells beside it (TwoPhase::off_the_mean).  One thread per face.
+// own, nbr, fpat, sf; ia those gains (3 planes of nc), ib phig, ic the conditions of p_rgh, id the flux, ie the owners' shares, ig how much of
+// the flux goes on and ih what it has of the old levels' (`k_tp_goeson`); oa how much more that is than the flux of HbyA was, ob the flux of HbyA.
 @compute @workgroup_size(256)
 fn k_tp_offmean(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
     let f = gid(g, nw);
     if (f >= p.n) { return; }
-    let po = own[f];
-    let q = nbr[f];
-    let w = wt[f];
+    oa[f] = real(0);
+    if (f >= p.ni && bc_kind(f) != K_FIXED) { return; }
     let s = sf_at(f);
-    let mean = tp_lin(w, ia[po], ia[q]) * s.x + tp_lin(w, ib[po], ib[q]) * s.y + tp_lin(w, ic[po], ic[q]) * s.z;
-    let off = ie[f] * (id[f] - mean);
-    oa[f] = off;
-    ob[f] = ob[f] + off;
+    let n = p.nc;
+    let po = own[f];
+    var gain = dotv(V(ia[po], ia[n + po], ia[2u * n + po]), s);
+    if (f < p.ni) {
+        let q = nbr[f];
+        gain = tp_lin(ie[f], gain, dotv(V(ia[q], ia[n + q], ia[2u * n + q]), s));
+    }
+    let flux = ib[f] + (ig[f] * id[f] + ih[f] + gain);
+    oa[f] = flux - ob[f];
+    ob[f] = flux;
 }
 
 // oa = max(oa, ia) (one thread per item): no cell moves less easily than it would with its neighbours held still.
@@ -1125,7 +1151,7 @@ fn k_tp_gained(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgro
     let s = sf_at(f);
     if (f >= p.ni) {
         oa[f] = real(0);
-        if (bc_kind(f) == K_FIXED) { oa[f] = ia[po] * s.x + ib[po] * s.y + id[po] * s.z; }
+        if (bc_kind(f) == K_FIXED) { oa[f] = ia[po] * s.x + ib[po] * s.y + id[po] * s.z - ie[f]; }
         return;
     }
     let q = nbr[f];

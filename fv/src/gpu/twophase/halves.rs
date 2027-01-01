@@ -52,6 +52,6 @@ impl HowFacesCount {
     pub fn shares_of_the_way(&self, dev: &FvDevice, plan: &mut Plan, r_a: &[GpuArray], out: &GpuArray) -> Result<(), String> {
         let last = r_a.len() - 1;
         let buffers = [(Ia, &r_a[0].buf), (Ib, &r_a[last.min(1)].buf), (Ic, &r_a[last].buf), (Ih, &self.0.buf), (Oa, &out.buf)];
-        push(plan, dev.op("k_tp_shares", &[Own, Nbr, Wt], &buffers, &[], &[r_a.len() as u32], dev.n_internal()))
+        push(plan, dev.op("k_tp_shares", &[Own, Nbr, Wt, Sf], &buffers, &[], &[r_a.len() as u32], dev.n_internal()))
     }
 }

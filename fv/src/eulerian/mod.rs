@@ -1248,9 +1248,10 @@ impl TwoFluid {
                 PatchBc::Outlet { pressure, .. } => {
                     df_c[f] = dc[p];
                     df_d[f] = dd[p];
-                    star_c[f] = dot(hbya_c[p], sf[f]) + df_c[f] * coef[f] * carried[f];
-                    star_d[f] = dot(hbya_d[p], sf[f]) + df_d[f] * coef[f] * carried[f];
                     let af = alpha_f[f];
+                    let [more, more_slip] = kept.as_ref().map_or([0.0; 2], |k| k[f]);
+                    star_c[f] = dot(hbya_c[p], sf[f]) + (more - af * more_slip) + df_c[f] * coef[f] * carried[f];
+                    star_d[f] = dot(hbya_d[p], sf[f]) + (more + (1.0 - af) * more_slip) + df_d[f] * coef[f] * carried[f];
                     let gamma = ((1.0 - af) * df_c[f] + af * df_d[f]) * coef[f];
                     a.diag[p] += gamma;
                     a.source[p] += gamma * pressure - ((1.0 - af) * star_c[f] + af * star_d[f]);

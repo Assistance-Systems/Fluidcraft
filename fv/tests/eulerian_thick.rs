@@ -132,3 +132,38 @@ fn sand_sinks_through_glycerol_as_fast_as_it_should() {
     let sand = Cloud { of: json!({"type": "particles", "name": "Sand", "density": 2650.0}), diameter: 0.001, share: 0.3, from: [0.1, 1.0], ..Cloud::glycerol() };
     sand.moves("sand in glycerol", [0.25, 0.5, 1.0], [0.13132, 0.10960, 0.07901], 0.12, 0.2087);
 }
+
+/// A still liquid with a few bubbles in it stays still under an outlet in cells ninety times as high as they are wide, with steps a thousand times
+/// as long as friction takes across them: what little it moves by at the start dies out.
+#[test]
+fn noise_dies_out_under_an_outlet_in_narrow_cells() {
+    let start = json!([{"region": {"type": "box", "min": [-1.0, -1.0, -1.0], "max": [1.0, 1.0, 1.0]}, "fraction": 0.05}]);
+    let s: Setup = serde_json::from_value(json!({
+        "materials": [{"name": "Liquid", "density": 1000.0, "viscosity": 1.0}],
+        "physics": [{"name": "Liquid", "phases": {"type": "single", "material": "Liquid"}, "time": "transient", "turbulence": "laminar",
+                     "gravity": [0.0, 0.0, 0.0], "initial": {"type": "uniform", "velocity": [0.0, 0.0, 0.0]},
+                     "eulerian": {"phases": [{"name": "Cloud", "material": {"type": "bubbles", "gas": "air"}, "diameter": 0.004, "start": start}]}}],
+        "regions": [{"name": "Box", "physics": "Liquid",
+                     "domain": {"upstream": 1.0, "downstream": 1.0, "sides": 1.0, "above": 1.0, "below": 1.0},
+                     "boundaries": [{"name": "Walls", "surfaces": ["left", "right"], "type": "wall", "slip": true},
+                                    {"name": "Floor", "surfaces": ["floor"], "type": "wall"},
+                                    {"name": "Surface", "surfaces": ["top"], "type": "outlet", "pressure": 0.0}]}]
+    }))
+    .unwrap();
+    let mesh = BlockMesh::new_2d(120, 5, [0.0; 2], [0.012, 0.045], 0.01);
+    let mesh = mesh.side(0, "left", PatchKind::Wall).side(1, "right", PatchKind::Wall).side(2, "floor", PatchKind::Wall).side(3, "top", PatchKind::Patch).build().unwrap();
+    let mut run = eulerian_run(&s, "Box", mesh).unwrap().0;
+    let s = &mut run.solver;
+    for i in 0..2 {
+        for c in 0..s.alpha.len() {
+            s.uc[i].cells[c] = 1e-9 * ((7919 * c + 4729 * i) % 1009) as f64 / 1009.0 - 5e-10;
+            s.ud[i].cells[c] = s.uc[i].cells[c];
+        }
+    }
+    for _ in 0..24 {
+        s.step(0.01).unwrap();
+    }
+    let fastest = (0..s.alpha.len()).map(|c| s.uc[0].cells[c].hypot(s.uc[1].cells[c])).fold(0.0, |a, b| if b <= a { a } else { b });
+    println!("under an outlet: at most {fastest:.1e} m/s after 24 steps");
+    assert!(fastest < 1e-10, "{fastest} m/s");
+}

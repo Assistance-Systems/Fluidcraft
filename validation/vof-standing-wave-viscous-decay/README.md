@@ -4,7 +4,7 @@ Status: **verified.** The exact solution is built and checked, and a small stand
 two-phase tank is run with the free-surface solver's **full viscous stress at the interface** off (the default) and on, and with
 LES (WALE, Smagorinsky), SST-DDES, SST-IDDES, SST-SAS, SST-DDES with interface damping and SA-DDES (run 2026-12-30, release build).
 
-* **With the full viscous stress on** the decay rate is within 1.7 % of the exact one on 16 cells per wavelength and within 0.7 % on 32, 64 and 128.
+* **With the full viscous stress on** the decay rate is within 1.7 % of the exact one on 16 cells per wavelength and within 0.8 % on 32, 64 and 128.
   The frequency is 3.6, 1.2, 0.3 and 0.2 % low.
 * **With it off, the default,** the wave dies out 36 to 45 % too slowly: the momentum equation then takes the viscous force as ∇·(μ∇u)
   and leaves out ∇·(μ(∇u)ᵀ), which is half of the normal stress that damps a wave at the surface of a viscous liquid. That is what the option is for.
@@ -79,8 +79,8 @@ about 2 and 15 minutes; the quick test is the 32-cell value with the option on):
 
 | Cells per wavelength | 16 | 32 | 64 | 128 |
 |---|---|---|---|---|
-| option off (the default) | −35.9 % / −2.5 % | −43.3 % / 0.0 % | −44.9 % / +0.8 % | −44.0 % / +1.0 % |
-| **option on** | **+1.7 % / −3.6 %** | **−0.2 % / −1.2 %** | **−0.7 % / −0.3 %** | **−0.2 % / −0.2 %** |
+| option off (the default) | −35.9 % / −2.5 % | −43.3 % / 0.0 % | −44.9 % / +0.9 % | −44.1 % / +1.0 % |
+| **option on** | **+1.7 % / −3.6 %** | **−0.2 % / −1.2 %** | **−0.8 % / −0.3 %** | **−0.2 % / −0.2 %** |
 | option on, coupling converged (momentum predictor, 3 outer iterations) | +1.3 % / −3.7 % | −0.5 % / −1.2 % | −1.5 % / −0.4 % | |
 | option on, time step 2.5 ms | | | −1.2 % / −0.3 % | |
 
@@ -104,7 +104,7 @@ Air and water (μ ratio 55) are much less sensitive to the omitted term, which i
 
 `tolerances.toml`: the exact solver's checks; the bounds of the runs with a model against the baseline (decay rate 1 %, frequency 0.2 %, ν_t/ν 1 % mean and 5 % per
 cell, damping at the interface below 1 % of the undamped value; each above what was measured); and the bounds of the run with the full viscous stress on **against the exact values**: at 32 cells the
-decay rate and the frequency within 2 % (measured −0.2 % and −1.2 %), at 64 cells (workstation) within 2 % and 1 % (measured −0.7 % and −0.3 %), and one viscosity for both fluids gives the same run
+decay rate and the frequency within 2 % (measured −0.2 % and −1.2 %), at 64 cells (workstation) within 2 % and 1 % (measured −0.8 % and −0.3 %), and one viscosity for both fluids gives the same run
 with the option on and off. The baseline without the option has no bound against the exact values: it is the default, and its miss is what the option is for.
 
 ## Known limitations

@@ -89,6 +89,10 @@ format or the command layer. The Windows package carries the newest version's no
   the exact answer on 16 to 128 cells per wavelength. Runs without the option do not change by this.
 - **A very thick liquid over very thin cells is no longer lost.** A dam of a liquid of 100 Pa·s on a slippery floor with cells a tenth of a millimetre high ran
   away within six steps. The way between liquid and gas, above, was the cause. Now it spreads as it does without those cells, to within 2 %.
+- **A thick liquid stays still in cells much higher than they are wide.** In long steps, in such cells as the wedges round a shaft, oil of 1 Pa·s that
+  stands still under an open side was thrown about: in cells 0.1 mm wide and 9 mm high the smallest disturbance grew fivefold in every step, and the run
+  was lost. The same went for a thick liquid with bubbles or drops in it under an outlet. Now what little moves dies out. Water and other thin liquids
+  were never touched by this.
 - **A jet of oil beside very thin cells goes on as it should.** The thin layers at the walls of a nozzle end on a wall where the mesh takes them on into the
   jet. Beside cells 10 µm thin a jet of oil of 1 m/s was thrown about at 5 m/s, and the run was lost where those cells lean. Now it stays under 1.2 m/s.
   Water and other thin liquids were never touched by this.

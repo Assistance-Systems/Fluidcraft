@@ -13,6 +13,10 @@
 //! 2. what those changes have of a source is taken out of them and of the fluxes, by a potential ψ whose force moves the
 //!    phases as they answer a force that is the same everywhere, by the same equations. ψ is added to the pressure.
 //!
+//! While the pressure is made, it answers 1 + λ times too strongly to what the mean of two cells' velocities has of a source though the
+//! flux through the face between them has none ([`crate::thick`] says what λ is). In thin cells that grew from step to step.
+//! So the neighbours' share of the velocities on a face, and on an outlet, comes from the fluxes themselves ([`TwoFluid::neighbours_keep`]).
+//!
 //! A slip plane takes part too. The correctors have one diagonal for the three components of a phase's velocity, and what the plane
 //! has of friction for the one along its normal they give back to the others with the velocity of before ([`super::operator_conditions`]).
 //! Here each component has its own.
@@ -22,7 +26,7 @@ use crate::field::ScalarField;
 use crate::matrix::LduMatrix;
 use crate::solve::{self, Controls};
 use crate::thick::{thick_from, FRICTION_LEFT_OUT};
-use crate::{grad, par, V3};
+use crate::{grad, par, FvMesh, V3};
 use fluidcraft_case::eulerian::Pair;
 use fluidcraft_mesh::geom::dot;
 
@@ -55,6 +59,12 @@ pub(crate) fn thick_phases(pair: &Pair, dt: f64, thick_from: f64, (d, c): (f64, 
     [(pair.mu_c / pair.rho_c, c), (pair.mu_d / pair.rho_d, d)].map(|(nu, volume)| nu * dt > thick_from && volume > FRICTION_LEFT_OUT * (c + d))
 }
 
+/// Whether face `f` lies on a boundary that holds the pressure.
+fn outlet(m: &FvMesh, bcs: &[PatchBc], f: usize) -> bool {
+    let ni = m.n_internal();
+    f >= ni && matches!(bcs[m.face_patch[f - ni]], PatchBc::Outlet { .. })
+}
+
 impl TwoFluid {
     /// How many correctors bring friction further in a step, and the kinematic viscosity times the time step, m², over which they
     /// leave out too much of it.
@@ -74,24 +84,31 @@ impl TwoFluid {
         thick_phases(&self.settings.pair, dt, self.thick_from.1, self.volumes())
     }
 
-    /// What the volume through every inner face is off the mean of its two cells', and the slip through it off the mean of theirs.
+    /// What the volume through every face between two cells is off the mean of theirs, and the slip through it off the mean of theirs; through an
+    /// outlet, off those of its cell.
     pub(super) fn off_the_mean(&self) -> Vec<[f64; 2]> {
         let m = &self.m;
-        let (own, nb) = (m.mesh.owner(), m.mesh.neighbour());
+        let (own, nb, ni) = (m.mesh.owner(), m.mesh.neighbour(), m.n_internal());
         let sf = m.mesh.face_areas();
-        par::map(m.n_internal(), |f| {
+        par::map(m.mesh.n_faces(), |f| {
             let has = |c: usize| {
                 let [uc, ud] = [self.uc_at(c), self.ud_at(c)].map(|u| dot(u, sf[f]));
                 [(1.0 - self.alpha[c]) * uc + self.alpha[c] * ud, ud - uc]
             };
-            let (a, b, w) = (has(own[f]), has(nb[f]), m.weight[f]);
-            let mean = |j: usize| w * a[j] + (1.0 - w) * b[j];
-            [self.flux[f] - mean(0), self.phi_d[f] - self.phi_c[f] - mean(1)]
+            let mean = if f < ni {
+                let (a, b, w) = (has(own[f]), has(nb[f]), m.weight[f]);
+                [0, 1].map(|j: usize| w * a[j] + (1.0 - w) * b[j])
+            } else if outlet(m, &self.bcs, f) {
+                has(own[f])
+            } else {
+                return [0.0; 2];
+            };
+            [self.flux[f] - mean[0], self.phi_d[f] - self.phi_c[f] - mean[1]]
         })
     }
 
     /// Of what the fluxes were `off` the mean of the cells, the share that is their neighbours' by the momentum operators `ops` and
-    /// the `tie` between the phases: the volume and the slip through every inner face.
+    /// the `tie` between the phases: the volume and the slip through every face.
     pub(super) fn neighbours_keep(&self, ops: [&Operator; 2], tie: &[Vec<f64>; 2], alpha_f: &[f64], off: &[[f64; 2]]) -> Vec<[f64; 2]> {
         let m = &self.m;
         let (own, nb, ni) = (m.mesh.owner(), m.mesh.neighbour(), m.n_internal());
@@ -113,8 +130,12 @@ impl TwoFluid {
             let det = b[0] * e[1] + e[0] * b[1] + e[0] * e[1];
             [[(e[1] + b[1]) * given[0] / det, b[0] * given[1] / det], [b[1] * given[0] / det, (e[0] + b[0]) * given[1] / det]]
         };
-        par::map(ni, |f| {
-            let (a, b, w) = (shares(f, own[f]), shares(f, nb[f]), m.weight[f]);
+        par::map(m.mesh.n_faces(), |f| {
+            if f >= ni && !outlet(m, &self.bcs, f) {
+                return [0.0; 2];
+            }
+            let a = shares(f, own[f]);
+            let (b, w) = if f < ni { (shares(f, nb[f]), m.weight[f]) } else { (a, 1.0) };
             let [volume, slip] = off[f];
             let af = alpha_f[f];
             let phase = [volume - af * slip, volume + (1.0 - af) * slip];
@@ -189,7 +210,7 @@ impl TwoFluid {
             _ => (0..3).map(|i| w[i][k][c] * sf[f][i] * sf[f][i]).sum::<f64>() / dot(sf[f], sf[f]),
         };
         let coef: Vec<f64> = par::map(nf, |f| dot(sf[f], sf[f]) / crate::ops::diffusion_ds(m.delta[f], sf[f]));
-        let outlet = |f: usize| f >= ni && matches!(self.bcs[m.face_patch[f - ni]], PatchBc::Outlet { .. });
+        let outlet = |f: usize| outlet(m, &self.bcs, f);
         // (volume and slip through every face, and how easily the potential moves each)
         let faces: Vec<[f64; 4]> = par::map(nf, |f| {
             let p = own[f];
@@ -197,16 +218,16 @@ impl TwoFluid {
                 let (v, e) = ([through(f, 0, c), through(f, 1, c)], [ease(f, 0, c), ease(f, 1, c)]);
                 [mixed(c, v[0], v[1]), v[1] - v[0], mixed(c, e[0], e[1]), e[1] - e[0]]
             };
-            if f < ni {
+            let [v, s, d, d_slip] = if f < ni {
                 let (a, b, t) = (cell(p), cell(nb[f]), m.weight[f]);
-                let [volume, slip] = made.kept[f];
-                let [v, s, d, d_slip] = [0, 1, 2, 3].map(|j| lerp(t, a[j], b[j]));
-                [v - volume, s - slip, d, d_slip]
+                [0, 1, 2, 3].map(|j| lerp(t, a[j], b[j]))
             } else if outlet(f) {
                 cell(p)
             } else {
-                [0.0; 4]
-            }
+                return [0.0; 4];
+            };
+            let [volume, slip] = made.kept[f];
+            [v - volume, s - slip, d, d_slip]
         });
         let mut psi = ScalarField { cells: vec![0.0; n], boundary: vec![0.0; nf - ni], ..self.p.clone() };
         let mut a = LduMatrix::zeros(m);
