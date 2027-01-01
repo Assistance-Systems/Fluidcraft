@@ -142,11 +142,13 @@ fn noise_in_a_stream_dies_out_on_flat_boxes_with_finer_ones_below() {
 
 /// Pressed flatter still, such cells lean on the ones over and under them as bricks do that hardly cover each other. Along their narrow sides the rule at closed
 /// sides then answered itself (`LEANS` in `simple/walls.rs`), and the stream was lost in 23 to 190 iterations on 31 of 48 meshes. And where the points have moved
-/// by many times the height of the cells, a narrow face may be turned over half-way along. Its centre was two cells away then, and on the last of these meshes
-/// the fluid beside it stayed off by 1.3 times the speed of the stream (`PolyMesh::hold_face_centres`).
+/// by many times the height of the cells, a narrow face may be turned over half-way along. Its centre was two cells away then, and on the fourth of these meshes
+/// the fluid beside it stayed off by 1.3 times the speed of the stream (`PolyMesh::hold_face_centres`). On the first and the last two noise comes back where a cell takes its
+/// own value for what the sides of it leave open (`BentLayers::slope` in `grad/layers.rs`).
 #[test]
 fn noise_in_a_stream_dies_out_on_very_flat_boxes_that_lean_on_each_other() {
-    for (fine, seed) in [(LOWER_HALF, 7936), (LOWER_HALF, 47531), ([2.9, 6.0, 6.0], 31693), ([2.9, 6.0, 6.0], 47531)] {
+    const FRONT_HALF: [f64; 3] = [2.9, 6.0, 6.0];
+    for (fine, seed) in [(LOWER_HALF, 7936), (LOWER_HALF, 47531), (FRONT_HALF, 31693), (FRONT_HALF, 47531), (LOWER_HALF, 63369), (FRONT_HALF, 95045)] {
         dies_out(&format!("boxes pressed very flat, fine to {fine:?}, {seed}"), &[20.0, 100.0 / 3.0], (200, 1e-9), |long| pressed_flat(1.0 / long, fine, seed));
     }
 }

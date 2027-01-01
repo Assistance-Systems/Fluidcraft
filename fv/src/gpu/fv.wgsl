@@ -38,6 +38,7 @@ fn gid(g: vec3<u32>, nw: vec3<u32>) -> u32 {
 }
 
 fn dotv(a: V, b: V) -> real { return a.x * b.x + a.y * b.y + a.z * b.z; }
+fn addv(a: V, b: V) -> V { return V(a.x + b.x, a.y + b.y, a.z + b.z); }
 fn subv(a: V, b: V) -> V { return V(a.x - b.x, a.y - b.y, a.z - b.z); }
 fn scalev(a: V, s: real) -> V { return V(a.x * s, a.y * s, a.z * s); }
 fn negv(a: V) -> V { return V(-a.x, -a.y, -a.z); }

@@ -19,8 +19,11 @@
 //! * the slope along the layer is made of the values on the sides of the cell, Σ φ_f S_f / V. A side counts for as much as it is wide, no matter
 //!   how far off the plane the cell behind it lies, and none can count more than half. In a layer of boxes that lies flat it
 //!   is the least-squares slope;
-//! * the wall and the lid do not count in it. In coarse cells on something round they lean on each other by a degree or two, and the velocity is nothing on the wall:
+//! * the wall and the lid say nothing in it. In coarse cells on something round they lean on each other by a degree or two, and the velocity is nothing on the wall:
 //!   where a cell is thirty times as wide as it is thick, a wall that leans by one degree took a quarter of its speed from one side and gave it to the other;
+//! * but where they lean the sides alone do not close round the cell. What is missing gets the mean of the values on the sides, and not the cell's own. In flat cells that
+//!   are crooked much of what comes along the layer comes through a lid, or through a side that lies so flat that it passes for one. With its own value there such a cell
+//!   went by those it sends to alone, and noise in an even stream grew on 23 of 96 such meshes;
 //! * the slope across the layer, along the normal of the widest face, stays that of the least squares, which there is as good as in a
 //!   flat layer: it is made by the cells over and under;
 //! * through a side of the cell the way to the face, or to the next centre, goes along the layer only
@@ -119,23 +122,31 @@ impl BentLayers {
         [0, 1, 2].map(|k| v[k] - off * n[k])
     }
 
-    /// The slope of `phi` in the cell `c`, which lies in one of them, where `g` is that of the least squares: along the layer what its sides say. `beyond(f, o)` is the
-    /// value in the cell `o` behind the inner face `f`, as `c` sees it. Over a sharp edge the cell sees nothing but its own.
+    /// The slope of `phi` in the cell `c`, which lies in one of them, where `g` is that of the least squares: along the layer what its sides say against their mean. `beyond(f, o)`
+    /// is the value in the cell `o` behind the inner face `f`, as `c` sees it. Over a sharp edge the cell sees nothing but its own.
     pub(crate) fn slope(&self, m: &FvMesh, phi: &ScalarField, g: V3, c: usize, beyond: impl Fn(usize, usize) -> f64) -> V3 {
         let (own, nb, ni) = (m.mesh.owner(), m.mesh.neighbour(), m.n_internal());
-        self.by_faces(m, g, c, |f| {
-            if !self.has_side(m, f, c) {
-                return 0.0;
-            }
-            if f >= ni {
-                return if *phi.bc_of(m, f) == Bc::Empty { 0.0 } else { phi.boundary[f - ni] - phi.cells[c] };
-            }
-            match own[f] == c {
+        let (n, vol) = (self.across[c], m.mesh.cell_volumes()[c]);
+        // what the sides say of how much more there is than in the cell, and how far they are from closing round it
+        let (mut says, mut open, mut mean, mut all) = ([0.0; 3], [0.0; 3], 0.0, 0.0);
+        for &f in m.mesh.cell_faces(c).iter().filter(|f| self.has_side(m, **f, c)) {
+            let mine = own[f] == c;
+            let more = match mine {
+                _ if f >= ni && *phi.bc_of(m, f) == Bc::Empty => continue,
+                _ if f >= ni => phi.boundary[f - ni] - phi.cells[c],
                 _ if self.edges.as_ref().is_some_and(|e| e.goes_over(f)) => 0.0,
                 true => (1.0 - m.weight[f]) * (beyond(f, nb[f]) - phi.cells[c]),
-                false => -m.weight[f] * (beyond(f, own[f]) - phi.cells[c]),
-            }
-        })
+                false => m.weight[f] * (beyond(f, own[f]) - phi.cells[c]),
+            };
+            let (a, out) = (m.area_seen_by(f, c), if mine { 1.0 } else { -1.0 });
+            let off = dot(a, n);
+            let a = [0, 1, 2].map(|k| out * (a[k] - off * n[k]));
+            let wide = norm(a);
+            (0..3).for_each(|k| (says[k], open[k]) = (says[k] + more * a[k], open[k] + a[k]));
+            (mean, all) = (mean + wide * more, all + wide);
+        }
+        let (mean, off) = (if all > 0.0 { mean / all } else { 0.0 }, dot(g, n));
+        [0, 1, 2].map(|k| (says[k] - mean * open[k]) / vol + off * n[k])
     }
 
     /// How thick the cell `c`, which lies in one of them, is over its length along the layer: twice the way from its centre to its side `f`, straight to that.
@@ -442,6 +453,25 @@ mod tests {
                     assert!(gets.abs() < 1e-9, "{shape:?}, in 2D {two}: a side of cell {c} gets {gets:.3} m/s more than the cell has");
                 }
             }
+        }
+    }
+
+    #[test]
+    fn a_cell_that_differs_from_the_others_has_no_slope_of_its_own() {
+        // boxes 33 times as long as high, in layers that are now a third thicker and now a third thinner. With its own value where the sides leave it open a cell sent on up
+        // to 14 % more or less than it has
+        let (n, rows, long) = (12, 4, 33.0);
+        let mut mesh = BlockMesh::new_2d(n, rows, [0.0; 2], [long * n as f64, rows as f64], 1.0).build().unwrap();
+        let points = mesh.points().iter().map(|p| [p[0], p[1] * [1.0, 1.3, 0.7][(p[0] / long).round() as usize % 3], p[2]]);
+        let points = points.collect();
+        mesh.set_points(points);
+        let m = FvMesh::new(mesh);
+        let layers = BentLayers::find(&m).unwrap();
+        for c in (0..m.n_cells()).filter(|c| (1..n - 1).contains(&(c % n))) {
+            assert!(layers.holds(c), "cell {c}");
+            let s = field(&m, |x| if x == m.mesh.cell_centres()[c] { 1.0 } else { 0.0 });
+            let g = layers.slope(&m, &s, [0.0; 3], c, |_, o| s.cells[o]);
+            assert!(0.5 * norm(g) * long < 0.02, "cell {c} sends on {:.3} more or less than it has", 0.5 * norm(g) * long);
         }
     }
 

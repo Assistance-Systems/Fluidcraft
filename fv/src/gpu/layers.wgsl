@@ -51,8 +51,8 @@ fn k_kept_slopes(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workg
     for (var i = 0u; i < 3u; i = i + 1u) { oa[i * p.nc + c] = ia[c] * ie[i * p.nc + c]; }
 }
 
-// In the thin cells of layers that bend: the slope along the layer from the values on their sides, and across it that of the least squares, which
-// stands in oa (BentLayers::slope).  ia phi, ib boundary values, ic conditions; oa.
+// In the thin cells of layers that bend: the slope along the layer from the values on their sides against the mean of those, and across it that of the least
+// squares, which stands in oa (BentLayers::slope).  ia phi, ib boundary values, ic conditions; oa.
 @compute @workgroup_size(256)
 fn k_layer_slope(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
     let c = gid(g, nw);
@@ -60,35 +60,42 @@ fn k_layer_slope(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workg
     let n = across_at(c);
     if (n.x == real(0) && n.y == real(0) && n.z == real(0)) { return; }
     let vc = ia[c];
-    var s = V(real(0), real(0), real(0));
+    var says = V(real(0), real(0), real(0));
+    var open = V(real(0), real(0), real(0));
+    var mean = real(0);
+    var all_sides = real(0);
     for (var k = cst[c]; k < cst[c + 1u]; k = k + 1u) {
         let f = cfc[k];
         // (the wall and the lid say nothing of what changes along the layer)
         if (!is_side(f, c)) { continue; }
-        // how much more the face has than the cell, along the outward normal
-        var over: real;
+        // how much more the face has than the cell, and its area along the layer, outwards
+        var more = real(0);
+        var out = real(1);
         if (f >= p.ni) {
             if (bc_kind(f) == K_EMPTY) { continue; }
-            over = ib[f - p.ni] - vc;
-        } else if (over_edge(f)) {
-            // (no side of a sharp edge sees the other)
-            continue;
-        } else if (own[f] == c) {
-            over = (real(1) - wt[f]) * (ia[nbr[f]] - vc);
+            more = ib[f - p.ni] - vc;
         } else {
-            over = -wt[f] * (ia[own[f]] - vc);
+            let mine = own[f] == c;
+            if (!mine) { out = real(-1); }
+            // (no side of a sharp edge sees the other)
+            if (!over_edge(f)) {
+                if (mine) { more = (real(1) - wt[f]) * (ia[nbr[f]] - vc); } else { more = wt[f] * (ia[own[f]] - vc); }
+            }
         }
-        let a = sf_at(f);
-        s.x = s.x + over * a.x;
-        s.y = s.y + over * a.y;
-        s.z = s.z + over * a.z;
+        let s = sf_at(f);
+        let a = scalev(subv(s, scalev(n, dotv(s, n))), out);
+        let wide = sqrt(dotv(a, a));
+        says = addv(says, scalev(a, more));
+        open = addv(open, a);
+        mean = mean + wide * more;
+        all_sides = all_sides + wide;
     }
-    let vl = vol[c];
-    s = V(s.x / vl, s.y / vl, s.z / vl);
-    let off = dotv(V(oa[c], oa[p.nc + c], oa[2u * p.nc + c]), n) - dotv(s, n);
-    oa[c] = s.x + off * n.x;
-    oa[p.nc + c] = s.y + off * n.y;
-    oa[2u * p.nc + c] = s.z + off * n.z;
+    if (all_sides > real(0)) { mean = mean / all_sides; }
+    let along = subv(says, scalev(open, mean));
+    let off = dotv(V(oa[c], oa[p.nc + c], oa[2u * p.nc + c]), n);
+    oa[c] = along.x / vol[c] + off * n.x;
+    oa[p.nc + c] = along.y / vol[c] + off * n.y;
+    oa[2u * p.nc + c] = along.z / vol[c] + off * n.z;
 }
 
 // ---- convection along such layers ------------------------------------------------------------------
