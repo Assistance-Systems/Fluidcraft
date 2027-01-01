@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! The fields a finite-volume run gives that the case itself names or switches on, before it has
-//! run: the passive scalars and gas mixtures of the pressure-based solver and the cavitation
-//! fields of the free-surface solver. [`crate::scenes::planned_fields`] lists what a solver always
-//! writes by its own names; these names come from the case ("Dye", "H2 mass fraction"), so they
-//! are owned strings, and [`crate::scenes::catalog`] joins the two lists. The pickers of scenes
-//! and exports, field functions and the checks of reports (`report.add`, `object.set`,
-//! `report.probe_set`) read the catalog, so a report on one of these fields is accepted before
-//! the first run.
+//! The fields a run gives that the case itself names or switches on, before it has run: the
+//! passive scalars and gas mixtures of the pressure-based solver, the cavitation fields of the
+//! free-surface solver, and what the fluid of a lattice Boltzmann run carries.
+//! [`crate::scenes::planned_fields`] lists what a solver always writes by its own names; these
+//! names come from the case ("Dye", "H2 mass fraction"), so they are owned strings, and
+//! [`crate::scenes::catalog`] joins the two lists. The pickers of scenes and exports, field
+//! functions and the checks of reports (`report.add`, `object.set`, `report.probe_set`) read
+//! the catalog, so a report on one of these fields is accepted before the first run.
 //!
 //! Each list follows the gate of the solver that writes the field: `fluidcraft_fv::solver`
 //! (passive scalars), `fluidcraft_fv::species` (gases) and `fluidcraft_fv::vof::run`
@@ -28,9 +28,9 @@ fn scalar(name: impl Into<String>, unit: &str) -> PlannedField {
 }
 
 /// The fields of a run of `case` that depend on what its first region's physics holds (the run
-/// solves the first region), besides [`crate::scenes::planned_fields`]. None for the lattice
-/// solver and for what the solver does not carry: the density-based solver has no scalars or
-/// gases, the Eulerian solver takes neither, and a free surface takes no gases or scalars.
+/// solves the first region), besides [`crate::scenes::planned_fields`]. None for what the solver
+/// does not carry: the density-based solver has no scalars or gases, the Eulerian solver takes
+/// neither, and a free surface takes no gases or scalars.
 pub fn extra_fields(case: &Case) -> Vec<PlannedField> {
     let Some(p) = case.setup.regions.get(0).and_then(|r| case.setup.physics.by_name(&r.physics)) else { return vec![] };
     match case.solver.method {
@@ -41,6 +41,7 @@ pub fn extra_fields(case: &Case) -> Vec<PlannedField> {
         },
         // every density-based run writes it (a free surface runs on the two-phase solver whatever the method says)
         SolverMethod::FvDensity { .. } if !p.free_surface() => vec![scalar("Absolute total pressure", "Pa")],
+        SolverMethod::Lbm { .. } => case.carried_on_lattice().shown().into_iter().map(|(_, name, unit)| scalar(name, unit)).collect(),
         _ => vec![],
     }
 }

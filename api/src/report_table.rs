@@ -36,6 +36,9 @@ pub struct Row {
     pub max: Option<f64>,
     /// How many samples the mean, minimum and maximum are over.
     pub samples: usize,
+    /// What its values are means over, for a report that averages them (`average_over`): "the last 10 s".
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mean_over: Option<String>,
     /// Step and physical time (s) of the latest value.
     pub step: Option<usize>,
     pub time: Option<f64>,
@@ -145,6 +148,7 @@ pub fn rows(reports: &ObjectList<Report>, samples: &[Sample], ctx: Option<&Repor
                 min: None,
                 max: None,
                 samples: 0,
+                mean_over: r.average_over.as_ref().map(|w| w.describe()),
                 step: None,
                 time: None,
                 source: String::new(),
@@ -349,7 +353,7 @@ impl Waiting<'_> {
         match &self.spec.fv {
             // the lattice gives no values on boundary faces (the report's panel says so), and finds
             // the part's named surfaces as a run starts that has reports on them
-            None if r.needs_finite_volume() => return None,
+            None if r.needs_finite_volume(&self.spec.opts.carries.at_points()) => return None,
             None if r.surface_load().is_some() && fluidcraft::case::surface_load_specs(&self.spec.reports).is_empty() => return Some(NEXT_RUN),
             _ => {}
         }
@@ -414,6 +418,7 @@ pub fn on_its_way(r: &Row) -> bool {
 pub fn trend_words(r: &Row) -> String {
     match (r.trend, moves_by(r)) {
         (Some(Trend::Settled), _) => "settled".into(),
+        (Some(Trend::Swings), Some(by)) if r.mean_over.is_some() => format!("moves by {by}"),
         _ if about_zero(r).is_some() => "about zero".into(),
         (Some(Trend::Swings), Some(by)) => format!("swings by {by}"),
         (Some(Trend::Swings), None) => "swings".into(),
@@ -429,11 +434,11 @@ pub(crate) fn moves_by(r: &Row) -> Option<String> {
 }
 
 /// A report's value to read at a glance: "1.139", "12.31 N"; for one that swings its mean with how
-/// far it goes to either side, "1.139 ± 0.052".
+/// far it goes to either side, "1.139 ± 0.052" (one that averages its values is a mean already).
 pub fn at_a_glance(r: &Row) -> Option<String> {
     let unit = if r.unit.is_empty() { String::new() } else { format!(" {}", r.unit) };
     match (r.trend, r.mean, r.min.zip(r.max)) {
-        (Some(Trend::Swings), Some(mean), Some((lo, hi))) if r.read(mean) != 0.0 || r.read(0.5 * (hi - lo)) != 0.0 => {
+        (Some(Trend::Swings), Some(mean), Some((lo, hi))) if r.mean_over.is_none() && (r.read(mean) != 0.0 || r.read(0.5 * (hi - lo)) != 0.0) => {
             let (mean, (half, digits)) = (r.read(mean), two_digits(0.5 * (hi - lo)));
             // the mean to the digit the swing is given to
             let mean = digits.filter(|_| mean.abs() < 1e6).map_or_else(|| number(mean), |d| format!("{mean:.d$}"));
@@ -464,8 +469,10 @@ pub(crate) fn constant(r: &Row) -> bool {
 pub fn in_words(r: &Row, going: bool) -> String {
     let moves = moves_by(r).unwrap_or_else(|| percent(0.0));
     let over = fluidcraft_advisor::judged_over(r.over);
+    let swings = r.trend == Some(Trend::Swings);
     match r.trend {
         _ if going => "So far: the run is not at its end yet.".into(),
+        Some(_) if swings && r.mean_over.is_some() => format!("Its mean over {} moved by {moves} over {over}.", r.mean_over.as_deref().unwrap_or_default()),
         Some(Trend::Settled) => format!("Settled: it moved by {moves} over {over}."),
         Some(_) if about_zero(r).is_some() => format!("About zero: over {over} it moved by {moves} of \"{}\".", about_zero(r).unwrap_or_default()),
         Some(Trend::Swings) => format!("It swings by {moves} and does not settle on one value: this is its mean."),
@@ -490,6 +497,7 @@ pub struct Answer {
     /// What the flow is asked for ([`Case::flow_report`]), then the force behind it: the drag
     /// coefficient and the drag force. Then how warm the solids are, or first of all when one of them
     /// makes heat ([`Case::solid_temperatures`]): the first of these is [`Case::headline_report`].
+    /// Of a fire in still air what is measured in the flow, in place of the forces.
     pub values: Vec<Found>,
     /// How far the solid that makes heat is over the flow that comes in ([`Over`]).
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -535,8 +543,9 @@ pub fn wrong_in_words(e: &EnergySpot, nb: bool) -> String {
 /// `wrong`: where the flow it ended with cannot be as it is. None before it has a value.
 pub fn answer(case: &Case, rows: &[Row], going: bool, wrong: Option<&EnergySpot>) -> Option<Answer> {
     const TEMPERATURES: usize = 2;
-    let mut names: Vec<&str> = vec![];
-    if let Some(head) = case.flow_report() {
+    const MEASURED: usize = 3;
+    let mut names: Vec<&str> = crate::still_air::measured(case).into_iter().take(MEASURED).map(|r| r.name.as_str()).collect();
+    if let Some(head) = case.flow_report().filter(|_| names.is_empty()) {
         names.push(&head.name);
         // the force a coefficient stands for: the same load on the same surfaces, in newtons
         if let ReportKind::ForceCoefficient { direction, .. } = &head.kind {
@@ -545,7 +554,8 @@ pub fn answer(case: &Case, rows: &[Row], going: bool, wrong: Option<&EnergySpot>
         }
     }
     let warm = case.solid_temperatures();
-    let hot = warm.iter().filter(|w| w.1).chain(warm.iter().filter(|w| !w.1)).take(TEMPERATURES).map(|w| w.0.name.as_str());
+    let hot: Vec<&str> = warm.iter().filter(|w| w.1).chain(warm.iter().filter(|w| !w.1)).take(TEMPERATURES).map(|w| w.0.name.as_str()).collect();
+    names.retain(|n| !hot.contains(n));
     let at = if warm.iter().any(|w| w.1) { 0 } else { names.len() };
     names.splice(at..at, hot);
     if names.is_empty() {
@@ -763,6 +773,43 @@ mod tests {
         assert_eq!((a.trend, a.in_words.as_str()), (None, "Too few steps to tell whether it has settled."));
         assert!(get(after(300, settled), true).unwrap().in_words.starts_with("So far"));
         assert!(get(after(0, settled), false).is_none(), "no value before the first step");
+    }
+
+    /// A fire in still air: how warm it is over it and how fast the air rises lead what the run found, as the means that they are, and the
+    /// forces on the part are not told. In a wind they are.
+    #[test]
+    fn a_fire_in_still_air_is_told_by_what_rises() {
+        let mut s = crate::Session::default();
+        let shape = serde_json::json!({"type": "box", "min": [-0.3, -0.3, 1.1], "max": [0.3, 0.3, 1.9]});
+        for (id, p) in [
+            ("parts.add", serde_json::json!({"name": "Bin", "source": {"type": "box", "size": [1.0, 1.0, 1.0]}})),
+            ("fire.set", serde_json::json!({"physics": "Fluid", "fire": {"name": "Bin", "shape": shape, "hrr": {"type": "constant", "hrr": 1e5}}})),
+            ("case.still_air", serde_json::json!({"ground": true, "seconds": 20.0})),
+        ] {
+            crate::execute(&mut s, id, p).unwrap_or_else(|e| panic!("{id}: {e:?}"));
+        }
+        let case = &s.case;
+        let key = |name: &str| case.reports.by_name(name).and_then(Report::solver_key).unwrap();
+        let (warm, fast) = (key("Temperature over the fire"), key("Upward speed over the fire"));
+        // it puffs twice in a second, by a third to either side, and its mean gets less by 0.25 % in each
+        let puff = |t: f64| 1.0 + (4.0 * std::f64::consts::PI * t).sin() / 3.0 - 0.0025 * t;
+        let sample = |k: usize| {
+            let t = 0.05 * k as f64;
+            Sample { step: k, time: t, force: [1e-3 * (7.0 * t).sin(), 0.0, 1e-4 * t], surface_stats: vec![(warm, 300.0 + 200.0 * puff(t)), (fast, 4.0 * puff(t))], ..EMPTY }
+        };
+        let samples: Vec<Sample> = (1..=400).map(sample).collect();
+        let ctx = ReportContext::new(1.2, 1.0, 1.0, 1.0).starting_at(Some(293.15));
+        let rows = rows(&case.reports, &samples, Some(&ctx), "run 1", RunKind::Transient);
+        let row = |name: &str| rows.iter().find(|r| r.name == name).unwrap();
+        assert_eq!((row("Temperature over the fire").mean_over.as_deref(), row("Drag force").mean_over.as_deref()), (Some("the last 10 s"), None));
+        let a = answer(case, &rows, false, None).unwrap();
+        assert_eq!(a.line(), "Temperature over the fire 492.5 K, Upward speed over the fire 3.850 m/s");
+        assert_eq!((a.trend, a.in_words.as_str()), (Some(Trend::Swings), "Its mean over the last 10 s moved by 2.5 K over the last fifth of the run."));
+        assert_eq!(trend_words(row("Temperature over the fire")), "moves by 2.5 K");
+        // the same reports in a wind
+        let inlet = serde_json::json!({"region": "Tunnel", "name": "Inlet", "kind": {"type": "inlet", "speed": 2.0, "direction": [1.0, 0.0, 0.0]}});
+        crate::execute(&mut s, "boundary.set", inlet).unwrap();
+        assert!(answer(&s.case, &rows, false, None).unwrap().line().starts_with("Drag coefficient "));
     }
 
     /// A chip in the wind: how hot it gets leads what the run found, and is told in kelvin; without

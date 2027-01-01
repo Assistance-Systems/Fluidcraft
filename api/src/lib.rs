@@ -69,6 +69,7 @@ pub mod session;
 pub mod setupedit;
 pub mod site;
 pub mod states;
+pub mod still_air;
 pub mod surface_reports;
 pub mod tables;
 pub mod values;

@@ -41,7 +41,7 @@ struct TP { t: f32, a: f32, b: f32, c: f32 }
 @group(0) @binding(5) var<storage, read> plist: array<u32>;
 // what they say (ρ, ∇ρ, u, ∂u/∂x, ∂u/∂y, ∂u/∂z, and with the law of the wall what the walls beside them slide with: SAID
 // per cell) at the start (6) and end (7) of the parent's step, and after them how much of their speed the walls that move
-// have then
+// have then, and where the strain counts by what it has more than its mean how large that mean is in each of those cells
 @group(0) @binding(6) var<storage, read_write> mac_a: array<real>;
 @group(0) @binding(7) var<storage, read_write> mac_b: array<real>;
 // per ghost: child cell, its way from the first of its parent cells (x, y, z as bits, in parent cells), then the
@@ -292,9 +292,9 @@ fn hold(h: ptr<function, Held>, share: real, e: Corner, u: vec3<real>, g: mat3x3
 
 // Post-collision populations of a cell with density ρ, velocity u and strain S, regularised:
 // equilibrium + Π* with Π* = (1 − 1/τ) Π_neq = −(2/3) ρ (τ − 1) S, τ with the LES eddy viscosity,
-// and what it holds beside that; the cumulant collision leaves its own with that stress. `from_s` and `h` are in
-// the lattice units of the other level: the cells and the time step of the parent are twice the child's.
-fn rebuild(to_child: bool, rho: real, u: vec3<real>, from_s: Strain, h: ptr<function, Held>) -> array<real, Q> {
+// and what it holds beside that; the cumulant collision leaves its own with that stress. `steady` of the strain is no eddy's. It,
+// `from_s` and `h` are in the lattice units of the other level: the cells and the time step of the parent are twice the child's.
+fn rebuild(to_child: bool, rho: real, u: vec3<real>, from_s: Strain, steady: real, h: ptr<function, Held>) -> array<real, Q> {
     var out: array<real, Q>;
     var scale: real = 2.0;
     var tau0 = R.ptau0;
@@ -313,7 +313,7 @@ fn rebuild(to_child: bool, rho: real, u: vec3<real>, from_s: Strain, h: ptr<func
     let s = Strain(scale * from_s.d, scale * from_s.o);
     let ss = dot(s.d, s.d) + 2.0 * dot(s.o, s.o);
     var tau = tau0;
-    if (les != 0u) { tau = tau0 + 3.0 * cs2 * sqrt(2.0 * ss); }
+    if (les != 0u) { tau = tau0 + 3.0 * cs2 * max(sqrt(2.0 * ss) - scale * steady, 0.0); }
     var re = rho;
     if (R.inc != 0u) { re = 1.0; }
     let k = -(2.0 / 3.0) * re * (tau - 1.0);
@@ -376,6 +376,7 @@ fn sample_macro(@builtin(global_invocation_id) gid: vec3<u32>) {
     let m0 = parent_mom(idx);
     let up = come_up(0u, pclock[0]);
     if (k == 0u) { mac_a[R.n_list * SAID] = up; }
+    if (STEADY) { mac_a[R.n_list * SAID + 1u + k] = parent_steady(idx); }
     let o = k * SAID;
     let slide = parent_slide(idx);
     mac_a[o] = m0.x;
@@ -439,6 +440,7 @@ fn fill_ghost(@builtin(global_invocation_id) gid: vec3<u32>) {
     var rho: real = 0.0;
     var u = vec3<real>(0.0);
     var g = mat3x3<real>(vec3<real>(0.0), vec3<real>(0.0), vec3<real>(0.0));
+    var steady: real = 0.0;
     var held: Held;
     // in time a straight line from the start of the parent's step to its end, as `fill_ghosts` in src/refine.rs
     for (var end = 0u; end < 2u; end++) {
@@ -466,12 +468,15 @@ fn fill_ghost(@builtin(global_invocation_id) gid: vec3<u32>) {
             rho += share * (w.value * (c.rho - 1.0) + dot(w.slope, c.drho));
             u += share * (w.value * (c.u - still) + c.du * w.slope);
             for (var b = 0u; b < 3u; b++) { g[b] += share * e.w * c.du[b]; }
+            if (STEADY) { steady += share * w.value * said(at_end, R.n_list, 1u + ghosts[base + 4u + from_j]); }
             // the child's viscosity in the parent's lattice units is half of its own, (τ − ½)/3
             if (HOLDS) { hold(&held, share, e, c.u, c.du, (R.ctau0 - 0.5) / 6.0); }
         }
     }
-    let f = rebuild(true, 1.0 + rho, child_after(cell, u), strain(g), &held);
+    let f = rebuild(true, 1.0 + rho, child_after(cell, u), strain(g), steady, &held);
     for (var i = 0u; i < Q; i++) { cf[cat(cell, i)] = f[i]; }
+    // (which is half as large in the child's units)
+    if (STEADY) { set_child_steady(cell, 0.5 * steady); }
 }
 
 @compute @workgroup_size(64)
@@ -495,6 +500,7 @@ fn restrict_down(@builtin(global_invocation_id) gid: vec3<u32>) {
     var sd = vec3<real>(0.0);
     var so = vec3<real>(0.0);
     var n: real = 0.0;
+    var steady: real = 0.0;
     var held: Held;
     let up = come_up(1u, cclock[0]);
     for (var j = 0u; j < 8u; j++) {
@@ -532,6 +538,7 @@ fn restrict_down(@builtin(global_invocation_id) gid: vec3<u32>) {
         u += m.yzw;
         sd += s.d;
         so += s.o;
+        if (STEADY) { steady += child_steady(idx); }
         n += 1.0;
         // the parent's viscosity in the child's lattice units is twice its own, (τ − ½)/3
         if (holds) { hold(&held, 1.0, e, m0.yzw, g, 2.0 * (R.ptau0 - 0.5) / 3.0); }
@@ -541,6 +548,6 @@ fn restrict_down(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (n < 8.0) { held = Held(); }
     if (n == 0.0) { rho = 1.0; }
     let inv = 1.0 / max(n, 1.0);
-    let f = rebuild(false, rho * inv, parent_after(pcell, u * inv), Strain(sd * inv, so * inv), &held);
+    let f = rebuild(false, rho * inv, parent_after(pcell, u * inv), Strain(sd * inv, so * inv), steady * inv, &held);
     for (var i = 0u; i < Q; i++) { pf[pat(pcell, i)] = f[i]; }
 }

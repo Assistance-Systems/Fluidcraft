@@ -2,8 +2,7 @@
 
 # Fires: sources of heat and smoke
 
-FluidCraft's finite-volume solver can burn a fire the way fire-safety engineering designs with
-one: a source of heat and smoke whose heat release rate (HRR) you give, as a constant, a
+FluidCraft can burn a fire the way fire-safety engineering designs with one: a source of heat and smoke whose heat release rate (HRR) you give, as a constant, a
 t-squared growth curve or a table. Its heat warms the gas, its smoke (CO₂, water vapour, CO and
 soot) is carried by the flow, and the hot gas rises by its own buoyancy into a plume and a smoke
 layer under the ceiling. From the smoke the run shows the visibility, the CO concentration and the
@@ -13,6 +12,10 @@ There is no combustion chemistry: no flame model, mixture fraction or reaction r
 spread over surfaces, no extinction when the oxygen runs out, and the fire does not answer to its
 ventilation. The fire burns as given, as in the design fires of C/VM2, NFPA 92 or BS 7974, and
 the run says so where the air at the fire runs low on oxygen.
+
+Both solvers take the same fires. The finite volumes have all that is on this page. The lattice Boltzmann solver runs a fire in
+time, in a wind with gusts and among buildings, without radiation and without the dose: [Fires on the
+lattice](lattice-gas.md#fires) says what is different there.
 
 STAR-CCM+ users set such a fire up as a volumetric energy source and species mass sources (no
 reaction model); Fluent users as energy and species source terms in a cell zone; in FDS it is a
@@ -126,7 +129,7 @@ fires went in).
 | `Smoke density` | mg/m³ | the soot's mass per volume, ρ Y_soot |
 | `Extinction coefficient` | 1/m | K = K_m ρ Y_soot, K_m = 8700 m²/kg (Mulholland & Croarkin 2000) |
 | `Visibility` | m | V = C/K with C = 3 (signs that reflect light; C = 8 for signs that give light, Jin 1978), up to 30 m |
-| `CO concentration` | ppm | by volume |
+| `CO concentration` | ppm | by volume (`Fire CO concentration` when the mixture has CO of its own) |
 | `CO2 volume percent` | vol-% | the fires' CO₂ (`Fire CO2 volume percent` when the mixture has CO₂ of its own) |
 | `O2 volume percent` | vol-% | the oxygen left in the air (when the carrier is air) |
 | `Heat release rate per volume` | kW/m³ | where the fires' heat goes in |
@@ -186,6 +189,23 @@ and a fire from a table (s, W):
 {"command": "fire.remove", "physics": "Air", "name": "Bin"}
 ```
 
+A fire in the open on a calm day needs a domain that is open all round. A new case is a wind tunnel, and one command takes the
+wind out of it:
+
+```json
+{"command": "case.still_air", "ground": true}
+```
+
+The sides of the domain open to the air around them, the air starts at rest, and the run lasts until the fire burns at its highest
+and its plume has gone the height of the domain twenty times (or the `seconds` you give). `ground` puts a floor at the part's lowest
+point, for what stands on the ground; false leaves air under it. An automatic domain is a wind tunnel's, short before the part, long
+behind it and low over it, and gets lengths for a plume instead: as far to each side, and two and a half times as high as the
+flames. Two reports tell how warm it is and how fast the air rises over the largest fire, half as high over the tip of its flames as
+they are high, as means over the last half of the run, since flames puff. The answer of the run starts with them, and not with the
+force on the part, which says nothing about a fire in still air. In Studio it is **Let the air stand still** on the region's menu,
+and the button beside the message that an inlet at 0 m/s gives. See [Still air and open
+sides](lattice-gas.md#still-air-and-open-sides).
+
 In Studio, the physics' **Fires** node lists the fires with their curve (constant, t-squared with
 its growth class, α and peak, or a table of times and kW), fuel (the presets above, each value
 overridable with a Reset), radiative fraction and shape (a burner picks from the walls of the
@@ -212,10 +232,11 @@ The advisor adds:
 | `bp.fire.resolution` | D*/δx below 4 (warning) or above 16 (note), with the mesh plan's cell size at the fire | NUREG-1824 / EPRI 1011999 (2007), vol. 7; FDS User's Guide (NIST SP 1019) |
 | `bp.fire.heat` | heat off, or a density that is not the ideal gas | Rehm & Baum (1978), J. Res. NBS 83(3); Gray & Giorgini (1976) |
 | `bp.fire.gravity` | gravity off | Heskestad, SFPE Handbook (fire plumes); Rehm & Baum (1978) |
-| `bp.fire.radiation` | a fire of 200 kW or more without P-1 or discrete-ordinates radiation | Drysdale (2011), ch. 2 and 9; Tewarson, SFPE Handbook |
+| `bp.fire.radiation` | a fire of 200 kW or more without P-1 or discrete-ordinates radiation (on the lattice, which has none, a note) | Drysdale (2011), ch. 2 and 9; Tewarson, SFPE Handbook |
 | `bp.fire.transient` | a fire that grows, in a steady run | NFPA 92 (2021); Karlsson & Quintiere (2000) |
 | `bp.fire.opening_pressure` | an opening held at a pressure other than the surroundings' | Steckler, Quintiere & Rinkinen (1982), NBSIR 82-2520; FDS User's Guide |
-| `bp.fire.ignored_by_lbm` | fires on the lattice Boltzmann method | set-up check |
+| `bp.fire.room` | the flames (Heskestad's height over a burner, or the fire's own volume) reach out of the domain, whose gas gets all of their heat; the button beside it makes the domain two and a half times as high as they are | Heskestad, SFPE Handbook (flame height); FDS User's Guide |
+| `bp.fire.still_air` | nothing blows through the domain, and its sides are still walls without friction (warning) or the run counts passes of the wind (note) | Heskestad, SFPE Handbook (fire plumes); McCaffrey (1979), NBSIR 79-1910; FDS User's Guide |
 
 ## Good practice
 
@@ -241,6 +262,10 @@ The advisor adds:
 * No combustion: the flame is a volume of heat and smoke sources, its temperature follows from
   the heat put into its cells. Flame temperatures in the fire's own cells depend on the cells
   and are not those of a real flame; judge the plume above it and the smoke away from it.
+* The volume stands where you put it, and over a burner it stands upright, in the wind too. A real
+  flame of a metre or two leans far over when the wind blows a few metres a second, so its smoke
+  starts out lower and hotter than the run has it. Where that matters, beside a wall for instance,
+  give a burner a lower flame height, or put a box where the flames will lie.
 * No flame spread, no ignition of other objects, no extinction, no ventilation-limited burning,
   no suppression (sprinklers, water mist).
 * One lumped products gas per fire: the yields are fixed (those of a well-ventilated fire).
@@ -251,8 +276,9 @@ The advisor adds:
   irritants, no heat dose.
 * The smoke layer is that of the whole domain's horizontally averaged profile: in a large or
   divided domain judge it from probes at the places that matter.
-* Fires need the pressure-based finite-volume solver with one gas phase; the lattice Boltzmann
-  method, the density-based solver and free surfaces ignore or refuse them.
+* Fires need the pressure-based finite-volume solver with one gas phase, or the
+  [lattice Boltzmann solver](lattice-gas.md#fires); the density-based solver and free surfaces
+  refuse them.
 
 ## Tests and validation
 

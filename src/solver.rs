@@ -99,6 +99,16 @@ pub(crate) struct Bc {
     pub(crate) inner: usize,
 }
 
+/// The pressure faces of a lattice with fluid at rest outside.
+struct Still<'a> {
+    grid: Grid,
+    faces: &'a [[Face; 2]; 3],
+    flags: &'a [u8],
+    mirror: &'a [[u8; QMAX]; 8],
+    inc: bool,
+    bcs: &'a [Bc],
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct Relax {
     pub(crate) wp: f64,
@@ -129,13 +139,19 @@ fn omega_minus(tau: f64, lambda: f64) -> f64 {
 mod k32 {
     type R = f32;
     include!("solver/kernel.rs");
+    include!("solver/carry.rs");
 }
 
 mod k64 {
     type R = f64;
     include!("solver/kernel.rs");
+    include!("solver/carry.rs");
 }
 
+pub(crate) mod carried;
+pub use carried::{everywhere, Amount, Behind, Carried, Course, OfWall, Place, Source};
+use carried::Cargo;
+pub(crate) mod eddies;
 pub(crate) mod gusts;
 mod inlet;
 mod mirrors;
@@ -143,7 +159,7 @@ pub use gusts::Gusts;
 pub(crate) mod surface;
 pub use surface::{SurfLink, SurfLinks};
 pub(crate) mod walls;
-pub use walls::{Motion, MovingSurface, MovingWalls, RoughSurface};
+pub use walls::{Motion, Mouth, MovingSurface, MovingWalls, RoughSurface};
 pub(crate) mod wall_law;
 use wall_law::WallLaw;
 pub(crate) mod zones;
@@ -215,6 +231,14 @@ impl Pops {
         match self {
             Pops::Single(v) => v[cell * q..(cell + 1) * q].iter_mut().zip(val).for_each(|(o, x)| *o = *x as f32),
             Pops::Double(v) => v[cell * q..(cell + 1) * q].copy_from_slice(&val[..q]),
+        }
+    }
+
+    /// Add to value `k`.
+    pub(crate) fn add(&mut self, k: usize, by: f64) {
+        match self {
+            Pops::Single(v) => v[k] = (f64::from(v[k]) + by) as f32,
+            Pops::Double(v) => v[k] += by,
         }
     }
 
@@ -359,23 +383,31 @@ pub struct Solver {
     pub grid: Grid,
     pub faces: [[Face; 2]; 3],
     pub(crate) src: Pops,
-    dst: Pops,
+    pub(crate) dst: Pops,
     pub flags: Vec<u8>,
     pub(crate) bnd: Vec<u32>,
     pub(crate) qs: Vec<[f32; QMAX]>,
     pub(crate) bcs: Vec<Bc>,
+    /// whether the fluid outside the pressure faces is at rest ([`Solver::calm_outside`])
+    pub(crate) calm: bool,
     /// per boundary cell and incoming direction: the velocity of a link through a velocity face
     /// (inlet.rs; at the midpoint of the link where the flow through the face is even), and that of
     /// the wall a link meets (walls.rs)
     pub(crate) uv: Vec<[[f32; 3]; QMAX]>,
     /// the walls that move
     pub(crate) walls: MovingWalls,
-    /// whether any does, or slides for the friction of the law of the wall
+    /// whether any does, or slides for the friction of the law of the wall, or lets fluid through
     pub(crate) moving: bool,
+    /// what comes through each of the walls' mouths
+    pub(crate) mouths: Vec<walls::Blows>,
+    /// the links of those that draw fluid in
+    pub(crate) drawn: Vec<walls::Drawn>,
     /// the cells beside the walls that take that friction (wall_law.rs)
     pub(crate) law: WallLaw,
     /// extra viscosity per cell (sponge layer); empty when there is no sponge
     pub(crate) nu_extra: Vec<f32>,
+    /// what the strain has that is no eddy's ([`Solver::set_shear_improved`])
+    pub(crate) steady: eddies::Steady,
     mirror: [[u8; QMAX]; 8],
     /// Velocity set (D3Q19 for TRT, D3Q27 for the cumulant collision).
     pub lat: &'static Lat,
@@ -404,6 +436,8 @@ pub struct Solver {
     pub(crate) gusts: Vec<gusts::GustFace>,
     /// The volumes in which something acts on the fluid, on this grid ([`Solver::set_zones`]).
     pub(crate) zones: ZoneTable,
+    /// What the fluid carries ([`Solver::set_carried`]).
+    pub(crate) cargo: Cargo,
 }
 
 /// Middle of the bounding box of the measured obstacles (the default point moments are taken
@@ -430,7 +464,7 @@ fn measured_centre(obstacles: &[Obstacle], g: &Grid) -> V3 {
 /// Neighbour of cell `p` at offset `sign * c`, honouring periodic and symmetry faces.
 /// Returns the cell index and the mask of axes that were mirrored.
 #[inline(always)]
-fn resolve(dims: [usize; 3], faces: &[[Face; 2]; 3], p: [usize; 3], c: [i32; 3], sign: i32) -> (usize, usize) {
+pub(crate) fn resolve(dims: [usize; 3], faces: &[[Face; 2]; 3], p: [usize; 3], c: [i32; 3], sign: i32) -> (usize, usize) {
     let mut q = [0i64; 3];
     let mut mask = 0usize;
     for a in 0..3 {
@@ -632,19 +666,31 @@ impl Solver {
                     uv[l.i] = u.map(|v| v as f32);
                     l.t = q[lat.opp[l.i]] as f64;
                 }
+                let mouths = walls::mouths(walls, &setup.obstacles, &mirrors, g.dx, &met, |i| lat.w64[i]);
                 // (beside a cell with the flag `WALL`)
                 let side = met.iter().any(|l| l.owner == NO_OWNER || !setup.obstacles[l.owner as usize].measure);
                 let rough = if walls.law { walls::roughness(walls, &faces, dims, &setup.obstacles, &mirrors, &met, |i| lat.w64[i]) } else { None };
-                let law = walls.law.then(|| around.cell(idx, p, &met, rough.as_ref())).flatten().map(|(cell, reads, links)| ((cell, reads), links, side));
-                any.then_some((idx, q, uv, law))
+                // (what lets fluid through has no friction)
+                let law = (walls.law && mouths.is_empty()).then(|| around.cell(idx, p, &met, rough.as_ref())).flatten().map(|(cell, reads, links)| ((cell, reads), links, side));
+                any.then_some((idx, q, uv, law, mouths))
             })
             .collect();
+        let mouths = walls::Blows::all(walls, &setup.obstacles, g.dx, links.iter().map(|l| (l.0, g.coords3(l.0), &l.4[..])));
         let mut bnd = vec![u32::MAX; n];
         let mut qs = Vec::with_capacity(links.len());
         let mut uvs = Vec::with_capacity(links.len());
         let mut law = WallLaw::default();
-        for (idx, q, uv, beside) in links {
+        let mut drawn = vec![];
+        for (idx, mut q, mut uv, beside, through) in links {
             bnd[idx] = qs.len() as u32;
+            for b in &through {
+                let mouth = &mouths[b.mouth];
+                q[lat.opp[b.i]] = walls::HALF_WAY;
+                uv[b.i] = mouth.on(b, lat.c[b.i].map(f64::from), lat.w64[b.i]).map(|v| v as f32);
+                if mouth.draws() {
+                    drawn.push(walls::Drawn::new(idx, qs.len(), b.i, uv[b.i]));
+                }
+            }
             if let Some((cell, links, side)) = beside {
                 let own: Vec<[f32; 3]> = links.iter().map(|l| uv[lat.opp[l.d as usize]]).collect();
                 law.push(cell, qs.len(), links, own.into_iter(), side);
@@ -725,6 +771,8 @@ impl Solver {
             uv: uvs,
             walls: walls.clone(),
             moving,
+            mouths,
+            drawn,
             law,
             nu_extra,
             mirror,
@@ -743,6 +791,9 @@ impl Solver {
             surf_loads: vec![],
             gusts: vec![],
             zones: ZoneTable::default(),
+            cargo: Cargo::default(),
+            steady: Default::default(),
+            calm: false,
         }
     }
 
@@ -807,6 +858,7 @@ impl Solver {
     /// Advance one time step.
     pub fn step(&mut self) {
         self.blow(self.time + 1);
+        self.draw();
         self.slide(self.ramp_at(self.time + 1) as f64);
         match self.collision {
             Collision::Trt => self.step_impl::<Q19>(),
@@ -827,17 +879,20 @@ impl Solver {
             relax: self.relax,
             uv: &self.uv,
             moving: self.moving,
+            tight: self.carries(),
             nu_extra: &self.nu_extra,
             ramp,
-            bcs: &self.bcs,
+            bcs: if self.calm { &[] } else { &self.bcs },
             moment_ref: self.moment_ref_cells(),
             zones: &self.zones,
+            follows: self.steady.follows,
         };
-        let (force, torque) = match (&self.src, &mut self.dst) {
-            (Pops::Single(s), Pops::Single(d)) => k32::step::<L>(&c, s, d),
+        let steady = &mut self.steady.strain;
+        let (mut force, mut torque) = match (&self.src, &mut self.dst) {
+            (Pops::Single(s), Pops::Single(d)) => k32::step::<L>(&c, s, d, steady),
             (Pops::Double(s), Pops::Double(d)) => {
-                let c = k64::Ctx { grid: c.grid, faces: c.faces, flags: c.flags, bnd: c.bnd, qs: c.qs, mirror: c.mirror, relax: c.relax, uv: c.uv, moving: c.moving, nu_extra: c.nu_extra, ramp, bcs: c.bcs, moment_ref: c.moment_ref, zones: c.zones };
-                k64::step::<L>(&c, s, d)
+                let c = k64::Ctx { grid: c.grid, faces: c.faces, flags: c.flags, bnd: c.bnd, qs: c.qs, mirror: c.mirror, relax: c.relax, uv: c.uv, moving: c.moving, tight: c.tight, nu_extra: c.nu_extra, ramp, bcs: c.bcs, moment_ref: c.moment_ref, zones: c.zones, follows: c.follows };
+                k64::step::<L>(&c, s, d, steady)
             }
             _ => unreachable!("both population buffers share one precision"),
         };
@@ -850,6 +905,9 @@ impl Solver {
                 Pops::Double(s) => surface::regroup(&t.links, t.groups(), &self.grid, self.lat.c, mr, |_, l| k64::surface_m::<L>(s, flags, l) + push(l)),
             };
         }
+        walls::less_own(&self.mouths, ramp * ramp, self.moment_ref_cells(), &mut force, &mut torque, &mut self.surf_loads);
+        self.still_sides::<L>();
+        self.carry::<L>(ramp);
         self.time += 1;
         std::mem::swap(&mut self.src, &mut self.dst);
         self.force = force;
@@ -869,11 +927,32 @@ impl Solver {
         6.0 * self.lat.w64[i] * cu * if l.q < 0.5 { 1.0 } else { 0.5 / f64::from(l.q) }
     }
 
+    /// Say that the fluid outside the pressure faces is at rest: what comes in through them then comes straight in, with the pressure that is
+    /// left when it has got its speed. It has the velocity of the cell beside it otherwise, as the wind along an open side of a tunnel must,
+    /// and the pressure of the surroundings.
+    ///
+    /// Without it nothing holds the air of a room that is open all round. It comes in with the draught that is there, and with a push of its
+    /// own for nothing: a draught that an eddy leaves behind grows until it blows the plume of a fire over.
+    pub fn calm_outside(&mut self) {
+        self.calm = true;
+    }
+
+    /// What the cells outside the pressure faces hold after the step that has not been taken yet, where the fluid there is at rest.
+    fn still_sides<L: Lattice>(&mut self) {
+        let s = Still { grid: self.grid, faces: &self.faces, flags: &self.flags, mirror: &self.mirror, inc: self.relax.inc, bcs: if self.calm { &self.bcs } else { &[] } };
+        match &mut self.dst {
+            Pops::Single(f) => k32::still_faces::<L>(&s, f),
+            Pops::Double(f) => k64::still_faces::<L>(&s, f),
+        }
+    }
+
     /// Lay the sponge out again as if the outer faces were `faces`: a face given as periodic
     /// there gets none.
     pub(crate) fn set_sponge(&mut self, faces: [[Face; 2]; 3], w: usize, numax: f64, coarser: usize) {
         let (g, dims) = (self.grid, self.grid.dims());
-        self.nu_extra = (0..g.n()).into_par_iter().map(|i| sponge_at(dims, &faces, g.coords3(i), w, numax, coarser) as f32).collect();
+        let any = faces.iter().flatten().any(|f| matches!(f, Face::Velocity | Face::Pressure));
+        let n = if any { g.n() } else { 0 };
+        self.nu_extra = (0..n).into_par_iter().map(|i| sponge_at(dims, &faces, g.coords3(i), w, numax, coarser) as f32).collect();
     }
 
     /// [`Solver::moment_ref`] in cell indices of this grid (cell centres sit at whole numbers).

@@ -9,7 +9,7 @@
 //! line through it along the direction hits a triangle. Overlapping surfaces count once.
 
 use crate::case::surface_matches;
-use crate::geometry::V3;
+use crate::geometry::{add, cross, sub, V3};
 use fluidcraft_mesh::shells::Closed;
 use rayon::prelude::*;
 use std::path::Path;
@@ -164,6 +164,8 @@ pub struct PartGeometry {
     areas: Mutex<Vec<Area>>,
     /// How far surfaces reach from an axis, worked out so far.
     reaches: Mutex<Vec<(String, V3, V3, f64)>>,
+    /// The areas of surfaces and what way they face, worked out so far.
+    openings: Mutex<Vec<(String, (f64, V3))>>,
     /// What the surfaces close, once it has been asked for.
     closed: OnceLock<Option<Closed>>,
 }
@@ -174,7 +176,17 @@ type Area = (V3, Vec<String>, Option<f64>);
 impl PartGeometry {
     pub fn new(s: crate::parts::Surface) -> PartGeometry {
         let (lo, hi) = bounds(&s.tris);
-        PartGeometry { tris: s.tris, tri_group: s.tri_group, groups: s.groups, lo, hi, areas: Mutex::new(vec![]), reaches: Mutex::new(vec![]), closed: OnceLock::new() }
+        PartGeometry {
+            tris: s.tris,
+            tri_group: s.tri_group,
+            groups: s.groups,
+            lo,
+            hi,
+            areas: Mutex::new(vec![]),
+            reaches: Mutex::new(vec![]),
+            openings: Mutex::new(vec![]),
+            closed: OnceLock::new(),
+        }
     }
 
     /// The mean thickness and the area of what the part's surfaces close, where it is thin: less than a tenth of its length
@@ -215,6 +227,24 @@ impl PartGeometry {
                 l.push((surface.to_string(), about, axis, far));
             }
             far
+        })
+    }
+
+    /// The area of the surface `surface`, m², and the sum of the unit normals of it, each times its area; 0 when the part has no
+    /// such surface.
+    pub(crate) fn opening(&self, surface: &str) -> (f64, V3) {
+        let known = self.openings.lock().ok().and_then(|l| l.iter().find(|(s, _)| s == surface).map(|e| e.1));
+        known.unwrap_or_else(|| {
+            let on = |g: &u32| self.groups.get(*g as usize).is_some_and(|n| n == surface);
+            let mut sum = (0.0, [0.0; 3]);
+            for (t, _) in self.tris.iter().zip(&self.tri_group).filter(|(_, g)| on(g)) {
+                let n = cross(sub(t[1], t[0]), sub(t[2], t[0])).map(|v| 0.5 * v);
+                sum = (sum.0 + dot(n, n).sqrt(), add(sum.1, n));
+            }
+            if let Ok(mut l) = self.openings.lock() {
+                l.push((surface.to_string(), sum));
+            }
+            sum
         })
     }
 

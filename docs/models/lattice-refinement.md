@@ -56,13 +56,16 @@ them, so boxes that follow the flow go by what a cell has more than half the cel
 ## The sides of the tunnel
 
 All sides lie where the domain has them, whatever the size of the cells: walls, mirrors, inlets and outlets. A tunnel as wide
-as the part, between two mirrors, is filled by it from the one to the other.
+as the part, between two mirrors, is filled by it from the one to the other. Where the distances do not go up in whole cells
+of the coarsest level, a side is moved by half a cell at most. A part in the middle that is a whole number of cells wide gets as
+many whole cells on each side, so that a flow that should be alike on both sides is so in the cells too.
 
-In front of an inlet, an outlet and other sides with a given velocity there is a layer that damps sound. It is half as deep
-as the part is across, and at least 8 of its cells; where the cells are larger, it is as deep and as strong. It is thicker
-air, so it also holds back what passes along it. With the velocity given on all four sides, 4 diameters apart, a sphere has
-3 % more drag than without the layer at a Reynolds number of 100, and 5 % more at 100 000. That is the tunnel that
-`fluidcraft tunnel` puts round a part without a case. A new case has mirrors there (*slip walls*), which have no such layer.
+In front of an inlet, an outlet and other sides with a given velocity there is a layer that damps sound, but not [in still
+air](lattice-gas.md#still-air-and-open-sides). It is half as deep as the part is across, and at least 8 of its cells; where the
+cells are larger, it is as deep and as strong. It is thicker air, so it also holds back what passes along it. With the velocity
+given on all four sides, 4 diameters apart, a sphere has 3 % more drag than without the layer at a Reynolds number of 100, and
+5 % more at 100 000. That is the tunnel that `fluidcraft tunnel` puts round a part without a case. A new case has mirrors there
+(*slip walls*), which have no such layer.
 
 ## How many levels
 

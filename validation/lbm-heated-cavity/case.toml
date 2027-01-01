@@ -1,0 +1,41 @@
+# Validation case definition. Read by `cargo xtask validate` and `cargo xtask catalog`.
+id = "lbm-heated-cavity"
+title = "Air between a warm and a cold wall, on a lattice: a square room (de Vahl Davis 1983) and a cube (Tric et al. 2000)"
+
+[harness]
+solver = "lbm"
+status = "verified"
+work_package = "PHYS-LATTICE-GAS"
+tests = "Heat that the fluid of the lattice Boltzmann solver carries: through a warm and a cold wall, along with the stream and by itself, and the lift it gives the air, in laminar flow at the Rayleigh numbers 1e4 to 1e6"
+doc = "docs/models/lattice-gas.md"
+runner = "cargo-test"
+
+[[harness.run]]
+grid = "square-room"
+tier = "quick"
+package = "fluidcraft"
+test = "carried"
+filter = "a_warm_wall_drives_the_air_round"
+
+[[harness.run]]
+grid = "cube"
+tier = "standard"
+package = "fluidcraft"
+test = "carried"
+filter = "a_warm_wall_drives_the_air_round_in_a_cube"
+ignored = true
+
+[[harness.run]]
+grid = "cube-thin-layers"
+tier = "full"
+package = "fluidcraft"
+test = "carried"
+filter = "the_same_with_thin_layers_at_the_walls"
+ignored = true
+
+[setup]
+geometry = "a square room (periodic across) and a cube, with the wall x- warm and the wall x+ cold; the other walls let no heat through"
+fluid = "air as a fluid of one density that heat lifts (Boussinesq), Prandtl number 0.71"
+conditions = "Rayleigh number 1e4 and 1e5; 1e6 in the full tier"
+mesh = "cells of 1/32 of the room at 1e4, 1/48 at 1e5 and 1/80 at 1e6"
+measured = "the heat that goes across the middle of the room when the flow has come to rest, over what goes through air at rest: the mean Nusselt number"

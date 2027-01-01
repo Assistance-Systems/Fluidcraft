@@ -21,6 +21,7 @@
 
 pub mod bindings;
 pub mod buildings;
+pub mod carried;
 pub mod case;
 pub mod geometry;
 pub mod help;

@@ -5,10 +5,11 @@
 // `mod k64` with `type R = f64`, so single and double precision share one source and the
 // compiler sees concrete types (no generic float trait in the inner loops).
 
+use super::eddies::relaxes;
 use super::{chimera, eq_state_f64, from_cumulants, Bc, Relax, BODY, FLUID, IDX27, MAGIC, VEL, WALL};
 use super::surface::{SurfLink, NO_SECOND};
 use super::zones::{Law, ZoneTable};
-use super::{is_solid, resolve, Face};
+use super::{is_solid, resolve, Face, Still};
 use crate::geometry::Grid;
 use crate::lattice::{Lattice, QMAX, W27_64, W64};
 use rayon::prelude::*;
@@ -111,6 +112,8 @@ pub(super) struct Ctx<'a> {
     pub(super) uv: &'a [[[f32; 3]; QMAX]],
     /// Whether a wall moves (walls.rs).
     pub(super) moving: bool,
+    /// Whether no wall may make or lose fluid ([`seal`]): where the fluid carries something.
+    pub(super) tight: bool,
     pub(super) nu_extra: &'a [f32],
     pub(super) ramp: f64,
     pub(super) bcs: &'a [Bc],
@@ -118,6 +121,8 @@ pub(super) struct Ctx<'a> {
     pub(super) moment_ref: [f64; 3],
     /// What acts on the fluid, where something does.
     pub(super) zones: &'a ZoneTable,
+    /// How fast the mean of the strain goes along (eddies.rs).
+    pub(super) follows: f64,
 }
 
 struct Kernel<'a> {
@@ -129,16 +134,18 @@ struct Kernel<'a> {
     relax: Rx,
     uv: &'a [[[f32; 3]; QMAX]],
     moving: bool,
+    tight: bool,
     nu_extra: &'a [f32],
     ramp: R,
     zones: &'a ZoneTable,
+    follows: f64,
 }
 
 /// One time step from `src` into `dst`; returns the force on measured bodies and its moment
 /// about `c.moment_ref` (lattice units, lever arms in cells). Each wall link's force lies
 /// along its lattice direction, so the fluid cell's centre is as good a lever as the wall
-/// point on that link.
-pub(super) fn step<L: Lattice>(c: &Ctx, src: &[R], dst: &mut [R]) -> ([f64; 3], [f64; 3]) {
+/// point on that link. `steady` has the mean of the strain in each cell, or nothing where the eddies go by all of it.
+pub(super) fn step<L: Lattice>(c: &Ctx, src: &[R], dst: &mut [R], steady: &mut [[f32; 6]]) -> ([f64; 3], [f64; 3]) {
     let g = c.grid;
     let (nx, ny, nz) = (g.nx, g.ny, g.nz);
     let nxy = nx * ny;
@@ -154,17 +161,23 @@ pub(super) fn step<L: Lattice>(c: &Ctx, src: &[R], dst: &mut [R]) -> ([f64; 3], 
         relax: Rx::of(&c.relax),
         uv: c.uv,
         moving: c.moving,
+        tight: c.tight,
         nu_extra: c.nu_extra,
         ramp: c.ramp as R,
         zones: c.zones,
+        follows: c.follows,
     };
     let flags = c.flags;
     let mr = c.moment_ref;
+    // (the means of each row, or none in any)
+    let mut means: Vec<&mut [[f32; 6]]> = steady.chunks_mut(nx).collect();
+    means.resize_with(ny * nz, Default::default);
 
     let rows: Vec<([f64; 3], [f64; 3])> = dst
         .par_chunks_mut(nx * L::Q)
+        .zip(means)
         .enumerate()
-        .map(|(row, out_row)| {
+        .map(|(row, (out_row, means))| {
             let (y, z) = (row % ny, row / ny);
             let mut f = [0f64; 3];
             let mut t = [0f64; 3];
@@ -181,10 +194,10 @@ pub(super) fn step<L: Lattice>(c: &Ctx, src: &[R], dst: &mut [R]) -> ([f64; 3], 
                 let mut fc = [0f64; 3];
                 if edge {
                     let p = [x, y, z];
-                    update::<L, _>(&k, idx, out, &mut fc, |i, s| resolve(dims, &faces, p, L::C[i], s));
+                    update::<L, _>(&k, idx, out, means.get_mut(x), &mut fc, |i, s| resolve(dims, &faces, p, L::C[i], s));
                 } else {
                     let xs = [(x + 1) % nx, x, (x + nx - 1) % nx];
-                    update::<L, _>(&k, idx, out, &mut fc, |i, s| {
+                    update::<L, _>(&k, idx, out, means.get_mut(x), &mut fc, |i, s| {
                         let c = L::C[i];
                         (xs[(1 - s * c[0]) as usize] + ys[(1 - s * c[1]) as usize] + zs[(1 - s * c[2]) as usize], 0)
                     });
@@ -254,6 +267,118 @@ fn pressure_faces<L: Lattice>(c: &Ctx, dst: &mut [R]) {
     }
 }
 
+/// Pressure faces with fluid at rest outside, link by link: what would go out along a link comes back along it, turned round and with the
+/// other sign, and with it twice the even part of the equilibrium at the face (Ginzburg, Verhaeghe & d'Humières, Commun. Comput. Phys. 3
+/// (2008) 427-478, "anti-bounce-back"). The face, midway between the cells, then has the pressure it is given, and as much goes through it as
+/// that takes. In a fluid at rest no unrest can grow so, whatever faces and walls meet at the edges: turning round and changing sign keep
+/// Σ f²/w as it is, and a collision makes it no larger.
+///
+/// * What goes out leaves with the velocity it has, at the pressure of the fluid outside.
+/// * What comes in comes straight in, and has the pressure that is left when it has got its speed: p + ρu²/2 is the same all the way from
+///   outside (McGrattan et al., Fire Dynamics Simulator Technical Reference Guide, NIST SP 1018, section 4.6.1).
+/// * What is off the equilibrium goes out with a stream. In a stream a collision makes Σ (f - e)²/e no larger, where e is the equilibrium that has
+///   its speed. As much off with the other sign is more of that in a link that comes back against the stream than in the one that goes out with
+///   it, and small waves along the face would grow, by 4 % a step where fluid goes out with 0.1. So only e(back)/e(out) of it comes back, for the
+///   speed across the face. That along it would make a force of what is sheared there.
+/// * A link that goes aslant crosses the face half-way between the cell that it leaves and the one inside of where it goes. The equilibrium
+///   there is that of the mean of both velocities, and the push of the stream across the face, 3wρu², the mean of both. (With those of the cell
+///   it leaves, the edge of a stream would be pushed towards its middle as it goes out. What goes along the face goes out with that cell's
+///   velocity all the same, as it must where it goes one way in one cell and the other way in the next.)
+///
+/// (The velocity of the cell inside for the one outside, as in [`pressure_faces`], will not do here. The pressure beside the face is then wrong by
+/// ρ dx²/dt times what the stream along the face takes in or leaves. Smoke that rises there takes in air all the way up, and is drawn to the
+/// face as to a wall, where the cells are large with as much force as lifts it.)
+///
+/// The cells outside get populations that no link asks for besides, so that the sums of all of them are the density at the face and the
+/// velocity there: across it that with which the fluid goes through.
+pub(super) fn still_faces<L: Lattice>(s: &Still, f: &mut [R]) {
+    let inside: &[R] = f;
+    let outside: Vec<[R; QMAX]> = s.bcs.par_iter().with_min_len(128).map(|bc| still_cell::<L>(s, inside, bc)).collect();
+    for (bc, g) in s.bcs.iter().zip(&outside) {
+        f[bc.idx * L::Q..][..L::Q].copy_from_slice(&g[..L::Q]);
+    }
+}
+
+/// What a cell of [`still_faces`] holds.
+fn still_cell<L: Lattice>(s: &Still, f: &[R], bc: &Bc) -> [R; QMAX] {
+    let dims = s.grid.dims();
+    let (at, inner) = (s.grid.coords3(bc.idx), s.grid.coords3(bc.inner));
+    // (the way out: along one axis, or where faces meet along two or three)
+    let way: [R; 3] = std::array::from_fn(|a| at[a] as R - inner[a] as R);
+    let part = 1.0 / (way[0] * way[0] + way[1] * way[1] + way[2] * way[2]);
+    let velocity = |cell: usize, mirrored: usize| -> [R; 3] {
+        let (mut drho, mut j) = (0.0 as R, [0.0 as R; 3]);
+        for (i, f) in f[cell * L::Q..][..L::Q].iter().enumerate() {
+            drho += f;
+            for a in 0..3 {
+                j[a] += L::C[i][a] as R * f;
+            }
+        }
+        let (_, u) = eq_state(1.0 + drho, j, s.inc);
+        std::array::from_fn(|a| if mirrored >> a & 1 == 1 { -u[a] } else { u[a] })
+    };
+    let beside = (!is_solid(s.flags[bc.inner])).then(|| velocity(bc.inner, 0));
+    // the fluid at the face where it has the velocity u: how much more of it than at rest, its density in the flow of momentum, u
+    let face = |u: [R; 3]| {
+        let goes = way[0] * u[0] + way[1] * u[1] + way[2] * u[2];
+        if goes > 0.0 {
+            return (0.0, 1.0, u);
+        }
+        let u = way.map(|w| w * goes * part);
+        let less = -1.5 * (u[0] * u[0] + u[1] * u[1] + u[2] * u[2]);
+        (less, if s.inc { 1.0 } else { 1.0 + less }, u)
+    };
+    // its equilibrium along link i and along the link the other way, and the sum of both
+    let equilibrium = |i: usize, u: [R; 3]| {
+        let (less, re, u) = face(u);
+        let usq = u[0] * u[0] + u[1] * u[1] + u[2] * u[2];
+        (geq_t::<L>(i, less, re, u, usq), geq_t::<L>(L::OPP[i], less, re, u, usq))
+    };
+    let both = |i: usize, u: [R; 3]| {
+        let (one, other) = equilibrium(i, u);
+        one + other
+    };
+    let across = |u: [R; 3]| {
+        let goes = part * (way[0] * u[0] + way[1] * u[1] + way[2] * u[2]);
+        way.map(|w| w * goes)
+    };
+    let (mut back, mut goes) = ([None; QMAX], 0.0 as R);
+    for i in 1..L::Q {
+        let (cell, mirrored) = resolve(dims, s.faces, at, L::C[i], 1);
+        if s.flags[cell] == FLUID {
+            let out = f[cell * L::Q + s.mirror[mirrored][L::OPP[i]] as usize];
+            let own = velocity(cell, mirrored);
+            let next = beside.unwrap_or(own);
+            let between: [R; 3] = std::array::from_fn(|a| 0.5 * (own[a] + next[a]));
+            // (twice the even part of the equilibrium at the face)
+            let even = both(i, own) + 0.5 * (both(i, across(next)) - both(i, across(own)));
+            // (the share that does not come back of what is off the equilibrium)
+            let (returned, sent) = equilibrium(i, across(between));
+            let lost = ((sent - returned) / (w::<L>(i) + sent)).max(0.0);
+            let comes = even - out + lost * (out - equilibrium(i, between).1);
+            back[i] = Some(comes);
+            goes += out - comes;
+        }
+    }
+    let mut own = [0.0 as R; QMAX];
+    let (less, re, u) = beside.map_or((0.0, 1.0, [0.0; 3]), face);
+    let across = part * (goes - (way[0] * u[0] + way[1] * u[1] + way[2] * u[2]));
+    let u: [R; 3] = std::array::from_fn(|a| u[a] + way[a] * across);
+    let usq = u[0] * u[0] + u[1] * u[1] + u[2] * u[2];
+    for i in 0..L::Q {
+        own[i] = geq_t::<L>(i, less, re, u, usq);
+    }
+    for i in 1..L::Q {
+        if let Some(back) = back[i] {
+            let more = back - own[i];
+            own[i] = back;
+            own[L::OPP[i]] += more;
+            own[0] -= 2.0 * more;
+        }
+    }
+    own
+}
+
 /// Density and velocity of one cell's populations, computed in `R`.
 pub(super) fn moments(c: &[[i32; 3]], s: &[R], inc: bool) -> (f64, [f64; 3]) {
     let (mut drho, mut j) = (0.0 as R, [0.0 as R; 3]);
@@ -278,7 +403,7 @@ fn push<L: Lattice>(k: &Kernel, idx: usize, i: usize) -> R {
 }
 
 #[inline(always)]
-fn update<L: Lattice, F: Fn(usize, i32) -> (usize, usize)>(k: &Kernel, idx: usize, out: &mut [R], force: &mut [f64; 3], nbr: F) {
+fn update<L: Lattice, F: Fn(usize, i32) -> (usize, usize)>(k: &Kernel, idx: usize, out: &mut [R], mean: Option<&mut [f32; 6]>, force: &mut [f64; 3], nbr: F) {
     let (src, flags, mirror) = (k.src, k.flags, k.mirror);
     let base = idx * L::Q;
     let mut g = [0.0 as R; QMAX];
@@ -291,9 +416,10 @@ fn update<L: Lattice, F: Fn(usize, i32) -> (usize, usize)>(k: &Kernel, idx: usiz
             // SAFETY: `nbr` always returns an in-range cell index and mirror entries are < Q
             g[i] = unsafe { *src.get_unchecked(nb * L::Q + *mirror.get_unchecked(mask).get_unchecked(i) as usize) };
         }
-        meet::<L>(k, idx, &g, out);
+        meet::<L>(k, idx, &g, out, mean);
         return;
     }
+    let mut made = 0.0 as R;
     for i in 1..L::Q {
         let (nb, mask) = nbr(i, -1);
         let fl = flags[nb];
@@ -317,6 +443,7 @@ fn update<L: Lattice, F: Fn(usize, i32) -> (usize, usize)>(k: &Kernel, idx: usiz
                 let a = 0.5 / q;
                 a * gd + (1.0 - a) * src[base + i]
             };
+            made += v - gd;
             if k.moving {
                 // the wall takes the fluid with it (walls.rs)
                 v += push::<L>(k, idx, i) * if q < 0.5 { 1.0 } else { 0.5 / q };
@@ -335,18 +462,41 @@ fn update<L: Lattice, F: Fn(usize, i32) -> (usize, usize)>(k: &Kernel, idx: usiz
             g[i] = src[nb * L::Q + mirror[mask][i] as usize];
         }
     }
-    meet::<L>(k, idx, &g, out);
+    if k.tight && made != 0.0 {
+        seal::<L>(&mut g, made);
+    }
+    meet::<L>(k, idx, &g, out, mean);
+}
+
+/// Take the fluid that the walls have made in a cell out of it, `made` of it, as fluid that goes along with what comes into the cell, `g`.
+///
+/// What comes back along a link from a wall is found between what went to the wall there and what else goes along that link, so that the
+/// wall is where it lies and not midway between two cells. But then it is not as much as went: where the pressure has a slope towards the
+/// wall, or gas rises from it, a little fluid is made or lost in every step. The stream of plain fluid evens that out. What the fluid
+/// carries would go into the wall with it, or come out of it: a fourth of the fuel of a burner went back into the burner.
+#[inline(always)]
+fn seal<L: Lattice>(g: &mut [R; QMAX], made: R) {
+    let mut j = [0.0 as R; 3];
+    for i in 1..L::Q {
+        for a in 0..3 {
+            j[a] += L::C[i][a] as R * g[i];
+        }
+    }
+    for i in 0..L::Q {
+        let c = L::C[i];
+        g[i] -= made * w::<L>(i) * (1.0 + 3.0 * (c[0] as R * j[0] + c[1] as R * j[1] + c[2] as R * j[2]));
+    }
 }
 
 /// The collision of cell `idx`, and what acts on its fluid.
 #[inline(always)]
-fn meet<L: Lattice>(k: &Kernel, idx: usize, g: &[R; QMAX], out: &mut [R]) {
+fn meet<L: Lattice>(k: &Kernel, idx: usize, g: &[R; QMAX], out: &mut [R], mean: Option<&mut [f32; 6]>) {
     let r = local_relax(k, idx);
     let law = k.zones.at(idx);
     if L::Q == 27 {
-        collide_cumulant(g, &r, law, out);
+        collide_cumulant(g, &r, law, out, mean, k.follows);
     } else {
-        collide(g, &r, out);
+        collide(g, &r, out, mean, k.follows);
         if let Some(law) = law {
             accelerate::<L>(g, r.inc, law, out);
         }
@@ -372,7 +522,7 @@ fn accelerate<L: Lattice>(g: &[R; QMAX], inc: bool, law: &Law, out: &mut [R]) {
 }
 
 #[inline(always)]
-fn collide(g: &[R; QMAX], r: &Rx, out: &mut [R]) {
+fn collide(g: &[R; QMAX], r: &Rx, out: &mut [R], mean: Option<&mut [f32; 6]>, follows: f64) {
     // moments, written out per direction pair (see lattice::C for the ordering)
     let mut drho = 0.0 as R;
     for v in g.iter() {
@@ -408,7 +558,11 @@ fn collide(g: &[R; QMAX], r: &Rx, out: &mut [R]) {
         let pxz = n[5] - n[6];
         let pyz = n[7] - n[8];
         let pn = (pxx * pxx + pyy * pyy + pzz * pzz + 2.0 * (pxy * pxy + pxz * pxz + pyz * pyz)).sqrt();
-        let tau = 0.5 * (r.tau0 + (r.tau0 * r.tau0 + 18.0 * std::f64::consts::SQRT_2 as R * r.cs2 * pn / rho).sqrt());
+        let t3 = (pxx + pyy + pzz) / 3.0;
+        let tau = match mean {
+            None => 0.5 * (r.tau0 + (r.tau0 * r.tau0 + 18.0 * std::f64::consts::SQRT_2 as R * r.cs2 * pn / rho).sqrt()),
+            Some(mean) => relaxes(r.tau0 as f64, r.cs2 as f64, rho as f64, pn as f64, [pxx - t3, pyy - t3, pzz - t3, pxy, pxz, pyz].map(|v| v as f64), mean, follows) as R,
+        };
         // LES runs are under-resolved by definition and sit close to τ = 1/2, so they use the
         // regularised collision (Latt & Chopard 2006): the non-equilibrium part is rebuilt from
         // the stress tensor alone, which removes the non-hydrodynamic modes that otherwise
@@ -416,7 +570,6 @@ fn collide(g: &[R; QMAX], r: &Rx, out: &mut [R]) {
         // only the deviatoric stress is kept: the trace (bulk) part relaxes in one step, which
         // damps pressure waves without touching the incompressible flow
         let k = 1.0 - 1.0 / tau;
-        let t3 = (pxx + pyy + pzz) / 3.0;
         let qp = [
             pxx - t3,
             pyy - t3,
@@ -463,7 +616,7 @@ fn collide(g: &[R; QMAX], r: &Rx, out: &mut [R]) {
 /// Where something acts on the fluid (`law`), all of it is accelerated by the force after the
 /// collision: the central moments stay, about the velocity it then has (zones.rs).
 #[inline(always)]
-fn collide_cumulant(g: &[R; QMAX], r: &Rx, law: Option<&Law>, out: &mut [R]) {
+fn collide_cumulant(g: &[R; QMAX], r: &Rx, law: Option<&Law>, out: &mut [R], mean: Option<&mut [f32; 6]>, follows: f64) {
     let mut f = [[[0f64; 3]; 3]; 3];
     let (mut rho, mut j) = (0f64, [0f64; 3]);
     for a in 0..3 {
@@ -506,13 +659,16 @@ fn collide_cumulant(g: &[R; QMAX], r: &Rx, law: Option<&Law>, out: &mut [R]) {
     let (k200, k020, k002) = (k[2][0][0], k[0][2][0], k[0][0][2]);
     let mut w1 = 1.0 / r.tau0 as f64;
     if r.les {
-        // Smagorinsky: eddy viscosity from the deviatoric non-equilibrium stress
+        // what the eddies add, from the deviatoric non-equilibrium stress (eddies.rs)
         let t = (k200 + k020 + k002) / 3.0;
         let (dxx, dyy, dzz) = (k200 - t, k020 - t, k002 - t);
         let (pxy, pxz, pyz) = (k[1][1][0], k[1][0][1], k[0][1][1]);
         let pn = (dxx * dxx + dyy * dyy + dzz * dzz + 2.0 * (pxy * pxy + pxz * pxz + pyz * pyz)).sqrt();
         let t0 = r.tau0 as f64;
-        let tau = 0.5 * (t0 + (t0 * t0 + 18.0 * std::f64::consts::SQRT_2 * r.cs2 as f64 * pn / rho).sqrt());
+        let tau = match mean {
+            None => 0.5 * (t0 + (t0 * t0 + 18.0 * std::f64::consts::SQRT_2 * r.cs2 as f64 * pn / rho).sqrt()),
+            Some(mean) => relaxes(t0, r.cs2 as f64, rho, pn, [dxx, dyy, dzz, pxy, pxz, pyz], mean, follows),
+        };
         w1 = 1.0 / tau;
     }
     let w2 = 1.0;
