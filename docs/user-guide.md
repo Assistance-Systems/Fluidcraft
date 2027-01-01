@@ -429,7 +429,7 @@ physics panel, marked *Auto*, and hovering it (or `value.explain`) gives the cel
 and the Courant number (or the frequency) it came from. **Time stepping** is *Fixed* (the same step all through) or *Adaptive
 (Courant)*: after each step the time step is scaled so that the largest Courant number comes to
 its target (2) and the mean one to its own (0.5), growing at most 1.2 times a step, within a
-smallest and largest time step you may set (the thin cells along walls do not count here either).
+smallest and largest time step you may set (the thin cells along walls do not count here either, except in an LES, which counts every cell).
 A free surface steps adaptively by itself. While a
 run goes, `run.status` gives the time step, the largest and mean Courant number (a free surface also the one at the surface, `interface_courant`) and the inner
 iterations of the latest step. `courant_away_from_walls`, which the status bar shows, is the largest
@@ -526,7 +526,7 @@ residual. **Run on** (CPU or GPU) is a value too (`value.set` field `device`).
 Agents use `value.set` and `value.reset` on
 `solvers/solver` (fields `momentum_convection`, `turbulence_convection` and `time_order`, `first`
 or `second`; `momentum_relaxation`, `pressure_relaxation`, `turbulence_relaxation`,
-`energy_relaxation`, `mesh_correction_passes`, `start_iterations`). The density-based and
+`energy_relaxation`, `mesh_correction_passes`, `thin_layer_gradient`, `start_iterations`). The density-based and
 free-surface solvers keep their own numerics: of the free surface's, only the alpha sub-steps
 (see *Time stepping*) are a setting of the case; its interface scheme, gradient limiter and
 pressure tolerances are not yet.

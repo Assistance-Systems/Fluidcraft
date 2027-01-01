@@ -205,6 +205,22 @@ mod tests {
     }
 
     #[test]
+    fn the_copy_goes_to_documents_else_home_never_to_temp_when_there_is_a_home() {
+        // This version finds the folder with `own_folder`, which names it in the user's own language,
+        // so the rule is tried on that instead of on a base folder of its own.
+        let home = std::env::temp_dir().join(format!("fc-copy-home-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).unwrap();
+        assert_eq!(documents(&home, ""), home);
+        std::fs::create_dir_all(home.join("Documents")).unwrap();
+        assert_eq!(documents(&home, ""), home.join("Documents"));
+        assert_eq!(copies(), own_folder().unwrap_or_else(std::env::temp_dir).join("FluidCraft examples"));
+        // the folder for temporary files only where there is no home at all
+        assert!(own_folder().is_none() || !copies().starts_with(std::env::temp_dir()));
+        std::fs::remove_dir_all(&home).ok();
+    }
+
+    #[test]
     fn an_example_folder_becomes_a_card_and_is_copied_without_its_results() {
         let d = std::env::temp_dir().join(format!("fluidcraft-examples-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);

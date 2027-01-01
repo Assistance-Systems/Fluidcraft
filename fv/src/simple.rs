@@ -91,6 +91,10 @@ const SURPLUS_LIFE: f64 = 0.05;
 /// that time.
 const MISMATCHED: f64 = 0.3;
 
+/// A face where one cell takes less than this share of the way between the two centres gives both its
+/// cells a Green-Gauss pressure gradient ([`Simple::pressure_gradient`]).
+const GREEN_GAUSS_BELOW: f64 = 0.1;
+
 /// The life of the surplus in every cell (see [`Simple::old_share`]).
 pub(crate) fn surplus_life(m: &FvMesh) -> Vec<f64> {
     m.mismatch().iter().map(|x| (x / MISMATCHED).clamp(SURPLUS_LIFE, 1.0)).collect()
@@ -122,11 +126,16 @@ pub struct Settings {
     ///
     /// On by default since 2026-12-25; off, the solver takes the steps it took before.
     pub fresh_boundary: bool,
+    /// Green-Gauss pressure gradient in the cells on either side of a face where one of them takes under a tenth of the
+    /// way between the centres (a crushed prism stack under a core cell: [`Simple::pressure_gradient`]). Off by default: it
+    /// keeps a run with prism layers of a hundredth of a millimetre at sharp edges from breaking down, but it makes the
+    /// force on smooth bodies with layers clearly wrong (a sphere's drag half of the right one).
+    pub thin_layer_gradient: bool,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { nu: 1e-3, alpha_u: 0.8, alpha_p: 1.0, non_orth_correctors: 1, convection: Convection::LinearUpwind, fresh_boundary: true }
+        Settings { nu: 1e-3, alpha_u: 0.8, alpha_p: 1.0, non_orth_correctors: 1, convection: Convection::LinearUpwind, fresh_boundary: true, thin_layer_gradient: false }
     }
 }
 
@@ -528,6 +537,7 @@ impl Simple {
                 v.push(what.to_string());
             }
         };
+        no(self.settings.thin_layer_gradient, "the thin-layer pressure gradient (Green-Gauss at crushed prism stacks), which the device does not have yet");
         let names = |ks: &[usize]| -> String { ks.iter().map(|&k| self.m.mesh.patches()[k].name.clone()).collect::<Vec<_>>().join(", ") };
         // a compressible gas (the pressure-based all-Mach solver) is on the device with its temperature, and what it does not have is named below
         let gas = self.density.as_ref().is_some_and(|d| d.compressible.is_some());
@@ -919,10 +929,40 @@ impl Simple {
         })
     }
 
+    /// The cells on the two sides of a face where one of them takes under [`GREEN_GAUSS_BELOW`] of the way between the centres: they
+    /// take the Green-Gauss pressure gradient ([`Simple::pressure_gradient`]).
+    fn green_gauss_cells(&self) -> Vec<usize> {
+        let (own, nb) = (self.m.mesh.owner(), self.m.mesh.neighbour());
+        let mut cells: Vec<usize> = (0..self.m.n_internal())
+            .filter(|&f| self.m.weight[f] < GREEN_GAUSS_BELOW || self.m.weight[f] > 1.0 - GREEN_GAUSS_BELOW)
+            .flat_map(|f| [own[f], nb[f]])
+            .collect();
+        cells.sort_unstable();
+        cells.dedup();
+        cells
+    }
+
     /// Pressure gradient for the momentum equation: least squares. (The conservative
     /// skew-corrected Green–Gauss gradient diverged on triangles; see the notes in VALIDATION.md.)
     fn pressure_gradient(&self) -> Vec<V3> {
-        grad::least_squares(&self.m, &self.p)
+        let mut g = grad::least_squares(&self.m, &self.p);
+        // At a face where one cell takes under a tenth of the way between the centres (the top of a crushed
+        // stack under a core cell, [`ops::LOPSIDED`] and a little beyond) the least-squares gradient of the
+        // pressure weights the thin cell by its distance, as any neighbour, though the face it shares with
+        // the core cell is a hundredth of the core cell's section. A flux through the face moves the pressure
+        // of the stack, the pressure moves the core cell's velocity through that gradient, and the velocity
+        // moves the flux: the loop doubled the flux through the face at every outer iteration (a wing's
+        // trailing edge from the third iteration, a car's roof edges; steady runs broke down at step 30 to
+        // 60, 2026-12-31). The two cells' gradients come from the sum of the pressure on their faces instead,
+        // where the thin cell counts by its face.
+        let cells = if self.settings.thin_layer_gradient { self.green_gauss_cells() } else { Vec::new() };
+        if !cells.is_empty() {
+            let gg = grad::green_gauss(&self.m, &self.p);
+            for c in cells {
+                g[c] = gg[c];
+            }
+        }
+        g
     }
 
     /// The sources' forces that act through the faces
@@ -949,7 +989,13 @@ impl Simple {
             })
             .collect();
         // the operator of the cells' pressure gradient (see `iterate`)
-        let cell = self.density.as_ref().and_then(|d| d.rebuild_face_force(m, &self.p, &face)).unwrap_or_else(|| grad::least_squares_of_faces(m, &self.p, &face));
+        let mut cell = self.density.as_ref().and_then(|d| d.rebuild_face_force(m, &self.p, &face)).unwrap_or_else(|| grad::least_squares_of_faces(m, &self.p, &face));
+        // the cells whose pressure gradient is the Green-Gauss one hold the force of their own: what a pressure that
+        // balances a uniform force has as gradient there
+        let thin = if self.settings.thin_layer_gradient { self.green_gauss_cells() } else { Vec::new() };
+        for c in thin {
+            cell[c] = given[c];
+        }
         Some(FaceForces { given, face, cell })
     }
 
