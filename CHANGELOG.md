@@ -21,6 +21,8 @@ format or the command layer. The Windows package carries the newest version's no
 - **Taylor's vortices, against published calculations** (`fv-taylor-vortices`): the rings that the fluid between a turning shaft and its casing rolls up
   into, which make the shaft harder to turn. On 48 cells across the gap the torque is within 0.2 % of the calculations of Moser and others (1983) and
   Marcus (1984), and the speed of the rings within 0.4 % of that of Jones (1985), or 1.6 % just above the threshold where they come.
+- **A Savonius wind turbine, against measurements** (`fv-turbine-savonius`): two half-circle buckets on an upright shaft that turn on a sliding mesh. The power is 0.3, 0.7 and 8 % over the measured one at three speeds, and in two
+  dimensions the torque lies within 1.3 % of a published calculation.
 - **A paddle in thick liquids, against formulas made from measurements** (`fv-stirred-tank-paddle`): two flat blades in a round tank without
   baffles. In the thickest liquid its power lies between the two published formulas, which are 15 % apart; in ten times thinner liquid it is 11 % under
   the one that covers it, and in a hundred times thinner 6 % over.

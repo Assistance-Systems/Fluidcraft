@@ -3576,16 +3576,19 @@ Four laminar flows round walls and bodies that turn, against published calculati
 stream](#rotating-parts-a-cylinder-that-turns-in-a-stream), [elliptic cylinders in a
 stream](#rotating-parts-elliptic-cylinders-that-turn-in-a-stream), [a wheel on the
 ground](#rotating-parts-a-wheel-that-rolls-along-the-ground) and [a shaft in its
-casing](#rotating-parts-taylors-vortices-between-a-shaft-and-its-casing)), and ten cases against measurements:
+casing](#rotating-parts-taylors-vortices-between-a-shaft-and-its-casing)), and eleven cases against measurements:
 a disk in a casing, a paddle in thick liquids, a stirred tank with
-baffles and one without, a ship propeller, an axial fan, a turbine of three blade rows, and a wind
-turbine with its blades in the grid, as a disk of force and as three lines of force. In the ten the parts stand in
-a rotating zone (frozen rotor: a steady flow in a frame that turns with them) or turn as walls, and one
-of the stirrers also turns past its baffles on a sliding mesh. All but the laminar paddle are run with k-ω SST on hexahedral
-grids of their own, down to the wall where there are walls, and mostly one blade or half a tank between
+baffles and one without, a ship propeller, an axial fan, a turbine of three blade rows, a wind
+turbine with its blades in the grid, as a disk of force and as three lines of force, and a Savonius wind
+turbine, which the wind goes across. In the eleven the parts stand in
+a rotating zone (frozen rotor: a steady flow in a frame that turns with them) or turn as walls. One
+of the stirrers also turns past its baffles on a sliding mesh, and so does the Savonius turbine in the wind. All but the
+laminar paddle are run with k-ω SST on grids of their own, hexahedral and down to the wall where there are walls
+(the Savonius turbine's has polygons, and wall functions), and mostly one blade or half a tank between
 rotational periodic sides, so that what is tested is the solver and not the automated mesher. They were
 run with FluidCraft 0.14.0; the three blade rows, the disk of force, the tank with its surface free and the
-frozen rotor that the turning stirrer starts from need what is corrected since. Each has a coarse grid among
+frozen rotor that the turning stirrer starts from need what is corrected since, and the paddle and the
+Savonius turbine were run with it. Each has a coarse grid among
 the ordinary tests (the lines of force only a smoke test), and finer ones behind `--tier standard` and
 `--tier full`.
 
@@ -4042,6 +4045,35 @@ table 3): lines of force in a large-eddy simulation on 29 million cells (UU-DTU)
 0.748, blade elements with momentum theory (Vrije) 0.457 and 0.856, and blade elements in a k-ε flow
 (CMR) 0.433 and 0.785. Status: partial, for the disk's upper end and the lines' power.
 
+### Rotating parts: a Savonius wind turbine
+
+Two half-circle buckets on an upright shaft, which the wind takes hold of better from the hollow side than from the round one. Its torque goes from next to nothing to twice its mean and back twice
+a turn, so it is run in time with a sliding mesh. Sandia measured rotors of this kind in a wind tunnel ([Blackwell, Sheldahl and Feltz 1977](https://www.osti.gov/biblio/7310710-wind-tunnel-performance-data-two-three-bucket-savonius-rotors)). This
+one has buckets of 0.5 m that reach 0.1 m past each other, is 1 m high and stands between two round plates, in a wind of 7 m/s. [Ferrari and others 2017](https://re.public.polimi.it/bitstream/11311/1009641/4/11311-1009641%20Schito.pdf)
+calculated it with k-ω SST in two and in three dimensions, and say how far their power is from the measured one, which the report has as a curve only. Case files:
+[`validation/fv-turbine-savonius/`](validation/fv-turbine-savonius/), test `fv/tests/savonius.rs`: the rotor stands in a circle of cells that turns by 1 degree a step from an even wind, for 16 turns in two dimensions. In three it is
+6 turns with steps of 2 degrees and one more with steps of 1, and half of the height is in the grid, with the end plate.
+
+| Tip speed over wind | Cells | Torque C_m | Calculated 2017 | Power C_P | Calculated 2017 | Measured 1977 |
+|---|---|---|---|---|---|---|
+| 0.58, two dimensions | 10 362 | 0.374 | 0.377 (−0.8 %) | 0.215 | 0.219 (−1.6 %) | |
+| 0.80, two dimensions | 10 362 | 0.309 | 0.313 (−1.2 %) | 0.249 | 0.254 (−2.1 %) | |
+| 1.00, two dimensions | 10 362 | 0.265 | 0.263 (+0.7 %) | 0.265 | 0.266 (−0.2 %) | |
+| 0.58, with end plates | 103 614 | 0.352 | 0.323 (+8.9 %) | 0.203 | 0.186 (+8.9 %) | 0.202 (+0.3 %) |
+| 0.80, with end plates | 103 614 | 0.277 | 0.251 (+10.3 %) | 0.223 | 0.202 (+10.2 %) | 0.221 (+0.7 %) |
+| 1.00, with end plates | 103 614 | 0.224 | 0.187 (+19.8 %) | 0.224 | 0.188 (+19.4 %) | 0.207 (+8.4 %) |
+
+(C_m = M/(½ρU²AR) and C_P = C_m times the tip speed over the wind's, with the area A = 0.9 m² and R = 0.45 m. Means over the last four of 16 turns in two dimensions and the last of 7 in three.)
+
+**With the end plates** the power is 0.3, 0.7 and 8 % over the measured one, whose own uncertainty is some 9 %. The calculation of 2017 is 8 to 9 % under it at all three speeds, on seventy
+times as many cells. In two dimensions no air can go round the ends of the buckets, so their torque is 6, 12 and 18 % higher. The length of the step counts for little in three: the seventh
+turn, with steps of 1 degree, has the torque of the sixth, with steps of 2, within 0.4 %.
+
+**On the same grid with OpenFOAM.** Published calculations of such rotors in two dimensions spread widely, so the grid of 10 362 cells was also given to OpenFOAM (ESI v1912, as a black box: its source code was not read), from
+an even wind, with the same steps and iterations, k-ω SST with wall functions, and second order in time, at the speed of the wind. Its torque over the second to the seventh turn is 0.297 and FluidCraft's 0.300, and in no turn are they more than 2 % from
+each other. That is with the pressure on the buckets read in the same way. FluidCraft carries it on from the middle of a cell to the wall along the slope that it has there; OpenFOAM's own report has the
+cell's value on the wall, and that makes the torque 4 to 6 % smaller on cells of 4 mm (the same on a grid with cells of 0.1 mm). Status: partial.
+
 ### Rotating parts: a turbine of three blade rows (UTRC)
 
 22 guide vanes, 28 blades and 28 vanes between a hub of 1.22 m and a casing of 1.52 m: the large-scale
@@ -4340,6 +4372,7 @@ since.
 | Blade-element disk | `fv-blade-ntnu-bt1` | Bartl & Sætran (2017), Wind Energ. Sci. 2 (the turbine of the NTNU Blind tests); the section by Sarlak et al. (2018), Energies 11(6) | Power and thrust coefficients against tip speed ratio | **Partial**: at the design point +5 % in power and +1 % in thrust, +27 and +13 % at a tip speed ratio of 10; within 4 % of rotor theory in the open |
 | Blade-element disk | `fv-blade-nrel-5mw` | Jonkman, Butterfield, Musial & Scott (2009), NREL/TP-500-38060 (code-to-code) | Power, thrust and spanwise loads of the NREL 5-MW rotor | Not validated yet: polars to type in |
 | Actuator line | `fv-line-ntnu-bt1` | as the disk above | Power and thrust coefficients at three tip speed ratios | **Partial**: at the design point +18 % in power on 8 cells along the radius and +10 % on 16, −7 % in thrust; no correction for the smearing of the force |
+| Rotating zone (sliding mesh, across the wind) | `fv-turbine-savonius` | Blackwell, Sheldahl & Feltz (1977), SAND76-0131; Ferrari et al. (2017), Renewable Energy 105 | Torque and power of a Savonius wind turbine at three tip speed ratios, in two dimensions and with end plates | **Partial**: power 0.3, 0.7 and 8 % over the measured one with its end plates; in two dimensions the torque is within 1.3 % of the calculation; see [the turbine](#rotating-parts-a-savonius-wind-turbine) |
 | Solidification and melting | `fv-stefan-melting` | Exact (Neumann's solution of the Stefan problem; Carslaw & Jaeger 1959, §11.2) | Melt front against time at Ste = 0.1 | **Verified** (melted thickness within 1 % of the exact front at four times) |
 | Solidification and melting | `fv-gallium-melting-gau-viskanta` | Gau & Viskanta (1986), J. Heat Transfer 108 | Melt front positions in a side-heated gallium cavity | Not validated yet: fronts to be digitised |
 | Solidification and melting | `fv-tin-melting-bertrand` | Bertrand et al. (1999), Int. J. Therm. Sci. 38, case 2; Alexiades, Hannoun & Mai (2003) | Melt front and liquid fraction of tin in a side-heated cavity | Not validated yet: curves to be digitised |

@@ -272,6 +272,14 @@ fields over whole revolutions after that. Automatic time statistics start after 
 at the earliest; they average each cell where it is, which in the zone is the flow as the rotor
 sees it.
 
+A rotor that the stream goes **across**, such as a wind or water turbine with an upright shaft, takes
+longer: its torque goes on falling until the wake has filled the room. The Savonius turbine of
+`fv-turbine-savonius` took about 15 revolutions in two dimensions, and in the fifth its torque was
+still 4 to 10 % too high; in three dimensions, with its end plates, five were enough. A frozen rotor to
+start from does not shorten that. Where vortices leave a turning body at a rhythm of their own, average
+over whole rounds of that rhythm: behind the two thicker ellipses of `fv-ellipse-turning` one round
+takes 4.7 and 3.5 revolutions.
+
 ### Setting up a sliding mesh in Studio
 
 1. **Import the mesh** with the rotor meshed apart.
@@ -468,6 +476,8 @@ blade is thinner than about one and a half of its surface cells
 * A sliding mesh against measurements: `fv-stirred-tank-rushton` turns the turbine past the baffles
   for five revolutions, and compares its power and the stream that leaves its blades (Kysela et al.
   2014).
+* A rotor that the wind goes across, in time on a sliding mesh: `fv-turbine-savonius` (torque and power of two half-circle buckets, measured by Sandia in 1977
+  and calculated by Ferrari et al. 2017).
 * Not validated yet (set-ups and references recorded): the mixing plane in the stirred tank, and
   `fv-centrifugal-pump` (ERCOFTAC; Ubaldi et al. 1996; frozen rotor and sliding mesh).
 * Mixing planes: `fv-mixing-plane-annulus` (exact) and `fv-utrc-turbine-stage` (a turbine of three blade
