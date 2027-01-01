@@ -1225,8 +1225,15 @@ impl TwoPhase {
         }
         let turned = |(now, was): (&V3, &V3)| norm(sub(*now, *was)) > SAME_FACE * norm(*was);
         self.turned = self.m.mesh.face_areas().iter().zip(&faces_before).any(turned);
-        let fc = self.m.mesh.face_centres().to_vec();
-        let vel = |f: usize| [0, 1, 2].map(|i| (fc[f][i] - fc_old[f][i]) / dt);
+        // A wall goes as its middle does, and across itself as fast as it sweeps: where it turns, the way of its middle is not quite
+        // what it sweeps, and the difference would go through it.
+        let (fc, sf) = (self.m.mesh.face_centres().to_vec(), self.m.mesh.face_areas().to_vec());
+        let sweeps = self.mesh_flux.clone();
+        let vel = |f: usize| {
+            let v = [0, 1, 2].map(|i| (fc[f][i] - fc_old[f][i]) / dt);
+            let more = (sweeps[f] - dot(v, sf[f])) / dot(sf[f], sf[f]).max(f64::MIN_POSITIVE);
+            [0, 1, 2].map(|i| v[i] + more * sf[f][i])
+        };
         self.set_wall_speed(|f, _| Some(vel(f)));
         self.update_boundaries();
     }

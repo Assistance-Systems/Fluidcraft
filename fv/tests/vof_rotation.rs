@@ -265,37 +265,45 @@ fn turned(start: &[[f64; 3]], a: f64) -> Vec<[f64; 3]> {
     start.iter().map(|x| [c * x[0] - s * x[1], s * x[0] + c * x[1], x[2]]).collect()
 }
 
-/// A square box full of water that turns about its middle, and the whole mesh with it. Its walls push the water round, and
-/// nothing moves inside it.
+/// A square box full of water that turns about a point beside its middle, and the whole mesh with it. Its walls push the water round, and
+/// nothing moves inside it, whether the walls are told how fast they go or only go with the mesh. (Until 0.14.0 a wall that only went with the mesh
+/// let a little through, as the way of a face's middle is not quite what the face sweeps: the water went another way by up to 0.98 m/s.)
 #[test]
 fn a_full_box_that_turns_with_its_whole_mesh_takes_the_water_with_it() {
     let (omega, dt) = (5.0, 5e-3);
-    let mut mesh = BlockMesh::new_2d(16, 16, [-0.5; 2], [0.5; 2], 0.1);
-    for side in 0..4 {
-        mesh = mesh.side(side, "walls", PatchKind::Wall);
-    }
-    let phases = Phases { rho_water: 1000.0, rho_air: 1.0, mu_water: 1e-6, mu_air: 1e-9 };
-    let mut s =
-        TwoPhase::new(FvMesh::new(mesh.build().unwrap()), &[("walls", FreeSurfaceBc::Wall([0.0; 3]))], Settings { phases, gravity: [0.0; 3], ..Default::default() }).unwrap();
-    let speed = |x: [f64; 3]| [-omega * x[1], omega * x[0], 0.0];
-    s.set_water(|_| true);
-    s.set_wall_speed(|_, x| Some(speed(x)));
-    s.set_velocity(speed);
-    let start = s.m.mesh.points().to_vec();
-    let (mut off, mut alpha) = (0.0f64, 0.0f64);
-    for step in 1..=40 {
-        s.move_mesh(turned(&start, omega * dt * step as f64), dt);
-        s.set_wall_speed(|_, x| Some(speed(x)));
-        s.step(dt);
-        for (c, x) in s.m.mesh.cell_centres().iter().enumerate() {
-            let v = speed(*x);
-            off = off.max((s.u[0].cells[c] - v[0]).hypot(s.u[1].cells[c] - v[1]));
-            alpha = alpha.max((s.alpha.cells[c] - 1.0).abs());
+    for told in [true, false] {
+        let mut mesh = BlockMesh::new_2d(16, 16, [-0.3, -0.2], [0.7, 0.8], 0.1);
+        for side in 0..4 {
+            mesh = mesh.side(side, "walls", PatchKind::Wall);
         }
+        let phases = Phases { rho_water: 1000.0, rho_air: 1.0, mu_water: 1e-6, mu_air: 1e-9 };
+        let mut s =
+            TwoPhase::new(FvMesh::new(mesh.build().unwrap()), &[("walls", FreeSurfaceBc::Wall([0.0; 3]))], Settings { phases, gravity: [0.0; 3], ..Default::default() }).unwrap();
+        let speed = |x: [f64; 3]| [-omega * x[1], omega * x[0], 0.0];
+        s.set_water(|_| true);
+        s.set_wall_speed(|_, x| Some(speed(x)));
+        s.set_velocity(speed);
+        let start = s.m.mesh.points().to_vec();
+        let (mut off, mut alpha) = (0.0f64, 0.0f64);
+        for step in 1..=40 {
+            s.move_mesh(turned(&start, omega * dt * step as f64), dt);
+            if told {
+                s.set_wall_speed(|_, x| Some(speed(x)));
+            }
+            s.step(dt);
+            for (c, x) in s.m.mesh.cell_centres().iter().enumerate() {
+                let v = speed(*x);
+                off = off.max((s.u[0].cells[c] - v[0]).hypot(s.u[1].cells[c] - v[1]));
+                alpha = alpha.max((s.alpha.cells[c] - 1.0).abs());
+            }
+        }
+        println!(
+            "a full box that turns by {:.0}° with its whole mesh, its walls told how fast they go: {told}: the water at most {off:.4} m/s off the box, α at most {alpha:.1e} off 1",
+            (40.0 * omega * dt).to_degrees()
+        );
+        assert!(off < 0.005, "the water is {off} m/s off the box, whose farthest corner moves at {:.1} m/s", omega * 0.7f64.hypot(0.8));
+        assert!(alpha < 1e-9, "α is {alpha} off 1");
     }
-    println!("a full box that turns by {:.0}° with its whole mesh: the water at most {off:.4} m/s off the box, α at most {alpha:.1e} off 1", (40.0 * omega * dt).to_degrees());
-    assert!(off < 0.005, "the water is {off} m/s off the box, whose corners move at {:.1} m/s", omega * 0.5f64.sqrt());
-    assert!(alpha < 1e-9, "α is {alpha} off 1");
 }
 
 /// The tank whose whole mesh turns. The viscous stress is taken whole, or the surface of so thick a liquid drives it round

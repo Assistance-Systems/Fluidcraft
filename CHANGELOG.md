@@ -95,6 +95,9 @@ format or the command layer. The Windows package carries the newest version's no
 - **Water keeps its speed along walls that its cells lean on.** The push of a wall came out short, or too large, where the sides of the cells beside it do not
   stand square to it, and beside polygons. A whirl round a shaft, on cells that lean by 30°, lost a third of its speed at the shaft in a twentieth of
   a second, and is now within 3 %. Water in a box that is pushed goes with the box to within half a per cent on every shape of cell.
+- **A tank that turns with its mesh keeps its water.** This is for programs that use the solver as a library, and only tell a tank with a free surface to go with
+  its mesh. Where such a wall turns it let a little through, and in a full box that turns at 5.3 m/s in its farthest corner the water went up to 1 m/s another way
+  than the box. Now it stays within 2 mm/s. Runs from a project tell their walls how fast they go, and never had this.
 - **Water that leaves through a side with a given speed takes its own speed with it.** A stream that goes along that side, where the side says nothing of
   it, piled up in the last row of cells and went five times as fast there. And where the speed at an inlet grows, as with a wave maker or a gust, the
   first cells keep pace with it: they got half of the gain.
