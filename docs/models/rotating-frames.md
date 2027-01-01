@@ -108,6 +108,17 @@ Select the wall and set *Wall moves* to *Rotates about an axis*, with the *Rotat
 If the wall is not a surface of revolution about that axis (a blade, a cam), the run keeps only
 the part of its motion along the wall and warns: put a rotating zone around it instead.
 
+**Laminar flow in a whole ring** (a shaft in a round casing with nothing flowing through it): run
+it in time, or take a thin slice (5° or less) between rotational periodic sides. The steady solver
+gives every cell a time step of its own, about as long as the fluid takes to cross the cell, so all
+layers of the ring turn by the same angle in an iteration. In the real flow the layers slide past
+each other, and that wipes out a disturbance; in a steady run it does not, and from a Reynolds
+number of about 150 on (the shaft's surface speed and the width of the gap) the fluid leaves its
+circles after some hundred iterations. At 300, in a casing four times as wide as the shaft, the
+torque ended 8 to 25 % too high, depending on the mesh and on when the run stopped; in time it
+stays within 1 % of the exact one. Turbulent flow with k-ω SST keeps to its circles in a steady run
+too (tried at 12 000 and 150 000).
+
 The lattice Boltzmann solver turns such walls too, and slides them: the wheels of a car on its
 moving ground, a belt, a drum. Each of its small steps takes the wind less than a twentieth of a
 cell on, and a wall never more than a tenth, so a wall that goes more than twice as fast as the
@@ -260,6 +271,14 @@ per cent from one revolution to the next (5 % in the Fluent User's Guide). Avera
 fields over whole revolutions after that. Automatic time statistics start after 5 revolutions
 at the earliest; they average each cell where it is, which in the zone is the flow as the rotor
 sees it.
+
+A rotor that the stream goes **across**, such as a wind or water turbine with an upright shaft, takes
+longer: its torque goes on falling until the wake has filled the room. The Savonius turbine of
+`fv-turbine-savonius` took about 15 revolutions in two dimensions, and in the fifth its torque was
+still 4 to 10 % too high; in three dimensions, with its end plates, five were enough. A frozen rotor to
+start from does not shorten that. Where vortices leave a turning body at a rhythm of their own, average
+over whole rounds of that rhythm: behind the two thicker ellipses of `fv-ellipse-turning` one round
+takes 4.7 and 3.5 revolutions.
 
 ### Setting up a sliding mesh in Studio
 
@@ -446,9 +465,20 @@ for each blade, and gets 1 % more thrust and 5 % more torque than was measured
   baffles, Scargiali et al. 2013), `fv-propeller-p4119` (thrust and torque of a ship propeller),
   `fv-fan-fan01` (pressure rise, power and velocities of an axial fan) and `fv-turbine-ntnu-t1`
   (power and thrust of a model wind turbine).
+* Walls that turn on their own in a laminar stream, against published calculations: `fv-cylinder-spinning` (lift and torque
+  of a cylinder at three and four times the stream's speed, Mittal and Kumar 2003, Padrino and Joseph 2006) and
+  `fv-wheel-rolling` (drag and moment of a wheel that rolls or slides along a moving ground, Terrington et al. 2023 and 2025).
+* A paddle in thick liquids, laminar, on half a tank cut through its blades: `fv-stirred-tank-paddle` (power number against two formulas made from
+  measurements, Kamei et al. 1995 and Hiraoka et al. 1974).
+* `fv-taylor-vortices`: the rings that a turning shaft throws out into the gap round it above a Reynolds number of 68 (their speed after Jones 1985, the
+  torque after Moser et al. 1983 and Marcus 1984).
+* A body that is not round on a sliding mesh in a laminar stream, against published calculations: `fv-ellipse-turning` (mean drag and lift of three elliptic
+  cylinders).
 * A sliding mesh against measurements: `fv-stirred-tank-rushton` turns the turbine past the baffles
   for five revolutions, and compares its power and the stream that leaves its blades (Kysela et al.
   2014).
+* A rotor that the wind goes across, in time on a sliding mesh: `fv-turbine-savonius` (torque and power of two half-circle buckets, measured by Sandia in 1977
+  and calculated by Ferrari et al. 2017).
 * Not validated yet (set-ups and references recorded): the mixing plane in the stirred tank, and
   `fv-centrifugal-pump` (ERCOFTAC; Ubaldi et al. 1996; frozen rotor and sliding mesh).
 * Mixing planes: `fv-mixing-plane-annulus` (exact) and `fv-utrc-turbine-stage` (a turbine of three blade

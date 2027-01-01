@@ -4,7 +4,7 @@
 Which cases have been run, with what result, and which need a new run because the code they
 depend on has changed since. The full history is `results/validation_runs.jsonl`.
 
-**248 cases: 1 up to date, 245 stale, 2 never run.**
+**254 cases: 1 up to date, 245 stale, 8 never run.**
 
 *Up to date*: the source of the crates the case uses and its own folder are byte for byte what they were at the last recorded run. *Stale*: something changed since, so run it again (`cargo xtask status --run`). The "Declared" column is the status the case claims in its case.toml; "Last run" is the ledger.
 
@@ -76,12 +76,14 @@ depend on has changed since. The full history is `results/validation_runs.jsonl`
 | fv-couette-rotating | couette-rotating | finite volume | verified | STALE | PASS | quick | 0.14.0 | 2026-12-31 01:56:04 | 6fd0c68+ | vm |
 | fv-cylinder-2d1 | cylinder-2d1 | finite volume | validated | STALE | PASS | quick | 0.14.0 | 2026-12-31 01:56:09 | 6fd0c68+ | vm |
 | fv-cylinder-2d2 | cylinder-2d2 | finite volume | validated | STALE | PASS | quick | 0.14.0 | 2026-12-31 01:57:28 | 6fd0c68+ | vm |
+| fv-cylinder-spinning | cylinder-spinning | finite volume | validated | never run |  |  |  |  |  |  |
 | fv-ddes-backstep | ddes-backstep | finite volume | not validated | STALE | PASS | quick | 0.14.0 | 2026-12-31 01:58:57 | 6fd0c68+ | vm |
 | fv-des-channel-retau395 | des-channel-retau395 | finite volume | partial | STALE | PASS | quick | 0.14.0 | 2026-12-31 02:01:00 | cde5c14 | vm |
 | fv-disk-channel | disk-channel | finite volume | verified | STALE | PASS | quick | 0.14.0 | 2026-12-31 02:02:26 | cde5c14+ | vm |
 | fv-disk-momentum-theory | disk-momentum-theory | finite volume | verified | STALE | PASS | quick | 0.14.0 | 2026-12-31 02:02:27 | cde5c14+ | vm |
 | fv-disk-wake-lignarolo | disk-wake-lignarolo | finite volume | not validated | STALE | PASS | quick | 0.14.0 | 2026-12-31 02:02:27 | cde5c14+ | vm |
 | fv-earsm-square-duct | earsm-square-duct | finite volume | not validated | STALE | PASS | quick | 0.14.0 | 2026-12-31 02:04:07 | cde5c14+ | vm |
+| fv-ellipse-turning | ellipse-turning | finite volume | validated | never run |  |  |  |  |  |  |
 | fv-fan-fan01 | fan-fan01 | finite volume | partial | STALE | PASS | quick | 0.14.0 | 2026-12-31 02:05:52 | cde5c14+ | vm |
 | fv-fire-heskestad-flame-height | fire-heskestad-flame-height | finite volume | not validated | STALE | PASS | quick | 0.14.0 | 2026-12-31 02:07:21 | cde5c14+ | vm |
 | fv-fire-mccaffrey-plume | fire-mccaffrey-plume | finite volume | not validated | STALE | PASS | quick | 0.14.0 | 2026-12-31 02:07:21 | cde5c14+ | vm |
@@ -159,18 +161,22 @@ depend on has changed since. The full history is `results/validation_runs.jsonl`
 | fv-species-stefan-tube | species-stefan-tube | finite volume | not validated | STALE | PASS | quick | 0.14.0 | 2026-12-31 03:00:24 | 08de20d+ | vm |
 | fv-species-thorney-island | species-thorney-island | finite volume | not validated | STALE | PASS | quick | 0.14.0 | 2026-12-31 03:00:24 | 08de20d+ | vm |
 | fv-stefan-melting | stefan-melting | finite volume | verified | STALE | PASS | quick | 0.14.0 | 2026-12-31 03:00:25 | 08de20d+ | vm |
+| fv-stirred-tank-paddle | stirred-tank-paddle | finite volume | partial | never run |  |  |  |  |  |  |
 | fv-stirred-tank-rushton | stirred-tank-rushton | finite volume | partial | STALE | PASS | quick | 0.14.0 | 2026-12-31 03:02:18 | 08de20d+ | vm |
 | fv-t3a-gamma-retheta | t3a-gamma-retheta | finite volume | not validated | STALE | PASS | quick | 0.14.0 | 2026-12-31 03:02:40 | 08de20d+ | vm |
 | fv-t3b-gamma-retheta | t3b-gamma-retheta | finite volume | not validated | STALE | PASS | quick | 0.14.0 | 2026-12-31 03:02:42 | 08de20d+ | vm |
+| fv-taylor-vortices | taylor-vortices | finite volume | validated | never run |  |  |  |  |  |  |
 | fv-tin-melting-bertrand | tin-melting-bertrand | finite volume | not validated | STALE | PASS | quick | 0.14.0 | 2026-12-31 03:02:42 | 08de20d+ | vm |
 | fv-transition-plate | transition-plate | finite volume | partial | STALE | PASS | quick | 0.14.0 | 2026-12-31 03:03:19 | 08de20d+ | vm |
 | fv-turbine-ntnu-t1 | turbine-ntnu-t1 | finite volume | partial | STALE | PASS | quick | 0.14.0 | 2026-12-31 03:04:59 | 08de20d+ | vm |
+| fv-turbine-savonius | turbine-savonius | finite volume | partial | never run |  |  |  |  |  |  |
 | fv-u-bend | u-bend | finite volume | not validated | STALE | PASS | quick | 0.14.0 | 2026-12-31 03:05:01 | 08de20d+ | vm |
 | fv-utrc-turbine-stage | utrc-turbine-stage | finite volume | partial | STALE | PASS | quick | 0.14.0 | 2026-12-31 03:05:02 | 08de20d+ | vm |
 | fv-vegetation-canopy | vegetation-canopy | finite volume | verified | STALE | PASS | quick | 0.14.0 | 2026-12-31 03:06:47 | 08de20d+ | vm |
 | fv-ventilation-annex20 | ventilation-annex20 | finite volume | not validated | STALE | PASS | quick | 0.14.0 | 2026-12-31 03:08:30 | 08de20d+ | vm |
 | fv-ventilation-displacement-office | ventilation-displacement-office | finite volume | not validated | STALE | PASS | quick | 0.14.0 | 2026-12-31 03:08:30 | 08de20d+ | vm |
 | fv-ventilation-tracer-decay | ventilation-tracer-decay | finite volume | verified | STALE | PASS | quick | 0.14.0 | 2026-12-31 03:08:41 | 08de20d+ | vm |
+| fv-wheel-rolling | wheel-rolling | finite volume | validated | never run |  |  |  |  |  |  |
 | fv-wind-tower | wind-tower | finite volume | partial | STALE | PASS | quick | 0.14.0 | 2026-12-31 03:15:05 | 08de20d+ | vm |
 | kcs-hull-roughness | kcs-hull-roughness | finite volume | not validated | STALE | PASS | quick | 0.14.0 | 2026-12-31 03:15:06 | 08de20d+ | vm |
 | kcs-resistance | kcs-resistance | finite volume, free surface (VOF) | not validated | STALE | PASS | quick | 0.14.0 | 2026-12-31 03:16:15 | 08de20d+ | vm |
@@ -259,7 +265,7 @@ depend on has changed since. The full history is `results/validation_runs.jsonl`
 | vof-wedge-drop | wedge-drop | finite volume, free surface (VOF) | partial | STALE | PASS | quick | 0.14.0 | 2027-01-01 12:10:24 | b12eeb2+ | vm |
 | waves-theory | theory | wave solver | verified | up to date | PASS | quick | 0.14.0 | 2027-01-01 12:10:30 | b12eeb2+ | vm |
 
-## Phenomena checked by more than one case (8 of 232)
+## Phenomena checked by more than one case (8 of 238)
 
 The same physical problem validated with different solvers, models or set-ups. When code under one of them changes, compare the others.
 

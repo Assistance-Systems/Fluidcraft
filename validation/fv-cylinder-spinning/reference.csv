@@ -1,0 +1,15 @@
+# Lift, drag and torque of a cylinder that turns in a stream, steady and laminar. C_L = L/(0.5 rho U^2 d), C_D = D/(0.5 rho U^2 d) and
+# C_T = T/(0.5 rho U^2 d^2) for a metre of cylinder; spin is the surface's speed over the stream's. Typed in from tables 2, 4 and 9 of J. C. Padrino and
+# D. D. Joseph, "Numerical study of the steady-state uniform flow past a rotating cylinder", J. Fluid Mech. 557 (2006) 191-223, whose table 2 has the
+# numbers of S. Mittal and B. Kumar, "Flow past a rotating cylinder", J. Fluid Mech. 476 (2003) 303-334, beside its own.
+source,Re,spin,C_L,C_D,C_T
+Padrino and Joseph 2006,200,3,10.3400,0.0123,
+Padrino and Joseph 2006,200,4,17.5820,-0.1240,0.4527
+Padrino and Joseph 2006,200,5,27.0287,0.0107,0.5139
+Padrino and Joseph 2006,400,4,18.0567,-0.0836,0.2750
+Padrino and Joseph 2006,400,5,27.0112,0.0100,0.2965
+Padrino and Joseph 2006,400,6,33.7691,0.0136,0.3156
+Padrino and Joseph 2006,1000,3,10.6005,-0.0155,0.1182
+Mittal and Kumar 2003,200,3,10.3660,0.0350,
+Mittal and Kumar 2003,200,4,17.5980,-0.0550,
+Mittal and Kumar 2003,200,5,27.0550,0.1680,

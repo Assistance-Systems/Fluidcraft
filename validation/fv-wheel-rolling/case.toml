@@ -1,0 +1,42 @@
+# Validation case definition. Read by `cargo xtask validate` and `cargo xtask catalog`.
+id = "fv-wheel-rolling"
+title = "Wheel that rolls along the ground: drag, lift and moment, in two dimensions and as wide as it is high"
+
+[harness]
+solver = "fv"
+status = "validated"
+work_package = "VAL-MRF"
+tests = "Wall that turns above a wall that slides, a hundredth of a diameter or less apart: drag, lift and moment of a rolling and a sliding cylinder against published calculations, steady and shedding vortices, Re 60 and 100"
+doc = "VALIDATION.md#rotating-parts-a-wheel-that-rolls-along-the-ground"
+runner = "cargo-test"
+
+[[harness.run]]
+grid = "flat-7743"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "rolling_wheel"
+filter = "a_rolling_wheel_has_the_published_drag_and_lift"
+
+[[harness.run]]
+grid = "flat-19690-in-time"
+tier = "standard"
+package = "fluidcraft-fv"
+test = "rolling_wheel"
+filter = "a_rolling_wheel_sheds_vortices_as_published"
+ignored = true
+
+[[harness.run]]
+grid = "as-wide-as-high-139632"
+tier = "standard"
+package = "fluidcraft-fv"
+test = "rolling_wheel"
+filter = "a_wheel_as_wide_as_it_is_high_rolls_and_slides"
+ignored = true
+
+[setup]
+geometry = "cylinder of diameter d with its axis along the ground, the gap below it d/400 (Re 60) or d/100 (Re 100); two dimensions, or a wheel d wide (half of it, with a symmetry plane)"
+flow = "seen from the wheel: the stream and the ground come with the speed U, and the wheel's surface goes at U (rolls) or stands still (slides); Re = Ud/ν = 60 and 100"
+domain = "two dimensions: inlet 10 d ahead, outlet 25 d behind, a wall without friction 25 d above; the wheel d wide: 20 d ahead, 50 d behind, above and to the side"
+zone = "none: the wheel has its own motion (Motion: Rotating), the ground has Motion: Slides"
+turbulence = "laminar"
+reports = "C_D = D / (½ρU²dW), C_L = L / (½ρU²dW), C_M = M / (¼ρU²d²W) about the axis, in the direction of rolling"

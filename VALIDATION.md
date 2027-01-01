@@ -3601,15 +3601,23 @@ sources' private memory per cell on a card (12 kB a thread at 40 classes in 64-b
 
 ## Rotating parts
 
-Nine cases with parts that turn, against measurements: a disk in a casing, a stirred tank with
-baffles and one without, a ship propeller, an axial fan, a turbine of three blade rows, and a wind
-turbine with its blades in the grid, as a disk of force and as three lines of force. The parts stand in
-a rotating zone (frozen rotor: a steady flow in a frame that turns with them) or turn as walls, and one
-of the stirrers also turns past its baffles on a sliding mesh. All are run with k-ω SST on hexahedral
-grids of their own, down to the wall where there are walls, and mostly one blade or half a tank between
+Four laminar flows round walls and bodies that turn, against published calculations ([a cylinder in a
+stream](#rotating-parts-a-cylinder-that-turns-in-a-stream), [elliptic cylinders in a
+stream](#rotating-parts-elliptic-cylinders-that-turn-in-a-stream), [a wheel on the
+ground](#rotating-parts-a-wheel-that-rolls-along-the-ground) and [a shaft in its
+casing](#rotating-parts-taylors-vortices-between-a-shaft-and-its-casing)), and eleven cases against measurements:
+a disk in a casing, a paddle in thick liquids, a stirred tank with
+baffles and one without, a ship propeller, an axial fan, a turbine of three blade rows, a wind
+turbine with its blades in the grid, as a disk of force and as three lines of force, and a Savonius wind
+turbine, which the wind goes across. In the eleven the parts stand in
+a rotating zone (frozen rotor: a steady flow in a frame that turns with them) or turn as walls. One
+of the stirrers also turns past its baffles on a sliding mesh, and so does the Savonius turbine in the wind. All but the
+laminar paddle are run with k-ω SST on grids of their own, hexahedral and down to the wall where there are walls
+(the Savonius turbine's has polygons, and wall functions), and mostly one blade or half a tank between
 rotational periodic sides, so that what is tested is the solver and not the automated mesher. They were
 run with FluidCraft 0.14.0; the three blade rows, the disk of force, the tank with its surface free and the
-frozen rotor that the turning stirrer starts from need what is corrected since. Each has a coarse grid among
+frozen rotor that the turning stirrer starts from need what is corrected since, and the paddle and the
+Savonius turbine were run with it. Each has a coarse grid among
 the ordinary tests (the lines of force only a smoke test), and finer ones behind `--tier standard` and
 `--tier full`.
 
@@ -3802,6 +3810,30 @@ The curvature correction is needed here. Without it the turbine takes 2.17 on 26
 measured, and the water at the shaft stands 34 mm under the still level instead of 69. The EARSM and the
 Reynolds stress model do not make up for it, since they do not take the turning of the zone's frame yet:
 tried on 21 000 cells they give 2.6 and 2.2. Status: partial.
+
+### Rotating parts: a paddle in thick liquids
+
+Two flat blades on a shaft stir a round tank without baffles, in a liquid as thick as syrup and in two that are ten and a hundred times thinner. Thick liquid takes the power that friction
+asks for, and the power number falls as one over the Reynolds number; the thinner it is, the more of the power goes into throwing it outwards and round the tank. Kamei and others (1995) made a
+formula for that from measurements with paddles of many sizes, from thick to thin liquids ([Kato and others 2009](https://nitech.repo.nii.ac.jp/record/5419/files/Kato_2009_JChemEngJPN_1.pdf), table 1),
+and Hiraoka and others one for the thickest liquids alone, from the measurements of Nagata and others with paddles of two blades ([Hiraoka and others 1974](https://nitech.repo.nii.ac.jp/record/1893/files/bnit1975_239.pdf), eq. 9).
+Here the paddle is half as wide as the tank and a tenth of it high. Case files: [`validation/fv-stirred-tank-paddle/`](validation/fv-stirred-tank-paddle/), test
+`fv/tests/stirring_paddle.rs`: half of the tank, cut through the blades and joined as a rotational periodic pair, laminar and steady in the frame that turns with the paddle.
+
+The power number N_P = P/(ρN³d⁵) of blades and shaft, with what it is off the formula of Kamei and others:
+
+| Re = ρNd²/μ | 15 818 cells | 45 888 cells | 125 460 cells | Kamei and others | Hiraoka and others |
+|---|---|---|---|---|---|
+| 1 | 31.8 (−13 %) | 32.5 (−11 %) | 32.9 (−10 %) | 36.4 | 31.1 |
+| 10 | 3.89 (−12 %) | 3.97 (−11 %) | 4.02 (−9 %) | 4.45 | |
+| 100 | 1.86 (+8 %) | 1.83 (+6 %) |  | 1.73 | |
+
+In the thickest liquid the calculation lies between the two formulas, which are 15 % apart. From Re 1 to Re 10, where the liquid begins to be thrown outwards, the first has N_P Re rise by 22 %, and so has the calculation.
+At Re 100, where most of the power goes into that flow, it is 6 to 8 % over the formula. The three grids point to about 33.6 at Re 1 and 4.1 at Re 10 for endlessly fine cells: 7 to 8 % under the formula of Kamei and others, and at Re 1 8 % over that of Hiraoka and others. The blades have no thickness and end in sharp edges, where the friction grows without bound, so finer cells still add a little:
+3 mm instead of 6 mm at the edges alone 1 %. The tank's wall and bottom take up 2 to 6 % less than blades and shaft put in.
+
+A steady run's answer hangs a little on how hard its iterations are damped, on cells of this size: with a momentum relaxation of 0.9 instead of the usual 0.6 the power is 3.3 to 3.6 % lower on
+15 818 cells, 2.4 to 2.5 % on 45 888 and 1.7 % on 125 460 (Re 1). Status: partial.
 
 ### Rotating parts: a ship propeller in open water (DTMB P4119)
 
@@ -4042,6 +4074,35 @@ table 3): lines of force in a large-eddy simulation on 29 million cells (UU-DTU)
 0.748, blade elements with momentum theory (Vrije) 0.457 and 0.856, and blade elements in a k-ε flow
 (CMR) 0.433 and 0.785. Status: partial, for the disk's upper end and the lines' power.
 
+### Rotating parts: a Savonius wind turbine
+
+Two half-circle buckets on an upright shaft, which the wind takes hold of better from the hollow side than from the round one. Its torque goes from next to nothing to twice its mean and back twice
+a turn, so it is run in time with a sliding mesh. Sandia measured rotors of this kind in a wind tunnel ([Blackwell, Sheldahl and Feltz 1977](https://www.osti.gov/biblio/7310710-wind-tunnel-performance-data-two-three-bucket-savonius-rotors)). This
+one has buckets of 0.5 m that reach 0.1 m past each other, is 1 m high and stands between two round plates, in a wind of 7 m/s. [Ferrari and others 2017](https://re.public.polimi.it/bitstream/11311/1009641/4/11311-1009641%20Schito.pdf)
+calculated it with k-ω SST in two and in three dimensions, and say how far their power is from the measured one, which the report has as a curve only. Case files:
+[`validation/fv-turbine-savonius/`](validation/fv-turbine-savonius/), test `fv/tests/savonius.rs`: the rotor stands in a circle of cells that turns by 1 degree a step from an even wind, for 16 turns in two dimensions. In three it is
+6 turns with steps of 2 degrees and one more with steps of 1, and half of the height is in the grid, with the end plate.
+
+| Tip speed over wind | Cells | Torque C_m | Calculated 2017 | Power C_P | Calculated 2017 | Measured 1977 |
+|---|---|---|---|---|---|---|
+| 0.58, two dimensions | 10 362 | 0.374 | 0.377 (−0.8 %) | 0.215 | 0.219 (−1.6 %) | |
+| 0.80, two dimensions | 10 362 | 0.309 | 0.313 (−1.2 %) | 0.249 | 0.254 (−2.1 %) | |
+| 1.00, two dimensions | 10 362 | 0.265 | 0.263 (+0.7 %) | 0.265 | 0.266 (−0.2 %) | |
+| 0.58, with end plates | 103 614 | 0.352 | 0.323 (+8.9 %) | 0.203 | 0.186 (+8.9 %) | 0.202 (+0.3 %) |
+| 0.80, with end plates | 103 614 | 0.277 | 0.251 (+10.3 %) | 0.223 | 0.202 (+10.2 %) | 0.221 (+0.7 %) |
+| 1.00, with end plates | 103 614 | 0.224 | 0.187 (+19.8 %) | 0.224 | 0.188 (+19.4 %) | 0.207 (+8.4 %) |
+
+(C_m = M/(½ρU²AR) and C_P = C_m times the tip speed over the wind's, with the area A = 0.9 m² and R = 0.45 m. Means over the last four of 16 turns in two dimensions and the last of 7 in three.)
+
+**With the end plates** the power is 0.3, 0.7 and 8 % over the measured one, whose own uncertainty is some 9 %. The calculation of 2017 is 8 to 9 % under it at all three speeds, on seventy
+times as many cells. In two dimensions no air can go round the ends of the buckets, so their torque is 6, 12 and 18 % higher. The length of the step counts for little in three: the seventh
+turn, with steps of 1 degree, has the torque of the sixth, with steps of 2, within 0.4 %.
+
+**On the same grid with OpenFOAM.** Published calculations of such rotors in two dimensions spread widely, so the grid of 10 362 cells was also given to OpenFOAM (ESI v1912, as a black box: its source code was not read), from
+an even wind, with the same steps and iterations, k-ω SST with wall functions, and second order in time, at the speed of the wind. Its torque over the second to the seventh turn is 0.297 and FluidCraft's 0.300, and in no turn are they more than 2 % from
+each other. That is with the pressure on the buckets read in the same way. FluidCraft carries it on from the middle of a cell to the wall along the slope that it has there; OpenFOAM's own report has the
+cell's value on the wall, and that makes the torque 4 to 6 % smaller on cells of 4 mm (the same on a grid with cells of 0.1 mm). Status: partial.
+
 ### Rotating parts: a turbine of three blade rows (UTRC)
 
 22 guide vanes, 28 blades and 28 vanes between a hub of 1.22 m and a casing of 1.52 m: the large-scale
@@ -4114,6 +4175,104 @@ The run found two faults in the mixing planes, both corrected:
 Status: partial. The force on every row is within 7 % of the measured one at the three flows and on the three grids.
 But the case asks for pressures within 0.1, which only the first vanes meet, on the finest grid, and the second vanes
 have not settled on the grid.
+
+### Rotating parts: a cylinder that turns in a stream
+
+A cylinder that turns in a stream is pushed across it: the lift of Magnus, that Flettner's rotor ships sail by. The wall drags rounds of fluid along with it, and the lift
+hangs on how the friction carries its speed out into the stream. Above about twice the stream's speed at the surface no vortices are shed and the flow is steady. Two published
+calculations of it, by finite elements ([S. Mittal and B. Kumar, J. Fluid Mech. 476 (2003) 303–334](https://repository.ias.ac.in/24676/1/316.pdf)) and by finite volumes
+([J. C. Padrino and D. D. Joseph, J. Fluid Mech. 557 (2006) 191–223](https://dept.aem.umn.edu/~./faculty/joseph/archive/docs/921-JFM-FINAL.pdf)), have the same lift to 0.3 % at a
+Reynolds number of 200. Case files: [`validation/fv-cylinder-spinning/`](validation/fv-cylinder-spinning/), test `fv/tests/spinning_cylinder.rs`: rings of cells out to 400 diameters
+round a wall with **Motion: Rotating**, steady and laminar.
+
+| Re | Surface over stream | Cells | C_L | Published | C_D | Published | C_T | Published |
+|---|---|---|---|---|---|---|---|---|
+| 200 | 3 | 6 000 | 10.42 | 10.34 (+0.7 %), 10.37 (+0.5 %) | 0.002 | 0.012, 0.035 | 0.352 |  |
+| 200 | 3 | 13 680 | 10.36 | 10.34 (+0.1 %), 10.37 (−0.1 %) | 0.023 | 0.012, 0.035 | 0.348 |  |
+| 200 | 4 | 13 680 | 17.63 | 17.58 (+0.3 %), 17.60 (+0.2 %) | −0.086 | −0.124, −0.055 | 0.454 | 0.453 (+0.2 %) |
+| 400 | 4 | 13 680 | 18.11 | 18.06 (+0.3 %) | −0.050 | −0.084 | 0.277 | 0.275 (+0.6 %) |
+| 1000 | 3 | 13 680 | 10.63 | 10.60 (+0.2 %) | −0.011 | −0.016 | 0.120 | 0.118 (+1.6 %) |
+
+The first of two published numbers is that of Padrino and Joseph, the second that of Mittal and Kumar.
+
+(C_L = L/(½ρU²d), C_D = D/(½ρU²d) and C_T = T/(½ρU²d²) for a metre of cylinder.) The drag is the small rest of a pressure and a friction of about 0.7 each that pull against each
+other. The two published ones are 0.02 and 0.07 apart there, and the outer circle has a share in it: a body with that much lift bends the stream far out, by C_L d/(4πR) at a distance
+R, and a circle that holds it straight there gives a drag of C_L² d/(4πR). With four times the stream's speed that is 0.25 on a circle 100 diameters out and 0.06 at 400. The same runs on both circles
+were 0.182 apart in drag, as this says, with the same lift and torque. A body that lifts much needs a wide domain before its drag means anything.
+
+### Rotating parts: elliptic cylinders that turn in a stream
+
+The wall of a round cylinder that turns only slides along itself. One that is not round pushes the fluid aside as it goes round, as the blades of a stirrer or of a turbine with an
+upright shaft do: its drag and its lift swing twice a turn by more than their means, and vortices leave its tips. Two calculations in two dimensions are published for a Reynolds number
+of 200 on the longer axis: K. B. Lua, H. Lu and T. T. Lim, [J. Fluids Struct. 78 (2018) 36–51](https://ir.lib.nycu.edu.tw/handle/11536/144672), and P. Gupta, S. Panda, A. K. Sahu and
+D. Kumar, [arXiv:2208.08669 (2022)](https://arxiv.org/pdf/2208.08669), whose table IV has the numbers of both. Case files: [`validation/fv-ellipse-turning/`](validation/fv-ellipse-turning/),
+test `fv/tests/turning_ellipse.rs`: a **sliding mesh** in time, laminar, with rings of cells out to 20 times the longer axis, about as far as in the second calculation.
+
+| Shorter axis over longer | Tips over stream | Cells | Steps a turn | C_D | Published | C_L | Published |
+|---|---|---|---|---|---|---|---|
+| 0.125 | 0.5 | 3 328 | 120 | 1.186 | 1.197 (−0.9 %), 1.165 (+1.8 %) | −1.251 | −1.263 (−0.9 %), −1.221 (+2.5 %) |
+| 0.125 | 0.5 | 7 488 | 360 | 1.180 | 1.197 (−1.4 %), 1.165 (+1.3 %) | −1.242 | −1.263 (−1.7 %), −1.221 (+1.7 %) |
+| 0.2 | 2 | 7 488 | 180 | 0.701 | 0.700 (+0.2 %), 0.705 (−0.5 %) | −2.678 | −2.684 (−0.2 %), −2.664 (+0.5 %) |
+| 0.6 | 1.5 | 7 488 | 180 | 0.950 | 0.954 (−0.4 %), 0.936 (+1.5 %) | −2.942 | −2.868 (+2.6 %), −2.889 (+1.8 %) |
+
+The first of two published numbers is that of Lua and others, the second that of Gupta and others. (C_D = D/(½ρU²2a) and C_L = L/(½ρU²2a) for a metre of cylinder with the longer axis 2a, means over whole
+rounds of the vortices; it turns anticlockwise in a stream from the left.)
+
+All three lie within 2.6 % of both calculations, which are up to 3.4 % apart themselves. The room counts: in one of 100 longer axes the same grids give 2 to 4 % less drag, for the lift bends the stream and the
+edge of the room straightens it again. So does the stretch that the mean goes over: the vortices behind the two thicker ellipses have a round of their own of 4.7 and 3.5 turns. Status: validated.
+
+### Rotating parts: a wheel that rolls along the ground
+
+Seen from a car, the road and the wind come with the same speed, and the wheel turns with the road. The gap below it is a film where friction rules, and it alone gives a wide wheel a drag of
+4π/(Re √(G/d)) (G the gap, d the diameter) and as much moment against its rotation. S. J. Terrington, M. C. Thompson and K. Hourigan have calculated laminar flows of this kind with the film
+solved for by itself, in two dimensions ([J. Fluid Mech. 2023](https://doi.org/10.1017/jfm.2023.296)) and for a wheel as wide as it is high
+([J. Fluid Mech. 1010 (2025) A15](https://doi.org/10.1017/jfm.2025.329)). Here the film has cells of its own: 24 across the gap (34 for the wheel that sheds vortices), which is d/400 at a Reynolds number of 60 and d/100 at 100. The
+wheel is a wall with **Motion: Rotating**, the ground one with **Motion: Slides**. Case files: [`validation/fv-wheel-rolling/`](validation/fv-wheel-rolling/), test `fv/tests/rolling_wheel.rs`.
+
+| Wheel | Re | Cells | C_D | Published | C_L | Published | C_M | Published |
+|---|---|---|---|---|---|---|---|---|
+| Two dimensions, rolls, steady | 60 | 7 743 | 6.08 | 6.14 (−0.9 %), 6.01 (+1.2 %) | 1.91 | 1.91 (+0.1 %), 1.87 (+2.4 %) | −4.54 |  |
+| Two dimensions, rolls, sheds vortices: means | 100 | 19 690 | 3.16 | 3.16 (+0.1 %) | 1.49 | 1.49 (−0.2 %) | −1.57 | −1.57 (−0.2 %) |
+| As wide as high, rolls | 100 | 139 632 | 2.37 | 2.33 (+1.8 %) | 0.10 |  | −1.53 | −1.47 (+4.6 %) |
+| As wide as high, slides | 100 | 139 632 | 2.18 | 2.11 (+3.3 %) | 0.92 |  | −0.06 | −0.09 |
+
+(C_D = D/(½ρU²dW) and C_L = L/(½ρU²dW), C_M = M/(¼ρU²d²W) about the axis in the direction of rolling, W the width. The second published number at Re 60 is that of Merlen and Frankiewicz, 2011.)
+
+At Re 100 the wheel in two dimensions sheds a vortex every 14 diameters that it rolls (Strouhal number 0.0724, published 0.0722). The drag, the lift and the moment swing by 0.052, 0.081 and 0.0106 (RMS), published 0.047, 0.077 and 0.0105. That takes fine cells: on 9 990 the swings were 13 to 16 % too small and the means up to 0.9 % off.
+
+The wheel as wide as it is high has 2 % more drag and 5 % more moment than the paper's formula, and finer cells do not bring them closer (on 268 616 it has 1.9 % more drag and 5.5 % more moment). What is over is most likely
+friction on the two flat ends, which gives 0.13 of the drag and 0.15 of the moment here. The paper adds it with the factor d/W in front of its integral for both loads (its equation 2.11), where
+its own definitions of C_D and C_M ask for 2 d/W and 4 d/W. It also finds the ends' share negligible at Re 200, where a wide disk that turns as fast in fluid at rest is held back by a moment of 0.097 (von Kármán, 1921),
+a quarter of all that the paper has outside the film. Counted as the paper prints it, that friction leaves the drag here −0.9 % and the moment −3.1 % off (−0.7 and −2.2 % on the finer cells).
+
+The lift of the wheel with ends is not compared: it goes on changing as the gap closes, and the published formula has it for no gap at all. Rolling takes nearly all of it away: 0.10 against 0.92 for the wheel that slides.
+The loads depend on the size of the room too. With twice as much of it ahead, behind and above the drag at Re 60 is 1.7 % lower, so each run has the room of the paper that it is held against.
+
+### Rotating parts: Taylor's vortices between a shaft and its casing
+
+The fluid between a shaft that turns and a casing at rest goes round in circles as long as the shaft is slow. Faster, it is thrown outwards from the shaft more strongly than friction
+can hold it, and rolls up into rings that lie on top of each other along the shaft and make it harder to turn. With a casing twice as wide as the shaft that happens at a Reynolds number
+ΩR₁d/ν of 68.2 (d the gap). C. A. Jones calculated how fast the rings throw the fluid out (J. Comput. Phys. 61 (1985) 321–344, in table 3 of
+[A. P. Willis and C. F. Barenghi, 2002](https://arxiv.org/pdf/astro-ph/0207560)), and R. D. Moser and others (J. Comput. Phys. 52 (1983) 524–544) and P. S. Marcus
+(J. Fluid Mech. 146 (1984) 65–113) the torque (both in table 1 of [K. Shariff, 2024](https://arxiv.org/pdf/2406.15611)). Case files:
+[`validation/fv-taylor-vortices/`](validation/fv-taylor-vortices/), test `fv/tests/taylor_vortices.rs`: a slice of the ring between rotational periodic sides, one of Taylor's rings high,
+round a wall with **Motion: Rotating**, steady and laminar.
+
+| R₁/R₂ | Re | What | 24 × 24 cells | 48 × 48 cells | Published |
+|---|---|---|---|---|---|
+| 0.5 | 60 | Torque | 1008, 1006 (+0.3 %, +0.1 %) |  | 1005 (circles, exact) |
+| 0.5 | 72.5 | Speed outwards | 4.52 (+6.7 %) | 4.30 (+1.6 %) | 4.23 |
+| 0.5 | 78.8 | Torque | 1503, 1497 (+1.1 %, +0.7 %) | 1487, 1489 (+0.0 %, +0.1 %) | 1487 |
+| 0.5 | 106 | Speed outwards | 18.23 (+1.5 %) | 18.04 (+0.4 %) | 17.97 |
+| 0.5 | 150 | Speed outwards | 34.11 (+1.3 %) | 33.81 (+0.4 %) | 33.68 |
+| 0.875 | 139 | Torque | 65 480, 65 610 (+0.7 %, +0.9 %) | 65 100, 65 140 (+0.2 %, +0.2 %) | 65 010 |
+
+(The speed in the middle of the gap where two rings meet and throw the fluid out, in ν/d; the torque on the shaft and on the casing for a unit of length, in ρν².) Below the threshold the stream
+that the run starts with dies out. Just above it the rings are weak and their speed grows as the root of how far above it the flow is, so a small error in when they come is a large one in how
+fast they turn: 7 % on 24 cells across the gap, 1.6 % on 48.
+
+The circles are an answer above the threshold too. A case that starts from a flow without any stream across the gap stays in them, and one that is stopped after a hundred iterations shows
+rings that have only begun to grow.
 
 ### Rotating parts: with the curvature correction
 
@@ -4200,7 +4359,12 @@ since.
 | Rotating zone and turning walls | `fv-mrf-solid-body` | Exact solid-body rotation, u = Ω × r | Velocity in a closed drum | **Verified** (32 × 8 cells: velocity within 2.5 % of the casing's speed with walls turning on their own, 0.23 % with the zone) |
 | Rotating zone and turning walls | `fv-couette-rotating` | Exact circular Couette flow and torque | Velocity profile and torque, rotating wall and rotating frame | **Verified** (velocity within 2.5 % of the wall's speed and torque within 1 % on 32 × 8 cells, 1.2 % and 0.4 % on 48 × 12) |
 | Turning walls | `fv-rotating-disk-enclosed` | Daily & Nece (1960), J. Basic Eng. 82 | Moment coefficient against Reynolds number and gap | **Validated** from Re 1e6 to 1e7 with k-ω SST (−1.4 to +7.2 %) and in laminar flow away from the regimes' borders; see [the disk](#rotating-parts-a-disk-in-a-closed-casing-daily--nece) |
+| Turning walls | `fv-cylinder-spinning` | Mittal & Kumar (2003), J. Fluid Mech. 476; Padrino & Joseph (2006), J. Fluid Mech. 557 | Lift, drag and torque of a cylinder that turns three and four times as fast as the stream | **Validated**: lift within 0.3 % and torque within 1.6 % of the two calculations at Re 200, 400 and 1000; see [the cylinder](#rotating-parts-a-cylinder-that-turns-in-a-stream) |
+| Rotating zone (sliding mesh, laminar) | `fv-ellipse-turning` | Lua, Lu & Lim (2018), J. Fluids Struct. 78; Gupta et al. (2022), arXiv:2208.08669 | Mean drag and lift of three elliptic cylinders that turn in a stream | **Validated**: drag and lift within 2.6 % of both; see [the ellipses](#rotating-parts-elliptic-cylinders-that-turn-in-a-stream) |
+| Turning and sliding walls | `fv-wheel-rolling` | Terrington, Thompson & Hourigan (2023; 2025), J. Fluid Mech. | Drag, lift and moment of a wheel that rolls or slides along the ground, in two dimensions and as wide as it is high | **Validated**: in two dimensions drag and lift within 2.4 % of two calculations at Re 60, and at Re 100, where it sheds vortices, the means within 0.2 % and their rhythm too; as wide as high, drag +2 and moment +5 %, most likely because the published formula counts the friction on the flat ends for less than its own definitions ask; see [the wheel](#rotating-parts-a-wheel-that-rolls-along-the-ground) |
+| Turning walls | `fv-taylor-vortices` | Jones (1985); Moser, Moin & Leonard (1983), J. Comput. Phys.; Marcus (1984), J. Fluid Mech. | Speed of the rings between a shaft and its casing, and the torque they cost, at five Reynolds numbers from 72 to 150 | **Validated**: on 48 cells across the gap the speed within 0.4 % of the calculations, just above the threshold within 1.6 %, and the torque within 0.2 %; see [the rings](#rotating-parts-taylors-vortices-between-a-shaft-and-its-casing) |
 | Rotating zone (frozen rotor, sliding mesh) | `fv-stirred-tank-rushton` | Rutherford et al. (1996), Trans. IChemE 74 A; Kysela et al. (2014), Chem. Process Eng. 35 | Power number against the blades' thickness; radial speed of the impeller's stream | **Partial**: power number +3 %, −4 % and −15 % for thick, middle and thin blades; −2 % with the middle blades turning past the baffles on a sliding mesh, and −13 to +19 % in the speed of the stream from them; see [the tank](#rotating-parts-a-stirred-tank-rushton-turbine) |
+| Rotating zone (frozen rotor, laminar) | `fv-stirred-tank-paddle` | Kamei et al. (1995), as printed by Kato et al. (2009), J. Chem. Eng. Japan 42; Hiraoka et al. (1974) | Power of a flat-bladed paddle in a tank without baffles, from thick to thinner liquids (Re 1 to 100) | **Partial**: on 45 888 cells the power number is 11 % under the formula for all liquids at Re 1 and 10 and 6 % over it at Re 100; at Re 1 it is 4 % over the formula for the thickest liquids alone; see [the paddle](#rotating-parts-a-paddle-in-thick-liquids) |
 | Rotating zone (frozen rotor, sliding mesh) | `fv-centrifugal-pump` | Ubaldi, Zunino, Barigozzi & Cattanei (1996), J. Turbomach. 118 (ERCOFTAC) | Impeller outlet flow, head | Not validated yet: set-up skeleton, data to be typed in |
 | Conjugate heat transfer | `fv-cht-composite-wall` | Exact 1D conduction through a composite wall, Incropera & DeWitt (2007) §3.1.2 | Interface temperatures and heat flux | **Verified** (heat flow within 1e-6, interface temperature within 1e-5 K) |
 | Conjugate heat transfer between solids | `fv-cht-contact` | Exact resistances in series, flat and round, Incropera & DeWitt (2007) §3.1.4 and §3.3.1 | Heat flow and the step in temperature across a joint | **Verified** (flat: heat flow within 1e-6, the step within 1e-5 K; round: heat flow −0.08 %) |
@@ -4237,6 +4401,7 @@ since.
 | Blade-element disk | `fv-blade-ntnu-bt1` | Bartl & Sætran (2017), Wind Energ. Sci. 2 (the turbine of the NTNU Blind tests); the section by Sarlak et al. (2018), Energies 11(6) | Power and thrust coefficients against tip speed ratio | **Partial**: at the design point +5 % in power and +1 % in thrust, +27 and +13 % at a tip speed ratio of 10; within 4 % of rotor theory in the open |
 | Blade-element disk | `fv-blade-nrel-5mw` | Jonkman, Butterfield, Musial & Scott (2009), NREL/TP-500-38060 (code-to-code) | Power, thrust and spanwise loads of the NREL 5-MW rotor | Not validated yet: polars to type in |
 | Actuator line | `fv-line-ntnu-bt1` | as the disk above | Power and thrust coefficients at three tip speed ratios | **Partial**: at the design point +18 % in power on 8 cells along the radius and +10 % on 16, −7 % in thrust; no correction for the smearing of the force |
+| Rotating zone (sliding mesh, across the wind) | `fv-turbine-savonius` | Blackwell, Sheldahl & Feltz (1977), SAND76-0131; Ferrari et al. (2017), Renewable Energy 105 | Torque and power of a Savonius wind turbine at three tip speed ratios, in two dimensions and with end plates | **Partial**: power 0.3, 0.7 and 8 % over the measured one with its end plates; in two dimensions the torque is within 1.3 % of the calculation; see [the turbine](#rotating-parts-a-savonius-wind-turbine) |
 | Solidification and melting | `fv-stefan-melting` | Exact (Neumann's solution of the Stefan problem; Carslaw & Jaeger 1959, §11.2) | Melt front against time at Ste = 0.1 | **Verified** (melted thickness within 1 % of the exact front at four times) |
 | Solidification and melting | `fv-gallium-melting-gau-viskanta` | Gau & Viskanta (1986), J. Heat Transfer 108 | Melt front positions in a side-heated gallium cavity | Not validated yet: fronts to be digitised |
 | Solidification and melting | `fv-tin-melting-bertrand` | Bertrand et al. (1999), Int. J. Therm. Sci. 38, case 2; Alexiades, Hannoun & Mai (2003) | Melt front and liquid fraction of tin in a side-heated cavity | Not validated yet: curves to be digitised |

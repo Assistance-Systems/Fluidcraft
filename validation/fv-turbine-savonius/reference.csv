@@ -1,0 +1,16 @@
+# Torque and power of a Savonius rotor: two half-circle buckets of 0.5 m, overlap 0.1 m, 1 m high between end plates, wind 7 m/s. C_m = M/(0.5 rho U^2 A R) and
+# C_P = P/(0.5 rho U^3 A) with A the height times the width of 0.9 m and R half of the width. tsr is the speed of the tips over the wind's.
+# Calculated: G. Ferrari, D. Federici, P. Schito, F. Inzoli and R. Mereu, "CFD study of Savonius wind turbine: 3D model validation and parametric analysis",
+# Renewable Energy 105 (2017), tables 5 (three dimensions) and 6 (two dimensions).
+# Measured: B. F. Blackwell, R. E. Sheldahl and L. V. Feltz, SAND76-0131, Sandia Laboratories, 1977 (run 37). The report has curves only; these numbers are worked out from the
+# errors that Ferrari and others give for the power of their calculation in three dimensions: 7.81, 8.76 and 9.02 % (C_P measured = C_P calculated / (1 - error)).
+source,tsr,C_m,C_P
+"Ferrari and others 2017, two dimensions",0.58,0.377,0.219
+"Ferrari and others 2017, two dimensions",0.81,0.313,0.254
+"Ferrari and others 2017, two dimensions",1.01,0.263,0.266
+"Ferrari and others 2017, three dimensions",0.576,0.323,0.186
+"Ferrari and others 2017, three dimensions",0.804,0.251,0.202
+"Ferrari and others 2017, three dimensions",1.002,0.187,0.188
+"Blackwell and others 1977, measured",0.576,0.350,0.202
+"Blackwell and others 1977, measured",0.804,0.275,0.221
+"Blackwell and others 1977, measured",1.002,0.206,0.207

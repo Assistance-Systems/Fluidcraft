@@ -1,0 +1,58 @@
+# Validation case definition. Read by `cargo xtask validate` and `cargo xtask catalog`.
+id = "fv-turbine-savonius"
+title = "Savonius wind turbine: torque and power of two half-circle buckets that turn in the wind"
+
+[harness]
+solver = "fv"
+status = "partial"
+work_package = "VAL-MRF"
+tests = "Sliding mesh in time round a rotor that the wind goes across: mean torque and power at three tip speed ratios, in two dimensions against a published calculation and with end plates against wind-tunnel measurements"
+doc = "VALIDATION.md#rotating-parts-a-savonius-wind-turbine"
+runner = "cargo-test"
+
+[[harness.run]]
+grid = "flat-4934"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "savonius"
+filter = "a_savonius_rotor_turns_with_about_the_calculated_torque"
+
+[[harness.run]]
+grid = "flat-10362"
+tier = "standard"
+package = "fluidcraft-fv"
+test = "savonius"
+filter = "the_torque_at_three_speeds_in_two_dimensions"
+ignored = true
+
+[[harness.run]]
+grid = "end-plates-103614-0.58"
+tier = "full"
+package = "fluidcraft-fv"
+test = "savonius"
+filter = "the_measured_power_at_0_58_times_the_wind"
+ignored = true
+
+[[harness.run]]
+grid = "end-plates-103614-0.80"
+tier = "full"
+package = "fluidcraft-fv"
+test = "savonius"
+filter = "the_measured_power_at_0_80_times_the_wind"
+ignored = true
+
+[[harness.run]]
+grid = "end-plates-103614-1.00"
+tier = "full"
+package = "fluidcraft-fv"
+test = "savonius"
+filter = "the_measured_power_at_the_speed_of_the_wind"
+ignored = true
+
+[setup]
+geometry = "two half-circle buckets of 0.5 m that reach 0.1 m past each other (width 0.9 m), 1 m high between round end plates 1 m wide; buckets and plates without thickness"
+flow = "air at 7 m/s with 1.4 % turbulence, Reynolds number 432 000 on the width; the rotor's tips go at 0.576, 0.804 and 1.002 times the wind (86, 119 and 149 turns a minute)"
+domain = "the wind out to 16 m from the shaft; two dimensions, or half of the height with a symmetry plane in the middle and 3 m of air over it"
+zone = "a cylinder of radius 0.65 m round the rotor that turns with it: a sliding mesh from an even wind, with steps of 1 degree in two dimensions (3 degrees in the quick test) and of 2 and then 1 degree in three"
+turbulence = "k-ω SST, all y+ (first cells of 4 mm; 5 mm in the quick test and in three dimensions), eddies of 0.37 m in the wind"
+reports = "C_m = M / (½ρU²AR) and C_P = C_m times the tip speed ratio, A the height times the width and R half of the width; means over whole turns"
