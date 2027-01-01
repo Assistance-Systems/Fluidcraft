@@ -170,6 +170,55 @@ fn a_channel_driven_by_total_pressure_flows_at_bernoulli_speed() {
     assert!((u_mid - 1.0).abs() < 0.05, "mid-channel u = {u_mid}");
 }
 
+/// What leaves through an opening at a total pressure takes its own heat or gas along: the sides of a box in still air go both ways, and the
+/// value given to them is that of what comes in. Held on their faces it let the fluid out as if that carried nothing, and the
+/// warmth of a part or the gas of a leak piled up in the last cells.
+#[test]
+fn what_leaves_through_a_total_pressure_opening_takes_its_own_along() {
+    use fluidcraft_fv::scalar::{ScalarBc, ScalarKind, ScalarSpec};
+    let channel = |left: FlowBc, from_the_left: ScalarBc, u: f64| {
+        let mesh = BlockMesh::new_2d(40, 2, [0.0, 0.0], [2.0, 0.1], 0.1)
+            .shape(CellShape::Hex)
+            .side(0, "left", PatchKind::Patch)
+            .side(1, "right", PatchKind::Patch)
+            .side(2, "bottom", PatchKind::Symmetry)
+            .side(3, "top", PatchKind::Symmetry)
+            .build()
+            .unwrap();
+        let mut s = Simple::new(FvMesh::new(mesh), &[("left", left), ("right", FlowBc::TotalPressure(0.0))], Settings { nu: 1e-3, ..Default::default() }).unwrap();
+        s.set_velocity(|_| [u, 0.0, 0.0]);
+        let gas = ScalarSpec {
+            name: "gas".into(),
+            kind: ScalarKind::Passive,
+            diffusivity: 1e-3,
+            turbulent_number: 0.9,
+            initial: 0.5,
+            bcs: vec![("left".into(), from_the_left), ("right".into(), ScalarBc::Value(0.2))],
+            source: None,
+            bounds: None,
+        };
+        let i = s.add_scalar(gas).unwrap();
+        for _ in 0..300 {
+            s.iterate();
+        }
+        (s, i)
+    };
+    // 1 m/s with a share of 1 comes in on the left and leaves through the opening on the right, outside which the share is 0.2
+    let (s, i) = channel(FlowBc::Inlet(std::sync::Arc::new(|_| [1.0, 0.0, 0.0])), ScalarBc::Value(1.0), 1.0);
+    for (c, v) in s.scalars[i].field.cells.iter().enumerate() {
+        assert!((v - 1.0).abs() < 1e-3, "{v} in cell {c}");
+    }
+    let (came, left) = (-s.scalar_outflow(i, &["left"]), s.scalar_outflow(i, &["right"]));
+    assert!((came - 0.01).abs() < 1e-5 && (left - came).abs() < 1e-3 * came, "{came} m³/s of it came in and {left} left");
+    // and the other way round: what the opening lets in has the share outside
+    let (s, i) = channel(FlowBc::Outlet(-0.5), ScalarBc::ZeroGradient, -1.0);
+    let middle = s.u[0].cells[s.m.n_cells() / 2];
+    assert!((middle + 1.0).abs() < 0.05, "{middle} m/s");
+    for (c, v) in s.scalars[i].field.cells.iter().enumerate() {
+        assert!((v - 0.2).abs() < 1e-3, "{v} in cell {c}");
+    }
+}
+
 #[test]
 fn a_profile_file_gives_the_inlet_its_velocity() {
     let dir = std::env::temp_dir().join(format!("fc_profile_{}", std::process::id()));

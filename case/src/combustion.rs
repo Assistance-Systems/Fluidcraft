@@ -800,7 +800,7 @@ pub fn issues(s: &Setup, c: &Continuum) -> Vec<Issue> {
                 .hint("Add an ignition zone where the fuel meets the air (reactions.ignition)."),
         );
     }
-    let open = s.regions.0.iter().filter(|g| g.physics == c.name).flat_map(|g| g.boundaries.0.iter()).any(|b| matches!(b.kind, BoundaryKind::Outlet { .. }));
+    let open = s.regions.0.iter().filter(|g| g.physics == c.name).flat_map(|g| g.boundaries.0.iter()).any(|b| b.kind.lets_out());
     if !open {
         v.push(
             Issue::error(node.clone(), "a flame's hot gases expand and need a way out: no boundary of this physics is an outlet")

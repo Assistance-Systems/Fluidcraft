@@ -356,6 +356,7 @@ fn known(id: &str, p: &Value, out: Option<&Value>) -> Option<String> {
         },
         "mesh.control.delete" => format!("delete surface control {}", quoted(s(p, "name")?)),
         "case.set" => case_set(p)?,
+        "case.still_air" => "let the air stand still".into(),
         "case.level" => format!("set the fidelity to {}", upper_first(s(p, "level")?)),
         "case.new" => "start a new case".into(),
         "case.open" => format!("open case {}", quoted(&file_name(s(p, "path")?))),

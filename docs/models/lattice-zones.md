@@ -16,7 +16,7 @@ checked.
 | Zone | In the lattice | What to know |
 |---|---|---|
 | Porous medium | yes | Darcy's and Forchheimer's resistances along the medium's own directions, from any of the ways to give them |
-| Vegetation | yes | The drag of the leaves. The eddies behind a crown are in the flow itself, so the constants that turbulence models have for plants are not used. The lattice has no heat, so the leaves do not cool the air |
+| Vegetation | yes | The drag of the leaves. The eddies behind a crown are in the flow itself, so the constants that turbulence models have for plants are not used. With [heat in the air](lattice-gas.md) the leaves cool it |
 | Fan | yes | Its curve, one fixed pressure rise too |
 | Propeller disk, thrust and torque given | yes | With both loads across the radius and with a hub |
 | Propeller disk on its open-water curve | yes | The advance speed measured at the disk or on a plane upstream |
@@ -133,7 +133,7 @@ A saved run goes on with the push its fans and propellers had.
 
 ## What it leaves out
 
-* Heat: no cooling by leaves, and no heat from a fan.
+* The heat that a fan's motor and blades give the air.
 * Turbulence that a porous medium or the leaves make on scales below the cells. What the cells resolve is in
   the flow.
 * Blades: a propeller disk pushes evenly round its axis. For blades that pass one by one use an

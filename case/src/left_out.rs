@@ -255,6 +255,8 @@ impl Run<'_> {
         use BoundaryType::*;
         let kind = b.kind.type_of();
         let to = match (self.runner, kind) {
+            // (no wind blows through one of 0 Pa)
+            (Runner::FreeSurface | Runner::TwoFluid | Runner::Gas, TotalPressureInlet) if b.kind.draws_from_rest() => Outlet,
             (Runner::FreeSurface | Runner::TwoFluid | Runner::Gas, MassFlowInlet | VolumeFlowInlet | TotalPressureInlet) => Inlet,
             (Runner::DensityBased, MassFlowInlet | VolumeFlowInlet) => Inlet,
             (Runner::Gas, FreeStream) => Inlet,
@@ -268,6 +270,7 @@ impl Run<'_> {
         Some(match kind {
             VolumeFlowInlet => i.hint("The speed of a velocity inlet is the volume flow over the area of the inlet."),
             MassFlowInlet => i.hint("The speed of a velocity inlet is the mass flow over the density and the area of the inlet."),
+            TotalPressureInlet if to == Outlet => i.hint("What comes in through it is drawn in from rest. Through an outlet it comes in at the outlet's own pressure."),
             TotalPressureInlet => i.hint("The speed a total pressure drives is about the square root of twice the pressure over the density."),
             FreeStream => i.hint("Or choose the density-based solver, which has the free stream of a gas."),
             _ => i,
@@ -709,6 +712,19 @@ impl Run<'_> {
                         .hint("Or switch the particles off (particles.set with particles null)."),
                 );
             }
+            // it has one density, viscosity, conductivity and specific heat. (Without heat nothing gets warm, which `properties.no_energy` says.)
+            if let (Phases::Single { material }, Some(_)) = (&c.phases, &c.energy) {
+                let said = self.setup.material(material).and_then(|m| crate::properties::checks::laws_left_out(&m, name));
+                v.extend(said.map(|i| if matches!(c.density, DensityModel::IdealGas { .. }) { i } else { i.hint("With the density model of an ideal gas (density.set) the density does follow the temperature here.") }));
+            }
+            if c.species.as_ref().is_some_and(|s| s.transport.is_some()) {
+                let text = "how fast the gases spread, and what the mixture's viscosity and conductivity are, do not follow what it is made of in this run";
+                v.push(
+                    warn(node.child("species"), format!("{text}: {name} has one diffusivity for each gas, and the material's viscosity and conductivity"), "species.transport_left_out")
+                        .fix("Use the constant diffusivities", "species.transport", json!({"physics": c.name, "transport": null}))
+                        .hint("Where eddies mix the gases, how fast they spread in a fluid at rest matters little."),
+                );
+            }
             // (a model that FluidCraft chose for another solver is nobody's setting)
             let chosen = c.turbulence_choice.as_ref().is_none_or(|t| t.locked);
             if chosen && !matches!(c.turbulence, Turbulence::Les | Turbulence::Laminar) {
@@ -944,6 +960,7 @@ mod tests {
             (&[TwoFluid], "broadband.left_out", Warning, vec![("broadband_noise.set", of(json!({"broadband_noise": {}})))]),
             (&[TwoFluid], "phase_change.left_out", Warning, vec![heat.clone(), ("material.phase_change", phase_change)]),
             (&[Lattice], "particles.left_out", Warning, vec![("particles.set", of(json!({"particles": {}})))]),
+            (&[Lattice], "species.transport_left_out", Warning, vec![("species.add", of(json!({"component": {"gas": "Methane", "initial": 0.1}}))), ("species.transport", of(json!({"transport": {"diffusion": {"model": "schmidt", "schmidt": 0.05}}})))]),
             (&[Lattice], "physics.turbulence_left_out", Info, vec![("physics.set", json!({"name": "Fluid", "turbulence": "realizable_k_epsilon"}))]),
             (&[Lattice], "physics.start_velocity_left_out", Info, vec![("physics.set", json!({"name": "Fluid", "initial": {"type": "uniform", "velocity": [1.0, 0.5, 0.0]}}))]),
             (&[Lattice], "physics.start_left_out", Info, vec![("initial.set", of(json!({"pressure": 5.0}))), ("initial.set", of(json!({"turbulence": {"intensity": 0.05, "viscosity_ratio": 10.0}})))]),
@@ -994,6 +1011,22 @@ mod tests {
                 }
                 assert!(!rules(&s, runner).iter().any(|r| r == rule), "{runner:?}: {rule} is still said after its fixes: {:?}", said(&s, runner));
             }
+        }
+    }
+
+    /// The lattice has one value for each property of its fluid, however warm it gets. Without heat it does not get warm.
+    #[test]
+    fn laws_of_the_temperature_are_left_out_on_the_lattice() {
+        let mut m = material("Air").unwrap();
+        m.laws.viscosity = Some(crate::property_law::PropertyLaw::PowerLaw { temperature: 300.0, exponent: 0.7 });
+        for (runner, warm, left_out) in [(Lattice, false, false), (Lattice, true, true), (OneFluid, true, false)] {
+            let mut s = tunnel(runner);
+            s.materials.0.retain(|x| x.name != m.name);
+            s.materials.add(m.clone());
+            if warm {
+                edit(&mut s, "energy.set", &of(json!({"energy": {"initial_temperature": 293.15}})));
+            }
+            assert_eq!(rules(&s, runner).iter().any(|r| r == "properties.laws_left_out"), left_out, "{runner:?}, warm: {warm}: {:?}", rules(&s, runner));
         }
     }
 

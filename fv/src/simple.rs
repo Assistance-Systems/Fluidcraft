@@ -635,6 +635,12 @@ impl Simple {
         v
     }
 
+    /// Whether fluid may leave through patch `k` as well as come in with a value of its own: a total-pressure inlet, which is
+    /// what the sides of a box in still air are.
+    pub(crate) fn goes_both_ways(&self, k: usize) -> bool {
+        self.total_pressure.iter().any(|t| t.0 == k)
+    }
+
     /// The dynamic pressure over the density, ½|u|², of the flow into the domain at boundary face `f`.
     fn dynamic_inflow(&self, f: usize) -> f64 {
         let (ni, sf) = (self.m.n_internal(), self.m.mesh.face_areas());
@@ -1620,8 +1626,11 @@ impl Simple {
     /// time: each time step sets it to `f(t, x)`.
     pub fn follow_time_scalar(&mut self, i: usize, patch: &str, f: impl Fn(f64, V3) -> f64 + Send + Sync + 'static) -> Result<(), String> {
         let k = self.m.mesh.patches().iter().position(|p| p.name == patch).ok_or_else(|| format!("no patch {patch}"))?;
-        if i >= self.scalars.len() {
-            return Err(format!("no scalar {i}"));
+        let both_ways = self.goes_both_ways(k);
+        let s = self.scalars.get_mut(i).ok_or_else(|| format!("no scalar {i}"))?;
+        if both_ways {
+            // (held on its faces whichever way the fluid goes there)
+            (s.field.bcs[k], s.backflow[k]) = (Bc::Fixed, None);
         }
         self.timed.scalars.push((i, k, Arc::new(f)));
         Ok(())

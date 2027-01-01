@@ -1093,7 +1093,7 @@ impl Pump {
         self.chunk = ((per_s * 0.1).round() as usize).clamp(1, (2 * self.chunk).max(10)).min(5000);
         // what this computer does, for the next run's time estimate (not while it warms up)
         if self.rate.settled() && !case.is_precursor {
-            fluidcraft::preflight::record_throughput(case.sim.is_gpu(), case.sim.setup().collision, mlups);
+            fluidcraft::preflight::record_throughput(case.sim.is_gpu(), case.sim.setup().collision, case.carries().weighs(), mlups);
         }
         if pics.xy.is_some() || pics.xz.is_some() {
             sink(RunEvent::Slice { xy: pics.xy, xz: pics.xz });
@@ -1182,6 +1182,12 @@ fn answer(case: &mut TunnelCase, opts: &TunnelOpts, r: RunRequest, sink: &dyn Fn
 /// loads on (None: it gives no forces per surface).
 pub(crate) fn surface_notes(reports: &ObjectList<fluidcraft::case::Report>, surfaces: Option<&[String]>) -> Vec<String> {
     fluidcraft::case::surface_load_notes(reports, surfaces)
+}
+
+/// Let a run read what `reports` ask for at points: the flow there, and what the fluid carries.
+fn read_at_points(case: &mut TunnelCase, reports: &ObjectList<Report>) {
+    case.set_probes(fluidcraft::case::probe_specs(reports));
+    case.set_field_probes(fluidcraft::case::field_probes(&crate::surface_reports::normalised(reports)));
 }
 
 fn run(spec: RunSpec, sink: &dyn Fn(RunEvent), mut rx: Requests) {
@@ -1276,11 +1282,12 @@ fn run(spec: RunSpec, sink: &dyn Fn(RunEvent), mut rx: Requests) {
     }
     let (dt, pass) = (case.dt, case.pass_time());
     // the lattice gives no values on boundary faces or derived parts
-    let on_faces: Vec<String> = crate::surface_reports::normalised(&reports).iter().filter(|r| r.needs_finite_volume()).map(|r| format!("\"{}\"", r.name)).collect();
+    let has = case.carries().at_points();
+    let on_faces: Vec<String> = crate::surface_reports::normalised(&reports).iter().filter(|r| r.needs_finite_volume(&has)).map(|r| format!("\"{}\"", r.name)).collect();
     if !on_faces.is_empty() {
-        sink(RunEvent::Note(format!("{} need the finite-volume solver: the lattice Boltzmann solver gives no values on boundary faces and derived parts, no volume statistics, no probes of other fields than velocity and pressure, and only the total force (not its pressure and shear shares or one per surface), so they have none in this run", on_faces.join(", "))));
+        sink(RunEvent::Note(format!("{} need the finite-volume solver: the lattice Boltzmann solver gives no values on boundary faces and derived parts, no volume statistics, no probes of other fields than the velocity, the pressure and what the fluid carries, and only the total force (not its pressure and shear shares or one per surface), so they have none in this run", on_faces.join(", "))));
     }
-    case.set_probes(fluidcraft::case::probe_specs(&reports));
+    read_at_points(&mut case, &reports);
     case.set_surface_reports(specs);
     for w in &case.warnings {
         sink(RunEvent::Note(w.clone()));
@@ -1358,7 +1365,7 @@ fn run(spec: RunSpec, sink: &dyn Fn(RunEvent), mut rx: Requests) {
                                 crate::surface_reports::rewrite_values(&mut r.w, &reports, &r.started, None, &samples, sink);
                             }
                             pump.set_reports(&reports);
-                            case.set_probes(fluidcraft::case::probe_specs(&reports));
+                            read_at_points(&mut case, &reports);
                             let specs = fluidcraft::case::surface_load_specs(&reports);
                             if !specs.is_empty() && case.surface_names().is_empty() && !told {
                                 told = true;
@@ -1482,7 +1489,7 @@ fn run(spec: RunSpec, sink: &dyn Fn(RunEvent), mut rx: Requests) {
                 crate::surface_reports::rewrite_values(&mut r.w, &reports, &r.started, None, &samples, sink);
             }
             pump.set_reports(&reports);
-            case.set_probes(fluidcraft::case::probe_specs(&reports));
+            read_at_points(&mut case, &reports);
             case.set_surface_reports(fluidcraft::case::surface_load_specs(&reports));
             pump.set_scenes(&scenes, live_slices, case.step);
             if let Some(p) = rec.as_mut().and_then(|r| r.pictures.as_mut()) {

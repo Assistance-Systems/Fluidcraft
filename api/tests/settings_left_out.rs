@@ -580,6 +580,7 @@ const CHANGES_ALL_THE_SAME: &[(&str, &str)] = &[
     ("body.motion_left_out", "a body that is free turns a steady run into one in time"),
     ("boundary.target_mass_flow_only_outlet", "the only outlet lets out what comes in, and the pressure there follows the target"),
     ("boundary.heat_left_out", "heat that no wall gives is still an equation of the run"),
+    ("bp.reactions.ignored_by_lbm", "the gases that would react go with the fluid all the same"),
 ];
 
 /// Commands of the setup that [`settings`] does not try, with the reason.

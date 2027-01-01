@@ -1,0 +1,15 @@
+height,dose
+# Project Prairie Grass, run 57 (near O'Neill, Nebraska, 1956): the gas 100 m down the wind from a nozzle 0.46 m above flat land.
+# Height, m, and u* chi / Q, 1/m: chi is what the gas adds up to across the wind at that height, the mean over ten minutes, Q how much
+# of it was let out, and u* the friction velocity of the wind, 0.5 m/s.
+# Typed in from the table of J. D. Wilson, https://www.eas.ualberta.ca/jdwilson/EAS471_16/eas471_2016_LSforPPG_scored_lab3.pdf,
+# and held against the readings of the six masts in table 5.3 of the report (Barad 1958), https://harmo.org/jsirwin/PrairieGrassDiscussion.html
+0.5,1.17e-2
+1.0,1.12e-2
+1.5,1.06e-2
+2.5,8.6e-3
+4.5,5.5e-3
+7.5,2.42e-3
+10.5,1.08e-3
+13.5,4.5e-4
+17.5,1.1e-4

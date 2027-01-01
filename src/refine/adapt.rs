@@ -215,6 +215,7 @@ impl Refined {
                 self.levels[l] = lv;
             }
         }
+        self.share_out();
         for l in 1..n {
             self.couple(l);
         }
@@ -385,11 +386,13 @@ impl Refined {
             pg.idx(x, y, z)
         };
         s.go_on_along_walls(old, was, parent, within);
+        s.keep_carried(old, parent, was);
+        s.keep_steady(old, parent, was, within);
         s.time = old.time;
         s.force = old.force;
         s.torque = old.torque;
         s.moment_ref = old.moment_ref;
-        Ok(Level { solver: s, region: Some(r), on, near: vec![], ghosts: vec![], covered: vec![], old: vec![], new: vec![], held: Default::default() })
+        Ok(Level { solver: s, region: Some(r), on, near: vec![], ghosts: vec![], covered: vec![], old: vec![], new: vec![], held: Default::default(), rim: Default::default() })
     }
 }
 

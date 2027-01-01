@@ -160,7 +160,7 @@ The advisor adds:
 | `bp.species.release_resolution` | fewer than 4 cells across a release zone | COST Action 732 (Franke et al. 2007); ERCOFTAC BPG (Casey & Wintergerste 2000) |
 | `bp.species.puff_steady` | a release that stops, in a steady run | Britter & McQuaid (1988) |
 | `bp.species.heavy_gas_ground` | a gas heavier than air: resolve the ground layer | Britter & McQuaid (1988); McQuaid & Roebuck (1985), CEC EUR 10029 |
-| `bp.species.ignored_by_lbm` | gases or a density model on the lattice Boltzmann method | set-up check |
+| `bp.species.lattice_inertia` | a gas less than a quarter as heavy as the surroundings, on the lattice Boltzmann method | Thring & Newby (1953), Symp. (Int.) Combust. 4 |
 
 ## Verification and validation
 
@@ -214,9 +214,12 @@ until their full runs are done):
   released can differ from ṁ × duration by up to about half a time step's release.
 * **Steady runs** of strongly buoyant releases (Richardson number well above 1) may not settle:
   such plumes puff and meander, and a transient run is the right model.
-* Not available yet: variable density on overset meshes, gases with a free surface (VOF), in the
-  lattice Boltzmann method or in the density-based solver; mass-flow inlets only in the
-  finite-volume solver for one fluid; no fire source (heat release rate with a smoke scalar).
+* The lattice Boltzmann method carries the gases of a mixture and gives them their lift, and with
+  the density of an ideal gas their own inertia, down to a quarter of that of the surroundings: see
+  [Smoke, gas and heat in the lattice Boltzmann solver](lattice-gas.md).
+* Not available yet: variable density on overset meshes, gases with a free surface (VOF) or in the
+  density-based solver; mass-flow inlets only in the finite-volume solver for one fluid, and on
+  a part in the lattice Boltzmann solver.
 
 ## Sources
 

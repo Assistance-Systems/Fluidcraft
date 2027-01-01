@@ -1120,7 +1120,7 @@ pub fn issues(s: &Setup, c: &Continuum) -> Vec<Issue> {
     }
     // the fire's gases expand: the low-Mach solver holds the thermodynamic pressure, so the
     // expansion must leave through an opening
-    let open = s.regions.0.iter().filter(|r| r.physics == c.name).flat_map(|r| r.boundaries.0.iter()).any(|b| matches!(b.kind, BoundaryKind::Outlet { .. }));
+    let open = s.regions.0.iter().filter(|r| r.physics == c.name).flat_map(|r| r.boundaries.0.iter()).any(|b| b.kind.lets_out());
     if !open {
         v.push(
             Issue::error(node.clone(), "a fire's hot gases expand and need a way out: no boundary of this physics is an opening (outlet)")

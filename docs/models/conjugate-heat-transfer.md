@@ -181,10 +181,11 @@ part* sets that up when its speed is 0. In a case of your own:
 
 1. Switch **Heat** and **Buoyancy (warm fluid rises)** on in the physics' panel. Buoyancy brings gravity
    with it, along −Z, where the physics has none.
-2. Right-click the region and pick **Open all sides** (`region.open {"region": "Tunnel"}`). Air comes in
-   from rest through the sides and the floor, which have a total pressure of 0 Pa, and what rises leaves
-   through the top, an outlet that lets nothing back in. Walls and symmetry planes stay, so a part that
-   stands on a floor keeps it.
+2. Right-click the region and pick **Let the air stand still**, and then **On the ground** or **With air
+   on all sides** (`case.still_air`, with `ground` true or false). Air comes in from rest through the
+   sides, which have a total pressure of 0 Pa, and through the floor when the part hangs in the air. What
+   rises leaves through the top, an outlet that lets nothing back in. Walls and symmetry planes stay. An
+   automatic domain gets as much room to each side, and twice that over the part.
 
 The air gets laminar or turbulent by its Rayleigh number: below 10⁹ over the height of what is warm the
 run is laminar, above it k-ω SST (`physics.turbulence.rising`). The mesh is finer above the part, where
@@ -195,15 +196,15 @@ own pressure: it gets its speed for nothing, a stream through the box grows by i
 away. `bp.heat.open_sides` tells it, with a button that opens the box as above. An aluminium plate of 150 ×
 150 × 10 mm, on edge in air at 20 °C, with 10 W (steady, laminar, Draft):
 
-| Free room round and under the plate, and over it, in heights of the plate | Outlets on all sides | *Open all sides* |
+| Free room round and under the plate, and over it, in heights of the plate | Outlets on all sides | In from rest, out at the top |
 |---|---|---|
 | 1, 2 | | 56.7 °C |
 | 2, 4 | 24 °C, and falling | 56.7 °C |
 | 3, 6 (the start's own) | 51.0 °C | 57.3 °C |
 | 6, 12 | 49.8 °C | |
 
-Churchill and Chu's correlation for a vertical plate gives 56 to 57 °C. At Standard it is 56.6 °C. Other parts with
-*Open all sides*, each at Draft in fluid at 20 °C, against the same authors' correlations:
+Churchill and Chu's correlation for a vertical plate gives 56 to 57 °C. At Standard it is 56.6 °C. Other parts in
+such a box, each at Draft in fluid at 20 °C, against the same authors' correlations:
 
 | Part | How much warmer it gets | By hand |
 |---|---|---|

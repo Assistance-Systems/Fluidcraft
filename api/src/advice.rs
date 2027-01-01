@@ -10,6 +10,7 @@ use fluidcraft::case::{converged_default, Case, CaseIssue, Logic, MeshKind, Poly
 use fluidcraft_advisor::{DomainFacts, Facts, Flow, FvMesh, FvSource, PlannedLayers, InletFacts, JoinFacts, Lattice, Physics, RheologyFacts, RunFacts, SeaFacts, SolidFacts, SolverKind, StaleRun, StoppingFacts, StreamFacts, StudyFacts, TimeFacts, WaveFacts, YPlus, ZoneFacts};
 use fluidcraft_advisor::{FsiFacts, FsiRecord};
 use fluidcraft_advisor::AcousticFacts;
+use fluidcraft_case::left_out::Runner;
 use fluidcraft_case::regime::Passage;
 use fluidcraft_case::setup::{BoundaryKind, Phases};
 use serde_json::json;
@@ -192,8 +193,9 @@ pub fn facts(case: &Case, part: Option<[f64; 3]>, run: Option<RunFacts>, study: 
         .filter(|s| s.enabled)
         .filter_map(|s| s.kind.report().map(str::to_string))
         .collect();
-    // the drag coefficient (or the first coefficient, else the first force) to watch
-    let pick = c.headline_report().or_else(|| c.reports.iter().find(|r| c.has_its_sides(r)));
+    // the drag coefficient (or the first coefficient, else the first force) to watch, and of a fire in still air what is measured in the flow
+    let measured = crate::still_air::measured(&c);
+    let pick = measured.first().copied().or_else(|| c.headline_report()).or_else(|| c.reports.iter().find(|r| c.has_its_sides(r)));
     let suggest = pick.map(|r| {
         // the advice is for steady runs, which count iterations: the shared default
         let kind = converged_default(&r.name, RunKind::Steady, None);
@@ -255,7 +257,7 @@ pub fn facts(case: &Case, part: Option<[f64; 3]>, run: Option<RunFacts>, study: 
     let disks = disk_facts(&c, region, phys, speed);
     let cavitation = phys.and_then(|p| cavitation_facts(&c, p, part));
     let multiphase = phys.and_then(|p| multiphase_facts(&c, p, part));
-    let species = phys.filter(|p| p.species.is_some() || !p.density.is_constant()).map(|p| species_facts(p, region, mesh.map(|m| &m.kind)));
+    let species = phys.filter(|p| p.species.is_some() || !p.density.is_constant()).map(|p| species_facts(&c, p, region, mesh.map(|m| &m.kind)));
     let spray = phys.and_then(|p| crate::particles::spray_facts(&c.setup, p, speed, domain.as_ref().map(|d| d.cross_section)));
     let dem = phys.and_then(|p| crate::particles::dem_facts(&c.setup, p));
     let surface_zones = surface_zone_facts(&c, region);
@@ -279,7 +281,7 @@ pub fn facts(case: &Case, part: Option<[f64; 3]>, run: Option<RunFacts>, study: 
         joins: joins_of(&c),
         particles,
         species,
-        fire: fire::fire_facts(&c, phys, region, part),
+        fire: fire::fire_facts(&c, phys, region, part, estimate.as_ref()),
         reactions: reactions::reaction_facts(&c, phys, part),
         spray,
         dem,
@@ -314,6 +316,7 @@ pub fn facts(case: &Case, part: Option<[f64; 3]>, run: Option<RunFacts>, study: 
         lattice,
         fv_mesh,
         mesh_quality: None,
+        still_air: region.is_some_and(|r| crate::still_air::nothing_blows(&c, r)),
         domain,
         sea,
         inlet,
@@ -768,35 +771,44 @@ fn multiphase_facts(c: &Case, p: &fluidcraft_case::setup::Continuum, part: Optio
     Some(fluidcraft_advisor::MultiphaseFacts { physics: p.name.clone(), fluids, starts, cell, g: gravity.map(|(_, n)| n) })
 }
 
-/// What the advisor needs about the gas mixture and density model of physics `p`, whose
-/// region `region` meshes with `mesh`.
-fn species_facts(p: &fluidcraft_case::setup::Continuum, region: Option<&fluidcraft_case::setup::Region>, mesh: Option<&MeshKind>) -> fluidcraft_advisor::SpeciesFacts {
-    let mixture = p.species.clone();
-    let mut source_densities = vec![];
-    if let Some(s) = &mixture {
-        // the surroundings: the gases' starting fractions; each source over them, at the same
-        // temperature and pressure (ρ ∝ M)
-        let y0: Vec<f64> = s.components.iter().map(|c| c.initial).collect();
-        if let Some(m0) = s.molar_mass(&y0) {
-            for b in region.iter().flat_map(|r| r.boundaries.iter()).filter(|b| !b.species.is_empty()) {
-                let y: Vec<f64> = s.components.iter().map(|c| b.species.iter().find(|g| c.is(&g.gas)).map_or(c.initial, |g| g.mass_fraction)).collect();
-                if let Some(m) = s.molar_mass(&y) {
-                    let names: Vec<String> = s.components.iter().filter(|c| b.species.iter().any(|g| c.is(&g.gas) && g.mass_fraction > 0.0)).map(|c| c.label()).collect();
-                    if !names.is_empty() {
-                        source_densities.push((format!("{} (boundary {})", names.join(" + "), b.name), m / m0));
-                    }
-                }
-            }
-            for r in &s.releases {
-                if let Some(m) = s.component(&r.gas).and_then(|c| c.props().map(|g| (c.label(), g.molar_mass))) {
-                    source_densities.push((format!("{} (release {})", m.0, r.name), m.1 / m0));
-                }
+/// The gases that come into `region` of physics `p`, through its boundaries and its release zones, and how dense each is against the
+/// surroundings (the gases' starting fractions) at the same temperature and pressure (ρ ∝ M).
+pub(crate) fn source_densities(p: &fluidcraft_case::setup::Continuum, region: Option<&fluidcraft_case::setup::Region>) -> Vec<(String, f64)> {
+    let mut v = vec![];
+    let Some(s) = &p.species else { return v };
+    let y0: Vec<f64> = s.components.iter().map(|c| c.initial).collect();
+    let Some(m0) = s.molar_mass(&y0) else { return v };
+    for b in region.iter().flat_map(|r| r.boundaries.iter()).filter(|b| !b.species.is_empty()) {
+        let y: Vec<f64> = s.components.iter().map(|c| b.species.iter().find(|g| c.is(&g.gas)).map_or(c.initial, |g| g.mass_fraction)).collect();
+        if let Some(m) = s.molar_mass(&y) {
+            let names: Vec<String> = s.components.iter().filter(|c| b.species.iter().any(|g| c.is(&g.gas) && g.mass_fraction > 0.0)).map(|c| c.label()).collect();
+            if !names.is_empty() {
+                v.push((format!("{} (boundary {})", names.join(" + "), b.name), m / m0));
             }
         }
     }
-    // the cell size an automated mesh makes at each release: its base size, or its finest
-    // refinement zone there
+    for r in &s.releases {
+        if let Some(m) = s.component(&r.gas).and_then(|c| c.props().map(|g| (c.label(), g.molar_mass))) {
+            v.push((format!("{} (release {})", m.0, r.name), m.1 / m0));
+        }
+    }
+    v
+}
+
+/// What the advisor needs about the gas mixture and density model of physics `p`, whose
+/// region `region` meshes with `mesh`.
+fn species_facts(
+    case: &Case,
+    p: &fluidcraft_case::setup::Continuum,
+    region: Option<&fluidcraft_case::setup::Region>,
+    mesh: Option<&MeshKind>,
+) -> fluidcraft_advisor::SpeciesFacts {
+    let mixture = p.species.clone();
+    let source_densities = source_densities(p, region);
+    // the cell size at each release: the lattice's there, or an automated mesh's base size or its
+    // finest refinement zone there
     let cell_at = |x: [f64; 3]| match mesh {
+        _ if matches!(case.solver.method, SolverMethod::Lbm { .. }) => porous::cell_at(case, None, x),
         Some(MeshKind::Polyhedral { source: PolySource::Automated { base_size, zones, .. } }) if *base_size > 0.0 => {
             Some(zones.iter().filter(|z| z.shape.contains(x)).map(|z| z.cell_size(*base_size)).fold(*base_size, f64::min))
         }
@@ -975,7 +987,8 @@ fn heat_facts(
         alpha: mat.as_ref().and_then(|m| m.alpha()),
         t_range,
         made_warmer: made.map(|r| r.warmer_in(h)),
-        let_in_for_nothing: region.filter(|r| !r.domain.is_inside() && c.in_still_fluid() && c.setup.regions.get(0).is_some_and(|first| first.name == r.name)).and_then(|r| {
+        // (the lattice has a rule of its own against it at its outlets, and the other solvers have nothing else than outlets)
+        let_in_for_nothing: region.filter(|r| c.runner() == Some(Runner::OneFluid) && !r.domain.is_inside() && c.in_still_fluid() && c.setup.regions.get(0).is_some_and(|first| first.name == r.name)).and_then(|r| {
             let freely = |b: &&fluidcraft_case::setup::Boundary| {
                 matches!(b.kind, BoundaryKind::Outlet { .. }) && b.backflow == fluidcraft_case::outlet::Backflow::Normal && !b.surfaces.is_empty()
             };
@@ -1252,7 +1265,11 @@ pub fn run_facts(s: &Session) -> Option<RunFacts> {
                 let series = fluidcraft::reports::Series::new(&reports, &p.samples, &ctx);
                 let values: Vec<Vec<(f64, f64)>> = (0..reports.len()).map(|i| p.samples.iter().zip(series.at(i).iter()).map(|(x, y)| (x.time, *y)).collect()).collect();
                 let ended = End::of(run_kind, &s.case.stopping, p.reason.as_deref()).ended;
-                settling::of_its_own(&case, settling::settling_of(&reports.0, &p.samples, &values, ended, ctx.start))
+                let mut all = settling::of_its_own(&case, settling::settling_of(&reports.0, &p.samples, &values, ended, ctx.start));
+                // over a fire in still air the forces on the part never rest, and they are not what the run is for
+                let measured = crate::still_air::measured(&s.case);
+                all.retain(|x| measured.is_empty() || measured.iter().any(|r| r.name == x.report));
+                all
             }
             None => vec![],
         };

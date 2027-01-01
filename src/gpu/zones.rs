@@ -2,7 +2,7 @@
 //! The volumes in which something acts on the fluid (`solver/zones.rs`) on the GPU: the tables the step reads
 //! (`zones.wgsl`, `law.wgsl`) and the pass that sums up what each zone does to the flow.
 
-use super::{entry, storage, RING, WG};
+use super::{enough_buffers, entry, storage, RING, WG};
 use crate::solver::{Solver, ZoneLoad};
 use std::sync::mpsc;
 
@@ -76,12 +76,7 @@ impl ZoneGpu {
         if t.of.is_empty() {
             return Ok(None);
         }
-        if limits.max_storage_buffers_per_shader_stage < STEP_BUFFERS {
-            return Err(format!(
-                "zones that act on the fluid need {STEP_BUFFERS} storage buffers in a shader, the adapter allows {}: run on the CPU",
-                limits.max_storage_buffers_per_shader_stage
-            ));
-        }
+        enough_buffers(limits, STEP_BUFFERS, "zones that act on the fluid")?;
         // each zone's cells and the pieces of its surface, each filled up to whole workgroups
         let mut list: Vec<[u32; 4]> = vec![];
         let fill = |list: &mut Vec<[u32; 4]>| {

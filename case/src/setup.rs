@@ -1617,6 +1617,18 @@ impl BoundaryKind {
         )
     }
 
+    /// Whether fluid at rest stands outside it, and comes in as the flow draws it in: a total pressure of 0 Pa, which is what
+    /// the sides of a box in still air have for the finite volumes ([`Region::open`]). No wind blows through it.
+    pub fn draws_from_rest(&self) -> bool {
+        matches!(self, BoundaryKind::TotalPressureInlet { total_pressure, .. } if *total_pressure == 0.0)
+    }
+
+    /// Whether what gets too much for the region finds a way out here, as hot gas that expands does: an outlet, or a side that is open
+    /// to fluid at rest.
+    pub fn lets_out(&self) -> bool {
+        matches!(self, BoundaryKind::Outlet { .. }) || self.draws_from_rest()
+    }
+
     /// Whether it has values of its own (a speed, a pressure, a level), which a boundary keeps
     /// when it changes type ([`Boundary::earlier`]).
     fn has_values(&self) -> bool {
@@ -3769,30 +3781,33 @@ impl Region {
     pub const OPEN_TOP: &'static str = "Open top";
 
     /// Open the box around the parts to fluid at rest, where gravity is `g`: a total pressure of zero on its sides and its floor,
-    /// and a top that lets out what rises. A ground or another wall that is no slip wall stays, and so do symmetry planes and sides
-    /// that are joined to another. What was done.
+    /// and a top that lets out what rises. A ground or another wall that is no slip wall stays, and so do symmetry planes, sides
+    /// that are joined to another, and those of `except`. A top that is the only side to open lets fluid in from rest as well, and
+    /// with `from_above` it is one of the sides: what sinks draws fluid down after it. What was done: nothing where all of them are
+    /// open like that already.
     ///
     /// Outlets all round would not do. What comes back in through one gets its speed for nothing, so that an even stream of any
     /// speed through the box is as good an answer as none, and one grows by itself and takes the heat away: a plate of 10 W got to
     /// 24 to 52 °C, by the size of the box, which a total pressure and a top that lets nothing back in leave at 57 °C in all of them.
-    fn open(&mut self, g: [f64; 3]) -> Result<Vec<Change>, String> {
+    fn open(&mut self, g: [f64; 3], except: &[String], from_above: bool) -> Result<Vec<Change>, String> {
         let name = &self.name;
         if self.domain.is_inside() {
             return Err(format!("the fluid of region \"{name}\" is inside the parts: there is no box around them to open"));
         }
         let has = |b: &Boundary, side: &str| b.surfaces.iter().any(|s| s == side);
-        // (one wall all round is no ground: it is what a new region starts with)
-        let stays = |b: &Boundary| match b.kind {
-            BoundaryKind::Wall { slip } => !slip && !DOMAIN_SURFACES.iter().all(|d| has(b, d)),
-            _ => b.kind == BoundaryKind::Symmetry,
-        };
-        let open: Vec<&str> = DOMAIN_SURFACES.into_iter().filter(|d| !self.joins(d) && !self.boundaries.iter().any(|b| stays(b) && has(b, d))).collect();
+        let open = self.sides_to_open(except);
         // the side that gravity points away from most
         let a = (1..3).fold(0, |a, b| if g[b].abs() > g[a].abs() { b } else { a });
         let top = DOMAIN_SURFACES[2 * a + usize::from(g[a] < 0.0)];
-        let (above, round): (Vec<&str>, Vec<&str>) = open.iter().copied().partition(|d| *d == top);
-        if round.is_empty() {
+        let (above, round): (Vec<&str>, Vec<&str>) = open.iter().copied().partition(|d| *d == top && !from_above);
+        if open.is_empty() {
             return Err(format!("region \"{name}\" has no side to open: they are walls, symmetry planes or joined to another side. Give one another type first (boundary.type)"));
+        }
+        let of = |d: &str| self.boundaries.iter().find(|b| has(b, d));
+        let lets_out = |b: &Boundary| b.kind == BoundaryKind::Outlet { pressure: 0.0 } && b.backflow == Backflow::Prevent;
+        let alone = round.is_empty();
+        if round.iter().all(|d| of(d).is_some_and(|b| b.kind.draws_from_rest())) && above.iter().all(|d| of(d).is_some_and(|b| if alone { b.kind.draws_from_rest() } else { lets_out(b) })) {
+            return Ok(vec![]);
         }
 
         // the new ones stand where the first of those that had the sides stood
@@ -3813,11 +3828,31 @@ impl Region {
             Change { field: "Boundary".into(), value: name, reason: format!("{told}: {why}") }
         };
         let rest = BoundaryKind::TotalPressureInlet { total_pressure: 0.0, direction: None, temperature: None };
+        if alone {
+            return Ok(vec![add(0, Region::OPEN_TOP, &above, rest, Backflow::Normal, "what rises leaves, and what comes in comes from rest")]);
+        }
         let mut done = vec![add(0, Region::OPEN_SIDES, &round, rest, Backflow::Normal, "what comes in comes from rest")];
         if !above.is_empty() {
             done.push(add(1, Region::OPEN_TOP, &above, BoundaryKind::Outlet { pressure: 0.0 }, Backflow::Prevent, "what rises leaves, and nothing comes back in"));
         }
         Ok(done)
+    }
+
+    /// The sides of the box around the parts that [`Region::open`] opens.
+    fn sides_to_open(&self, except: &[String]) -> Vec<&'static str> {
+        let has = |b: &Boundary, side: &str| b.surfaces.iter().any(|s| s == side);
+        // (one wall all round is no ground: it is what a new region starts with)
+        let stays = |b: &Boundary| match b.kind {
+            BoundaryKind::Wall { slip } => !slip && !DOMAIN_SURFACES.iter().all(|d| has(b, d)),
+            _ => b.kind == BoundaryKind::Symmetry,
+        };
+        let kept = |d: &str| except.iter().any(|s| s == d) || self.joins(d) || self.boundaries.iter().any(|b| stays(b) && has(b, d));
+        DOMAIN_SURFACES.into_iter().filter(|d| !kept(d)).collect()
+    }
+
+    /// Whether the box around the parts has a side that can open to the surroundings, besides those of `except`.
+    pub fn has_sides_to_open(&self, except: &[String]) -> bool {
+        !self.domain.is_inside() && !self.sides_to_open(except).is_empty()
     }
 
     /// Whether mesh surface `surface` is a side of a periodic pair or a mesh interface, which
@@ -5252,7 +5287,15 @@ impl Setup {
                 species_boundary_issues(r, b, phys, &bn, &mut v);
                 if let BoundaryKind::Inlet { speed, direction, given } = b.kind {
                     if speed <= 0.0 && b.mass_flow.is_none() && b.profile.is_none() && b.tables.speed.is_none() {
-                        v.push(Issue::error(bn.clone(), "the inlet speed must be above zero").rule("boundary.inlet_speed"));
+                        let i = Issue::error(bn.clone(), "the inlet speed must be above zero").rule("boundary.inlet_speed");
+                        // no wind at all is a set-up of its own: open sides, a start at rest and a run that counts seconds
+                        let wind = !b.surfaces.is_empty() && b.surfaces.iter().all(|s| DOMAIN_SURFACES.contains(&s.as_str())) && phys.is_some_and(|c| matches!(c.phases, Phases::Single { .. }));
+                        v.push(if wind {
+                            i.fix("No wind: let the air stand still", "case.still_air", json!({"region": r.name}))
+                                .hint("Without a wind, what is warm, light or on fire makes its own flow: the sides of the domain are open then, the air starts at rest, and the run counts seconds.")
+                        } else {
+                            i
+                        });
                     }
                     let normal = json!({"region": r.name, "name": b.name, "kind": BoundaryKind::Inlet { speed, direction, given: InletGiven::Normal }});
                     if given != InletGiven::Normal && unit(direction).is_none() {
@@ -6183,12 +6226,19 @@ pub enum SetupEdit {
     /// parts' lowest point. `automatic` true lets each solver size the domain for itself.
     #[serde(rename = "region.set")]
     SetRegion { name: String, physics: Option<String>, domain: Option<Domain> },
-    /// Open the box around the parts to fluid at rest, for a warm part that cools where nothing blows ("Open all sides"). Fluid
+    /// Open the box around the parts to fluid at rest, for the finite volumes: what case.still_air does to the sides there. Fluid
     /// comes in from rest through the sides and the floor (a total pressure of 0 Pa), and what rises leaves through the top, the
-    /// side that gravity points away from, which lets nothing back in. Symmetry planes and walls that are not slip walls, such
-    /// as a ground, stay.
+    /// side that gravity points away from, which lets nothing back in. With `from_above` it comes in from rest through the top as
+    /// well, for what sinks, such as a gas heavier than the fluid. Symmetry planes and walls that are not slip walls, such as a
+    /// ground, stay, and so do the sides in `except` ("domain/z-").
     #[serde(rename = "region.open")]
-    OpenRegion { region: String },
+    OpenRegion {
+        region: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        except: Vec<String>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        from_above: bool,
+    },
     /// Change what a sea region's mesh plan is made from; its automatic sizes follow.
     #[serde(rename = "sea.set")]
     SetSea {
@@ -7566,11 +7616,11 @@ impl Setup {
                 let i = r.boundaries.add(boundary);
                 NodePath::new(&["regions", &region, r.boundaries.get(i).unwrap().name()])
             }
-            SetupEdit::OpenRegion { region } => {
+            SetupEdit::OpenRegion { region, except, from_above } => {
                 let physics = find(&mut self.regions, &region, "region")?.physics.clone();
                 let g = self.physics.by_name(&physics).and_then(|p| p.gravity).unwrap_or(STANDARD_GRAVITY);
                 let r = find(&mut self.regions, &region, "region")?;
-                notes.extend(r.open(g)?);
+                notes.extend(r.open(g, &except, from_above)?);
                 NodePath::new(&["regions", &region])
             }
             SetupEdit::SplitBoundary { region, name } => {
@@ -8741,7 +8791,11 @@ mod tests {
 
     #[test]
     fn a_region_opens_to_fluid_at_rest() {
-        let open = |s: &mut Setup| s.apply(SetupEdit::OpenRegion { region: "Tunnel".into() });
+        let open_but = |s: &mut Setup, except: &[&str], from_above: bool| {
+            let except = except.iter().map(|d| format!("domain/{d}")).collect();
+            s.apply(SetupEdit::OpenRegion { region: "Tunnel".into(), except, from_above })
+        };
+        let open = |s: &mut Setup| open_but(s, &[], false);
         let told = |s: &Setup| s.regions.get(0).unwrap().boundaries.iter().map(|b| (b.name.clone(), b.kind.clone(), b.surfaces.clone())).collect::<Vec<_>>();
         let sides = |which: &[&str]| which.iter().map(|d| format!("domain/{d}")).collect::<Vec<_>>();
         let rest = BoundaryKind::TotalPressureInlet { total_pressure: 0.0, direction: None, temperature: None };
@@ -8757,9 +8811,26 @@ mod tests {
             d.changes.iter().map(|c| c.reason.as_str()).collect::<Vec<_>>(),
             ["\u{2212}X, +X, \u{2212}Y, +Y, \u{2212}Z: what comes in comes from rest", "+Z: what rises leaves, and nothing comes back in"]
         );
-        // once more changes nothing
+        // once more changes nothing, and says so
+        assert_eq!(open(&mut s).unwrap().changes, vec![]);
+        assert_eq!(told(&s), opened);
+
+        // for what sinks the top is one of the sides, and it goes back to what it was for what rises
+        let d = open_but(&mut s, &[], true).unwrap();
+        assert_eq!(told(&s), [("Open sides".into(), rest.clone(), sides(&["x-", "x+", "y-", "y+", "z-", "z+"])), part.clone()]);
+        assert_eq!(d.changes.len(), 1);
+        assert_eq!(open_but(&mut s, &[], true).unwrap().changes, vec![]);
         open(&mut s).unwrap();
         assert_eq!(told(&s), opened);
+
+        // sides to leave as they are, and a top that is alone to open lets in what it lets out
+        let mut pit = s.clone();
+        pit.regions.get_mut(0).unwrap().boundaries.0[0].kind = BoundaryKind::Wall { slip: true };
+        let round = ["x-", "x+", "y-", "y+", "z-"];
+        open_but(&mut pit, &round, false).unwrap();
+        assert_eq!(told(&pit)[..2], [("Open sides".into(), BoundaryKind::Wall { slip: true }, sides(&round)), ("Open top".into(), rest.clone(), sides(&["z+"]))]);
+        assert_eq!(pit.regions.get(0).unwrap().boundaries.by_name("Open top").unwrap().backflow, crate::outlet::Backflow::Normal);
+        assert_eq!(open_but(&mut pit, &round, false).unwrap().changes, vec![]);
 
         // the top goes by gravity, a ground stays, and so does a symmetry plane
         s.physics.get_mut(0).unwrap().gravity = Some([0.0, 9.81, 0.0]);

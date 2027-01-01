@@ -817,6 +817,7 @@ pub fn registry() -> &'static [CommandSpec] {
         v.extend(crate::meshzones::commands());
         v.extend(crate::partsurf::commands());
         v.extend(crate::inside::commands());
+        v.extend(crate::still_air::commands());
         v.extend(crate::blades::commands());
         v.extend(crate::ventilation::commands());
         v.extend(crate::broadband::commands());
@@ -2124,7 +2125,7 @@ fn derived(s: &Session) -> Value {
     let re = speed * l / o.nu;
     let u_lat = fluidcraft::tunnel::lattice_speed(&o, size);
     let tau = 3.0 * u_lat * o.cells as f64 / re.max(1e-30) + 0.5;
-    use fluidcraft::tunnel::{takes_law, takes_les};
+    use fluidcraft::tunnel::{les_name, takes_law, takes_les};
     let wall_law = takes_law(o.wall_treatment, tau, re);
     // the lattice Boltzmann solver and the pressure-based solver with a constant density keep the density constant: the Mach
     // number says how far that holds (a case without an inlet, such as a drop, has no speed to
@@ -2179,9 +2180,9 @@ fn derived(s: &Session) -> Value {
         "les": takes_les(tau),
         "wall_law": wall_law,
         "les_note": match (takes_les(tau), wall_law) {
-            (true, true) => "the grid under-resolves this Reynolds number: Smagorinsky LES is switched on, the walls take the friction of the law of the wall, and results are indicative only",
-            (true, false) => "the grid under-resolves this Reynolds number: Smagorinsky LES is switched on and results are indicative only",
-            _ => "laminar and resolved",
+            (true, true) => format!("the grid under-resolves this Reynolds number: {} is switched on, the walls take the friction of the law of the wall, and results are indicative only", les_name(&o)),
+            (true, false) => format!("the grid under-resolves this Reynolds number: {} is switched on and results are indicative only", les_name(&o)),
+            _ => "laminar and resolved".into(),
         },
         "flow_through_time_s": dims[0] as f64 * dx / o.speed,
         "time_step_s": dx * u_lat / o.speed,
@@ -3231,6 +3232,9 @@ fn case_set(s: &mut Session, p: CaseSet) -> Result<Output, ApiError> {
         )));
     }
     within("scale", p.scale, 1e-9, 1e9)?;
+    if p.speed == Some(0.0) {
+        return Err(bad("speed must be above zero. For a case without a wind there is case.still_air: it opens the sides of the domain, lets the fluid start at rest and gives the run a length in seconds"));
+    }
     within("speed", p.speed, 1e-6, 1e4)?;
     if let Some((b, _)) = p.speed.and_then(|_| s.case.speed_by_flow()) {
         return Err(bad(format!(
@@ -5589,7 +5593,7 @@ fn scene_render(s: &mut Session, p: Render) -> Result<Output, ApiError> {
     }
     let im = r.slice(plane, p.scale.unwrap_or(0)).map_err(state)?;
     let png = Png::encode(&im);
-    let umax = 1.6 * r.spec.opts.speed;
+    let umax = r.spec.opts.picture_top();
     Ok(Output {
         json: json!({"plane": plane, "width": png.width, "height": png.height, "colour_scale": {"quantity": "velocity magnitude", "unit": "m/s", "min": 0.0, "max": umax, "map": "viridis: dark purple = 0, yellow = max; dark grey = solid"}}),
         images: vec![png],

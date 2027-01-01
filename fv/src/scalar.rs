@@ -98,7 +98,7 @@ pub struct ScalarSpec {
     /// Starting value everywhere.
     pub initial: f64,
     /// Conditions by patch name. Inlets without one get `initial`, everything else zero
-    /// gradient.
+    /// gradient. A value at a total-pressure inlet is that of what comes in there.
     pub bcs: Vec<(String, ScalarBc)>,
     /// Volumetric source (per unit volume and time, kinematic) as a function of position.
     pub source: Option<Arc<dyn Fn(V3) -> f64 + Send + Sync>>,
@@ -291,6 +291,7 @@ impl Simple {
         let mut flux_in = vec![None; m.mesh.patches().len()];
         let mut flux_at: Option<Vec<f64>> = None;
         let mut robin = vec![None; m.mesh.patches().len()];
+        let mut backflow = vec![None; m.mesh.patches().len()];
         for (k, patch) in m.mesh.patches().iter().enumerate() {
             if field.bcs[k] == Bc::Empty {
                 continue;
@@ -303,7 +304,10 @@ impl Simple {
             };
             match bc {
                 ScalarBc::Value(v) => {
-                    field.bcs[k] = Bc::Fixed;
+                    // through an opening that goes both ways it is that of what comes in, and what leaves takes its own along
+                    // (held on the face, it let the fluid out without what it carries, which then piled up in the last cells)
+                    backflow[k] = self.goes_both_ways(k).then_some(v);
+                    field.bcs[k] = if backflow[k].is_some() { Bc::ZeroGradient } else { Bc::Fixed };
                     for f in patch.faces() {
                         field.boundary[f - ni] = v;
                     }
@@ -339,7 +343,6 @@ impl Simple {
                 ScalarBc::ZeroGradient => field.bcs[k] = Bc::ZeroGradient,
             }
         }
-        let backflow = vec![None; m.mesh.patches().len()];
         self.scalars.push(Transported {
             spec,
             field,
