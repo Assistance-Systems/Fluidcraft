@@ -47,7 +47,7 @@ Press **Run**. The window **Before you run** says how many cells the mesh will h
 memory it takes and about how long. Press **Run** in it.
 
 **You should see** the *Highest temperature of Chip* in the box above the tree rise and then settle. The run
-stops by itself when it has stayed within 0.5 % of its rise over 100 iterations, here after about 380 of them.
+stops by itself when it has stayed within 0.5 % of its rise over 100 iterations, here after about 360 of them.
 
 ## 3. Read the answer, and check it by hand
 
@@ -152,6 +152,8 @@ table, with what was changed from one to the next.
 
 * **The air blows along X.** Fins that stand across it let little air in between them. *Best practice* says so
   before the run, and has a button that turns the part.
+* **No fan at all?** Give 0 as the speed. The part's own warmth then sets the air in motion, and the box round
+  it is open on all sides.
 * **Several parts.** Import each with **Parts > Import part** and give it a solid of its own under **Solids**.
   Two that touch pass heat to each other by themselves. A bare joint of two metals passes it worse than you
   would think: the paste, pad or glue between them goes in *Layer between them*.

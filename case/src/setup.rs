@@ -14,6 +14,7 @@
 
 use crate::issue::{Issue, NodePath};
 use crate::objects::{named, Named, ObjectList};
+use crate::outlet::Backflow;
 use crate::provenance::Provenance;
 use crate::resolved::{Input, Resolved};
 use crate::units::In;
@@ -3732,6 +3733,93 @@ impl Region {
         self.boundaries.iter().find(|b| b.name == surface || b.surfaces.iter().any(|s| s == surface))
     }
 
+    /// The boundary that `surface` of boundary `name` has when it is to be of type `to`: that one where it covers no other
+    /// surface or is of that type already, else a new one beside it with the same settings, named after the surface. With it
+    /// what was done, where it was split off.
+    fn boundary_of_its_own(&mut self, name: &str, surface: &str, to: BoundaryType) -> Result<(String, Option<Change>), String> {
+        let list = |all: &[String]| all.iter().map(|s| surface_label(s)).collect::<Vec<_>>().join(", ");
+        let i = self.boundaries.find(name).ok_or_else(|| format!("no boundary named \"{name}\""))?;
+        let b = &mut self.boundaries.0[i];
+        let k = b.surfaces.iter().position(|s| s == surface).ok_or_else(|| match b.surfaces.as_slice() {
+            [] => format!("boundary \"{name}\" does not cover \"{surface}\": it covers no surface"),
+            all => format!("boundary \"{name}\" does not cover \"{surface}\": it covers {}", all.join(", ")),
+        })?;
+        if b.surfaces.len() == 1 || b.kind.type_of() == to {
+            return Ok((name.into(), None));
+        }
+        let mut own = Boundary { surfaces: vec![b.surfaces.remove(k)], ..b.clone() };
+        // both are changed by you now: the template that made the one keeps its hands off them
+        b.provenance.touch();
+        own.provenance.touch();
+        let left = list(&b.surfaces);
+        let label = surface_label(surface);
+        own.name = match (surface.starts_with("domain/"), self.boundaries.find(&label)) {
+            (true, _) => self.boundaries.unique_name(&format!("{name} {label}")),
+            (false, None) => label.clone(),
+            // (two parts may each have an "Opening 1")
+            (false, Some(_)) => self.boundaries.unique_name(&surface.replace('/', " ")),
+        };
+        let made = own.name.clone();
+        self.boundaries.0.insert(i + 1, own);
+        Ok((made.clone(), Some(Change { field: "Boundary".into(), value: made, reason: format!("{label} has a boundary of its own now, and \"{name}\" keeps {left}") })))
+    }
+
+    /// What the sides of the box that [`Region::open`] opened are called, with its floor, and its top.
+    pub const OPEN_SIDES: &'static str = "Open sides";
+    pub const OPEN_TOP: &'static str = "Open top";
+
+    /// Open the box around the parts to fluid at rest, where gravity is `g`: a total pressure of zero on its sides and its floor,
+    /// and a top that lets out what rises. A ground or another wall that is no slip wall stays, and so do symmetry planes and sides
+    /// that are joined to another. What was done.
+    ///
+    /// Outlets all round would not do. What comes back in through one gets its speed for nothing, so that an even stream of any
+    /// speed through the box is as good an answer as none, and one grows by itself and takes the heat away: a plate of 10 W got to
+    /// 24 to 52 °C, by the size of the box, which a total pressure and a top that lets nothing back in leave at 57 °C in all of them.
+    fn open(&mut self, g: [f64; 3]) -> Result<Vec<Change>, String> {
+        let name = &self.name;
+        if self.domain.is_inside() {
+            return Err(format!("the fluid of region \"{name}\" is inside the parts: there is no box around them to open"));
+        }
+        let has = |b: &Boundary, side: &str| b.surfaces.iter().any(|s| s == side);
+        // (one wall all round is no ground: it is what a new region starts with)
+        let stays = |b: &Boundary| match b.kind {
+            BoundaryKind::Wall { slip } => !slip && !DOMAIN_SURFACES.iter().all(|d| has(b, d)),
+            _ => b.kind == BoundaryKind::Symmetry,
+        };
+        let open: Vec<&str> = DOMAIN_SURFACES.into_iter().filter(|d| !self.joins(d) && !self.boundaries.iter().any(|b| stays(b) && has(b, d))).collect();
+        // the side that gravity points away from most
+        let a = (1..3).fold(0, |a, b| if g[b].abs() > g[a].abs() { b } else { a });
+        let top = DOMAIN_SURFACES[2 * a + usize::from(g[a] < 0.0)];
+        let (above, round): (Vec<&str>, Vec<&str>) = open.iter().copied().partition(|d| *d == top);
+        if round.is_empty() {
+            return Err(format!("region \"{name}\" has no side to open: they are walls, symmetry planes or joined to another side. Give one another type first (boundary.type)"));
+        }
+
+        // the new ones stand where the first of those that had the sides stood
+        let at = self.boundaries.iter().position(|b| open.iter().any(|d| has(b, d))).unwrap_or(0);
+        self.boundaries.0.retain_mut(|b| {
+            let had = b.surfaces.len();
+            b.surfaces.retain(|s| !open.contains(&s.as_str()));
+            if b.surfaces.len() < had {
+                b.provenance.touch();
+            }
+            had == 0 || !b.surfaces.is_empty()
+        });
+        let mut add = |k: usize, name: &str, sides: &[&str], kind: BoundaryKind, backflow: Backflow, why: &str| {
+            let name = self.boundaries.unique_name(name);
+            let surfaces: Vec<String> = sides.iter().map(|s| s.to_string()).collect();
+            let told = surfaces.iter().map(|s| surface_label(s)).collect::<Vec<_>>().join(", ");
+            self.boundaries.0.insert(at + k, Boundary { surfaces, kind, backflow, ..Boundary::default_wall(&name) });
+            Change { field: "Boundary".into(), value: name, reason: format!("{told}: {why}") }
+        };
+        let rest = BoundaryKind::TotalPressureInlet { total_pressure: 0.0, direction: None, temperature: None };
+        let mut done = vec![add(0, Region::OPEN_SIDES, &round, rest, Backflow::Normal, "what comes in comes from rest")];
+        if !above.is_empty() {
+            done.push(add(1, Region::OPEN_TOP, &above, BoundaryKind::Outlet { pressure: 0.0 }, Backflow::Prevent, "what rises leaves, and nothing comes back in"));
+        }
+        Ok(done)
+    }
+
     /// Whether mesh surface `surface` is a side of a periodic pair or a mesh interface, which
     /// join it to another surface instead of a boundary.
     pub fn joins(&self, surface: &str) -> bool {
@@ -6095,6 +6183,12 @@ pub enum SetupEdit {
     /// parts' lowest point. `automatic` true lets each solver size the domain for itself.
     #[serde(rename = "region.set")]
     SetRegion { name: String, physics: Option<String>, domain: Option<Domain> },
+    /// Open the box around the parts to fluid at rest, for a warm part that cools where nothing blows ("Open all sides"). Fluid
+    /// comes in from rest through the sides and the floor (a total pressure of 0 Pa), and what rises leaves through the top, the
+    /// side that gravity points away from, which lets nothing back in. Symmetry planes and walls that are not slip walls, such
+    /// as a ground, stay.
+    #[serde(rename = "region.open")]
+    OpenRegion { region: String },
     /// Change what a sea region's mesh plan is made from; its automatic sizes follow.
     #[serde(rename = "sea.set")]
     SetSea {
@@ -6184,6 +6278,10 @@ pub enum SetupEdit {
     SetBoundaryType {
         region: String,
         name: String,
+        /// Only this surface of the boundary ("Pipe/Opening 2"), which gets a boundary of its own when the boundary has more:
+        /// one outlet of several becomes an inlet and the others stay. The reply's `node` is that boundary.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        surface: Option<String>,
         /// wall, slip_wall, inlet, outlet, symmetry, calm_sea, wave_inlet, free_stream, mass_flow_inlet, volume_flow_inlet, total_pressure_inlet or outflow.
         #[serde(rename = "type")]
         to: BoundaryType,
@@ -6480,6 +6578,7 @@ impl SetupEdit {
             SetupEdit::AssignParts { .. } => "parts.assign",
             SetupEdit::AddRegion { .. } => "region.add",
             SetupEdit::SetRegion { .. } => "region.set",
+            SetupEdit::OpenRegion { .. } => "region.open",
             SetupEdit::SetSea { .. } => "sea.set",
             SetupEdit::AddBoundary { .. } => "boundary.add",
             SetupEdit::SplitBoundary { .. } => "boundary.split",
@@ -7467,6 +7566,13 @@ impl Setup {
                 let i = r.boundaries.add(boundary);
                 NodePath::new(&["regions", &region, r.boundaries.get(i).unwrap().name()])
             }
+            SetupEdit::OpenRegion { region } => {
+                let physics = find(&mut self.regions, &region, "region")?.physics.clone();
+                let g = self.physics.by_name(&physics).and_then(|p| p.gravity).unwrap_or(STANDARD_GRAVITY);
+                let r = find(&mut self.regions, &region, "region")?;
+                notes.extend(r.open(g)?);
+                NodePath::new(&["regions", &region])
+            }
             SetupEdit::SplitBoundary { region, name } => {
                 let r = find(&mut self.regions, &region, "region")?;
                 let i = r.boundaries.find(&name).ok_or_else(|| format!("no boundary named \"{name}\""))?;
@@ -7645,9 +7751,17 @@ impl Setup {
                 b.provenance.touch();
                 NodePath::new(&["regions", &region, &name])
             }
-            SetupEdit::SetBoundaryType { region, name, to, case_speed, brings } => {
+            SetupEdit::SetBoundaryType { region, name, surface, to, case_speed, brings } => {
                 let (kind, note) = self.starting_kind(&region, Some(&name), to, case_speed, brings)?;
                 let r = find(&mut self.regions, &region, "region")?;
+                let name = match surface {
+                    Some(s) => {
+                        let (name, left) = r.boundary_of_its_own(&name, &s, to)?;
+                        notes.extend(left);
+                        name
+                    }
+                    None => name,
+                };
                 let b = find(&mut r.boundaries, &name, "boundary")?;
                 if b.kind.type_of() != to {
                     b.set_kind(kind);
@@ -8626,6 +8740,54 @@ mod tests {
     }
 
     #[test]
+    fn a_region_opens_to_fluid_at_rest() {
+        let open = |s: &mut Setup| s.apply(SetupEdit::OpenRegion { region: "Tunnel".into() });
+        let told = |s: &Setup| s.regions.get(0).unwrap().boundaries.iter().map(|b| (b.name.clone(), b.kind.clone(), b.surfaces.clone())).collect::<Vec<_>>();
+        let sides = |which: &[&str]| which.iter().map(|d| format!("domain/{d}")).collect::<Vec<_>>();
+        let rest = BoundaryKind::TotalPressureInlet { total_pressure: 0.0, direction: None, temperature: None };
+        let out = BoundaryKind::Outlet { pressure: 0.0 };
+
+        let mut s = wind_tunnel("part.stl".into(), 1.0, 10.0, material("Air").unwrap());
+        let part = told(&s).pop().unwrap();
+        let d = open(&mut s).unwrap();
+        let opened = vec![("Open sides".into(), rest.clone(), sides(&["x-", "x+", "y-", "y+", "z-"])), ("Open top".into(), out.clone(), sides(&["z+"])), part.clone()];
+        assert_eq!(told(&s), opened);
+        assert_eq!(s.regions.get(0).unwrap().boundaries.by_name("Open top").unwrap().backflow, crate::outlet::Backflow::Prevent);
+        assert_eq!(
+            d.changes.iter().map(|c| c.reason.as_str()).collect::<Vec<_>>(),
+            ["\u{2212}X, +X, \u{2212}Y, +Y, \u{2212}Z: what comes in comes from rest", "+Z: what rises leaves, and nothing comes back in"]
+        );
+        // once more changes nothing
+        open(&mut s).unwrap();
+        assert_eq!(told(&s), opened);
+
+        // the top goes by gravity, a ground stays, and so does a symmetry plane
+        s.physics.get_mut(0).unwrap().gravity = Some([0.0, 9.81, 0.0]);
+        let r = s.regions.get_mut(0).unwrap();
+        r.boundaries.0.push(Boundary { surfaces: sides(&["z-"]), ..Boundary::default_wall("Ground") });
+        r.boundaries.0.push(Boundary { surfaces: sides(&["x+"]), kind: BoundaryKind::Symmetry, ..Boundary::default_wall("Mirror") });
+        r.boundaries.0[0].surfaces.retain(|d| d != "domain/z-" && d != "domain/x+");
+        open(&mut s).unwrap();
+        assert_eq!(told(&s)[..2], [("Open sides".into(), rest, sides(&["x-", "y+", "z+"])), ("Open top".into(), out, sides(&["y-"]))]);
+        assert_eq!(told(&s)[2..].iter().map(|b| b.0.as_str()).collect::<Vec<_>>(), ["Part surface", "Ground", "Mirror"]);
+
+        // one wall all round is what a new region has, and opens
+        let mut new = s.clone();
+        new.regions.get_mut(0).unwrap().boundaries = ObjectList(vec![Boundary { surfaces: DOMAIN_SURFACES.map(String::from).into(), ..Boundary::default_wall("Domain sides") }]);
+        open(&mut new).unwrap();
+        assert_eq!(told(&new).iter().map(|b| (b.0.as_str(), b.2.len())).collect::<Vec<_>>(), [("Open sides", 5), ("Open top", 1)]);
+
+        // with a ground that goes round all but the mirror there is nothing to open, and inside a part no box
+        let mut shut = s.clone();
+        shut.regions.get_mut(0).unwrap().boundaries.0[2].surfaces.extend(sides(&["x-", "y-", "y+", "z+"]));
+        let before = shut.clone();
+        assert!(open(&mut shut).unwrap_err().contains("has no side to open"));
+        assert_eq!(shut, before);
+        s.regions.get_mut(0).unwrap().domain = Domain::inside();
+        assert!(open(&mut s).unwrap_err().contains("is inside the parts"));
+    }
+
+    #[test]
     fn a_boundary_splits_by_surface_and_combines_again() {
         let mut s = wind_tunnel("part.stl".into(), 1.0, 10.0, material("Air").unwrap());
         let names = |s: &Setup| s.regions.get(0).unwrap().boundaries.iter().map(|b| b.name.clone()).collect::<Vec<_>>();
@@ -8955,7 +9117,14 @@ mod tests {
     #[test]
     fn a_boundary_changed_to_another_type_starts_from_values_that_suit() {
         let mut s = wind_tunnel("part.stl".into(), 1.0, 40.0, material("Air").unwrap());
-        let ty = |name: &str, to: BoundaryType, case_speed: Option<f64>| SetupEdit::SetBoundaryType { region: "Tunnel".into(), name: name.into(), to, case_speed, brings: None };
+        let ty = |name: &str, to: BoundaryType, case_speed: Option<f64>| SetupEdit::SetBoundaryType {
+            region: "Tunnel".into(),
+            name: name.into(),
+            surface: None,
+            to,
+            case_speed,
+            brings: None,
+        };
         let b = |s: &Setup, name: &str| s.regions.get(0).unwrap().boundaries.by_name(name).unwrap().clone();
         // the outlet made an inlet: the region's inlet's 40 m/s, coming in through its +X side
         let d = s.apply(ty("Outlet", BoundaryType::Inlet, None)).unwrap();
@@ -9023,6 +9192,47 @@ mod tests {
         assert!(s.apply(ty("Nope", BoundaryType::Inlet, None)).unwrap_err().contains("Nope"));
     }
 
+    /// One surface of a boundary that is made another type gets a boundary of its own, and the others stay as they are.
+    #[test]
+    fn one_surface_of_a_boundary_can_be_of_another_type() {
+        let mut s = wind_tunnel("part.stl".into(), 1.0, 40.0, material("Air").unwrap());
+        let ty = |name: &str, surface: &str, to: BoundaryType| SetupEdit::SetBoundaryType {
+            region: "Tunnel".into(),
+            name: name.into(),
+            surface: Some(surface.into()),
+            to,
+            case_speed: None,
+            brings: None,
+        };
+        let all = |s: &Setup| s.regions.get(0).unwrap().boundaries.0.clone();
+        let before = all(&s);
+        let sides = before.iter().position(|b| b.name == "Tunnel sides").unwrap();
+        let d = s.apply(ty("Tunnel sides", "domain/y+", BoundaryType::Inlet)).unwrap();
+        assert_eq!(d.node.0, "regions/Tunnel/Tunnel sides +Y");
+        let why = &d.changes[0];
+        assert_eq!((why.field.as_str(), why.value.as_str()), ("Boundary", "Tunnel sides +Y"));
+        assert_eq!(why.reason, "+Y has a boundary of its own now, and \"Tunnel sides\" keeps \u{2212}Y, \u{2212}Z, +Z");
+        assert!(d.changes.iter().any(|c| c.field == "Inlet velocity"), "{:?}", d.changes);
+        let now = all(&s);
+        assert_eq!((&now[sides].kind, now[sides].surfaces.join(" ").as_str()), (&before[sides].kind, "domain/y- domain/z- domain/z+"));
+        assert!(matches!(now[sides + 1].kind, BoundaryKind::Inlet { .. }) && now[sides + 1].surfaces == ["domain/y+"]);
+        assert_eq!(now.len(), before.len() + 1);
+        // alone on its boundary it takes the boundary with it, and of that type already it stays where it is
+        assert_eq!(s.apply(ty("Tunnel sides +Y", "domain/y+", BoundaryType::Outlet)).unwrap().node.0, "regions/Tunnel/Tunnel sides +Y");
+        let (same, now) = (now[sides].kind.type_of(), all(&s));
+        assert!(s.apply(ty("Tunnel sides", "domain/y-", same)).unwrap().changes.is_empty());
+        assert_eq!(all(&s), now);
+        let e = s.apply(ty("Tunnel sides", "domain/x+", BoundaryType::Wall)).unwrap_err();
+        assert_eq!(e, "boundary \"Tunnel sides\" does not cover \"domain/x+\": it covers domain/y-, domain/z-, domain/z+");
+        assert_eq!(all(&s), now, "a refused edit changes nothing");
+        // two parts that each have an opening of that name
+        let walls = now.iter().position(|b| b.name == "Part surface").unwrap();
+        s.regions.0[0].boundaries.0[walls].surfaces = ["A/Opening 1", "B/Opening 1", "B/Opening 2"].map(String::from).to_vec();
+        for (one, name) in [("B/Opening 1", "Opening 1"), ("A/Opening 1", "A Opening 1")] {
+            assert_eq!(s.apply(ty("Part surface", one, BoundaryType::Outlet)).unwrap().node.0, format!("regions/Tunnel/{name}"));
+        }
+    }
+
     /// An inlet that is to give its flow another way brings as much as before, where it is known how much that is.
     #[test]
     fn an_inlet_keeps_its_flow_when_it_gives_it_another_way() {
@@ -9030,7 +9240,7 @@ mod tests {
         // openings of 20 cm², and water of 1000 kg/m³
         let at = |speed: f64| Some(Inflow { area: 0.002, speed, volume: 0.002 * speed, mass: 2.0 * speed });
         let to = |s: &mut Setup, to: BoundaryType, brings: Option<Inflow>| {
-            let d = s.apply(SetupEdit::SetBoundaryType { region: "Tunnel".into(), name: "Inlet".into(), to, case_speed: None, brings }).unwrap();
+            let d = s.apply(SetupEdit::SetBoundaryType { region: "Tunnel".into(), name: "Inlet".into(), surface: None, to, case_speed: None, brings }).unwrap();
             let kind = s.regions.get(0).unwrap().boundaries.by_name("Inlet").unwrap().kind.clone();
             (kind, d.changes[0].value.clone(), d.changes[0].reason.clone())
         };

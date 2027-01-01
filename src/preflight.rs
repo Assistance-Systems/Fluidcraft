@@ -537,6 +537,12 @@ pub fn refresh_passage_turbulence(case: &mut Case, passage: Option<Passage>) {
     follow_turbulence(case, |c, _, _| c.follow_turbulence(Some(regime::passage_turbulence(passage))));
 }
 
+/// [`refresh_turbulence`] where nothing blows, and the fluid rises along parts that make heat with a `rayleigh` number on
+/// their height.
+pub fn refresh_rising_turbulence(case: &mut Case, rayleigh: f64) {
+    follow_turbulence(case, |c, _, _| c.follow_turbulence(Some(regime::rising_turbulence(rayleigh))));
+}
+
 /// Let `refresh` pick the model of each physics it may be picked for, by the turbulence intensity of
 /// its inflow and whether a wall is rough, and the solver follow when one changed.
 fn follow_turbulence(case: &mut Case, refresh: impl Fn(&mut Continuum, f64, bool) -> bool) {

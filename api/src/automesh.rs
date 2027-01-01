@@ -432,10 +432,12 @@ pub fn layer_rows(l: &LayerReport) -> Vec<QualityRow> {
             field: "layer_thickness",
             label: "Prism layer thickness",
             value: l.thickness,
-            text: if l.thin_faces == 0 {
+            text: if l.thin_faces > 0 {
+                format!("{}, under half of it on {} of {} wall faces", length(l.thickness), l.thin_faces, layered)
+            } else if l.thin_widths.is_empty() {
                 format!("{}, on no wall face under half of it", length(l.thickness))
             } else {
-                format!("{}, under half of it on {} of {} wall faces", length(l.thickness), l.thin_faces, layered)
+                format!("{}, and its share of the cell where the wall cells are finer", length(l.thickness))
             },
             ok: l.thin_faces * 10 <= layered,
             limit: "at least half the planned thickness on nine in ten wall faces",

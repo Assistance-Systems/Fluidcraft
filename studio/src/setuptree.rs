@@ -251,6 +251,7 @@ impl Model {
                 "bp.heat.boussinesq",
                 "bp.heat.buoyancy_off",
                 "bp.heat.scalar_source",
+                "bp.heat.nothing_warmer",
                 "radiation.settings",
                 "radiation.s2s_participating",
                 "radiation.density_based",

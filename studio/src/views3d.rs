@@ -75,6 +75,8 @@ pub struct Views3d {
     part: Option<PartTris>,
     bounds: (V3, V3),
     tunnel: (V3, V3),
+    /// The way the fluid goes past the part ([`flow_along`]).
+    along: (usize, f32),
     /// The fluid inside the parts, when it is there: drawn in place of the tunnel, whose box is then
     /// the parts'.
     inside: Option<Arc<InsideView>>,
@@ -102,6 +104,7 @@ impl Views3d {
             part: None,
             bounds: ([0.0; 3], [0.0; 3]),
             tunnel: ([0.0; 3], [0.0; 3]),
+            along: (0, 1.0),
             inside: None,
             preview: None,
             bvh: None,
@@ -133,18 +136,18 @@ impl Views3d {
             self.bounds = part_bounds(&part.tris);
             self.geometry.part_bounds = Some(self.bounds);
         }
-        let tunnel = tunnel_box(case, self.bounds);
+        let (tunnel, along) = (tunnel_box(case, self.bounds), flow_along(case));
         let same = match (&inside, &self.inside) {
             (Some(a), Some(b)) => Arc::ptr_eq(a, b),
             (a, b) => a.is_none() && b.is_none(),
         };
-        if new_part || !same || self.preview.as_ref() != preview || self.tunnel != tunnel {
+        if new_part || !same || self.preview.as_ref() != preview || (self.tunnel, self.along) != (tunnel, along) {
             let again = self.part.is_some() && new_part;
             self.part = Some(shown.tris.clone());
-            self.tunnel = tunnel;
+            (self.tunnel, self.along) = (tunnel, along);
             self.inside = inside.clone();
             self.preview = preview.cloned();
-            let mut d = inside.as_ref().map_or_else(|| geometry_drawing(part, tunnel), |f| f.drawing(part));
+            let mut d = inside.as_ref().map_or_else(|| geometry_drawing(part, tunnel, along), |f| f.drawing(part));
             self.sync_derived(case);
             d.focus = d.focus.map(|f| with_zones(f, self.derived[self.first_zone..].iter().filter_map(|(_, o)| box_round(o))));
             d.primitives.extend(preview.map(preview_primitives).into_iter().flatten());
@@ -423,15 +426,26 @@ fn tunnel_box(case: &Case, (lo, hi): (V3, V3)) -> (V3, V3) {
     ([0, 1, 2].map(|a| lo[a] - side(a, 0)), [0, 1, 2].map(|a| hi[a] + side(a, 1)))
 }
 
+/// The way the fluid goes past the part, as an axis and which way along it: a stream comes along +X, and what the part's
+/// warmth alone moves rises against gravity.
+fn flow_along(case: &Case) -> (usize, f32) {
+    let rises = || {
+        let region = case.setup.regions.get(0).filter(|_| case.in_still_fluid())?;
+        let g = case.setup.physics.by_name(&region.physics)?.gravity?;
+        let a = (0..3).max_by(|a, b| g[*a].abs().total_cmp(&g[*b].abs()))?;
+        (g[a] != 0.0).then(|| (a, -g[a].signum() as f32))
+    };
+    rises().unwrap_or((0, 1.0))
+}
+
 /// The part in its wind tunnel (`tunnel`, see [`tunnel_box`]), a primitive per surface of the
 /// part, with the tunnel faces and edges a highlight shows (hidden until then) and an arrow in
-/// front of the part the way the flow goes. In a tunnel much larger than they are, a view starts
-/// at the two.
-pub fn geometry_drawing(part: &PartShown, tunnel: (V3, V3)) -> Drawing {
+/// front of the part the way the flow goes (`along`, see [`flow_along`]). In a tunnel much larger
+/// than they are, a view starts at the two.
+pub fn geometry_drawing(part: &PartShown, tunnel: (V3, V3), along: (usize, f32)) -> Drawing {
     let (lo, hi) = part_bounds(&part.tris);
     let longest = |(a, b): (V3, V3)| (0..3).map(|k| b[k] - a[k]).fold(1e-30, f32::max);
     let l = 0.5 * longest((lo, hi));
-    let (c1, c2) = (0.5 * (lo[1] + hi[1]), 0.5 * (lo[2] + hi[2]));
     let (blo, bhi) = tunnel;
     let corner = |i: usize| [if i & 1 == 0 { blo[0] } else { bhi[0] }, if i & 2 == 0 { blo[1] } else { bhi[1] }, if i & 4 == 0 { blo[2] } else { bhi[2] }];
     // the twelve edges, one polyline each
@@ -459,12 +473,21 @@ pub fn geometry_drawing(part: &PartShown, tunnel: (V3, V3)) -> Drawing {
     // corner loops of the sides: −X, +X, −Y, +Y, −Z, +Z (corner bit a set: the + side of axis a)
     let sides = [[0, 2, 6, 4], [1, 3, 7, 5], [0, 1, 5, 4], [2, 3, 7, 6], [0, 1, 3, 2], [4, 5, 7, 6]];
     // the arrow, with a head that shows from every side; no further off than where the flow comes in
-    let tip = (lo[0] - 0.3 * l).max(blo[0]);
-    let (a0, a1) = ([tip - l, c1, c2], [tip, c1, c2]);
+    let (a, way) = along;
+    let tip = if way > 0.0 { (lo[a] - 0.3 * l).max(blo[a]) } else { (hi[a] + 0.3 * l).min(bhi[a]) };
+    // a point so far before the tip, and off the line to it along the two other axes
+    let point = |before: f32, off: [f32; 2]| {
+        let mut p = [0, 1, 2].map(|k| 0.5 * (lo[k] + hi[k]));
+        p[a] = tip - way * before;
+        p[(a + 1) % 3] += off[0];
+        p[(a + 2) % 3] += off[1];
+        p
+    };
+    let (a0, a1) = (point(l, [0.0; 2]), point(0.0, [0.0; 2]));
     let (back, side) = (0.25 * l * 0.866, 0.25 * l * 0.5);
     let mut arrow = vec![a0, a1];
-    for (dy, dz) in [(side, 0.0), (-side, 0.0), (0.0, side), (0.0, -side)] {
-        arrow.extend([a1, [a1[0] - back, a1[1] + dy, a1[2] + dz]]);
+    for off in [[side, 0.0], [-side, 0.0], [0.0, side], [0.0, -side]] {
+        arrow.extend([a1, point(back, off)]);
     }
     let mut primitives = vec![lines(edge_points.clone(), pairs.clone(), [0.5, 0.5, 0.5, 1.0], 1.0)];
     primitives.extend(sides.iter().map(|f| quads(&[*f])));
@@ -475,7 +498,7 @@ pub fn geometry_drawing(part: &PartShown, tunnel: (V3, V3)) -> Drawing {
     primitives.extend(surface_primitives(part, |_| rgba(PART_COLOR, 1.0)));
     let mut d = Drawing { primitives, ..Default::default() };
     d.fit_bounds();
-    let near = ([a0[0], lo[1], lo[2]], hi);
+    let near = union((lo, hi), (a0, a0));
     d.focus = (longest(tunnel) > 3.0 * longest(near)).then_some(near);
     d
 }
@@ -772,7 +795,8 @@ mod tests {
     #[test]
     fn the_geometry_drawing_holds_the_part_and_its_tunnel() {
         let part = cube();
-        let d = geometry_drawing(&part, tunnel_box(&Case::default(), part_bounds(&part.tris)));
+        let tunnel = tunnel_box(&Case::default(), part_bounds(&part.tris));
+        let d = geometry_drawing(&part, tunnel, (0, 1.0));
         // a primitive per surface of the part, after the tunnel
         assert_eq!(d.primitives.len(), SURFACES + 2);
         let Primitive::Triangles(bottom) = &d.primitives[SURFACES] else { panic!("the part's first surface") };
@@ -789,9 +813,17 @@ mod tests {
         let (lo, hi) = d.focus.expect("a part that is small in its tunnel");
         assert!(near(lo, [-0.65, 0.0, 0.0]) && near(hi, [1.0; 3]), "{lo:?} {hi:?}");
         // in a tunnel that starts at the part the arrow comes in from outside; in one little larger all of it is shown
-        let small = geometry_drawing(&part, ([0.0; 3], [3.0; 3]));
+        let small = geometry_drawing(&part, ([0.0; 3], [3.0; 3]), (0, 1.0));
         let Primitive::Lines(arrow) = &small.primitives[ARROW] else { panic!() };
         assert!(near(arrow.positions[1], [0.0, 0.5, 0.5]) && small.focus.is_none(), "{:?} {:?}", arrow.positions, small.focus);
+        // what rises stands under the part, or wherever gravity pulls
+        for (along, from, to) in [((2, 1.0), [0.5, 0.5, -0.65], [0.5, 0.5, -0.15]), ((1, -1.0), [0.5, 1.65, 0.5], [0.5, 1.15, 0.5])] {
+            let d = geometry_drawing(&part, tunnel, along);
+            let Primitive::Lines(arrow) = &d.primitives[ARROW] else { panic!() };
+            assert!(near(arrow.positions[0], from) && near(arrow.positions[1], to), "{:?}", arrow.positions);
+            let (lo, hi) = d.focus.unwrap();
+            assert!(near(lo, from.map(|v: f32| v.min(0.0))) && near(hi, from.map(|v: f32| v.max(1.0))), "{lo:?} {hi:?}");
+        }
         let Primitive::Lines(edges) = &d.primitives[EDGES] else { panic!() };
         assert_eq!((edges.positions.len(), edges.strips.len()), (24, 13));
         // what a highlight shows is hidden until then
@@ -804,7 +836,7 @@ mod tests {
         }
         // an STL file read as one surface: one primitive for all of it
         let one = PartShown { tri_surface: Arc::new(vec![]), surfaces: Arc::new(vec![String::new()]), plain: true, ..cube() };
-        assert_eq!(geometry_drawing(&one, tunnel_box(&Case::default(), part_bounds(&one.tris))).primitives.len(), SURFACES + 1);
+        assert_eq!(geometry_drawing(&one, tunnel_box(&Case::default(), part_bounds(&one.tris)), (0, 1.0)).primitives.len(), SURFACES + 1);
     }
 
     /// A view of a house starts with the trees before it in it, and leaves out the wood they stand in.

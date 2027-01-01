@@ -75,12 +75,91 @@ pub fn velocity_plane(kind: &SceneKind, set: &FieldSet, inside: bool, parts: Opt
     Some(FieldScene { displayers: vec![grey_part(inside), plane], view, outline: true, axes: true, ..Default::default() })
 }
 
+/// Whether the case solves the heat of a flow inside the parts, or of one that rises by its own warmth alone, for
+/// [`follow_the_heat`].
+pub(crate) fn heated(case: &Case) -> bool {
+    (case.fluid_inside() || case.in_still_fluid()) && case.start_temperature().is_some()
+}
+
+/// The heat of such a flow ([`heated`]) is solved from now on, or no longer (`was`: whether it was before): a scene of the
+/// temperature comes beside those of the velocity, unless one shows it, and goes again while it is as it was made. Returns
+/// what was done.
+pub(crate) fn follow_the_heat(case: &mut Case, was: bool) -> Option<String> {
+    let now = heated(case);
+    if now == was {
+        return None;
+    }
+    let shows = |s: &Scene| matches!(&s.kind, SceneKind::Field(f) if f.fields().contains(&"Temperature"));
+    if now {
+        if case.scenes.iter().any(shows) {
+            return None;
+        }
+        let made = temperature_plane(case, warmth_from_above(case), case.fluid_inside())?;
+        let told = format!("scene \"{}\" added", made.name);
+        let first = case.scenes.iter().position(|s| matches!(s.kind, SceneKind::VelocityHorizontal | SceneKind::VelocityVertical));
+        case.scenes.0.insert(first.unwrap_or(case.scenes.len()), made);
+        return Some(told);
+    }
+    // (it was made for the flow that there was: in the section that showed most of that, with the parts as they were seen in it)
+    let as_made = [(false, false), (false, true), (true, false), (true, true)].map(|(above, inside)| temperature_plane(case, above, inside));
+    let i = case.scenes.iter().position(|s| as_made.iter().flatten().any(|m| m == s))?;
+    let gone = case.scenes.0.remove(i);
+    Some(format!("scene \"{}\" removed", gone.name))
+}
+
+/// Whether the section from above shows more of a flow inside the parts than the one from the side, both through the middle
+/// of the parts: the one that more of their openings lie in does, such as that of a pipe with its branch. With as much in
+/// both it is the one that cuts the parts, whose box is `size`, the longest way, so that a bent pipe shows from end to end.
+fn inside_from_above(case: &Case, size: Option<[f64; 3]>) -> bool {
+    let cut = |a: usize| -> Option<f64> {
+        let g = crate::session::case_part_geometry(case)?;
+        let (made, middle) = (case.inside()?.ok()?, 0.5 * (g.lo[a] + g.hi[a]));
+        let openings = made.pieces.iter().filter(|p| p.role == fluidcraft::inside::Role::Opening);
+        let in_it = |p: &&fluidcraft::inside::Piece| {
+            let along = || p.tris.iter().flatten().map(|v| v[a]);
+            along().any(|v| v < middle) && along().any(|v| v > middle)
+        };
+        Some(openings.filter(in_it).map(|p| p.area).sum())
+    };
+    match (cut(2), cut(1)) {
+        (Some(above), Some(side)) if (above - side).abs() > 0.01 * above.max(side) => above > side,
+        _ => size.is_none_or(|s| s[2] <= 1.001 * s[1]),
+    }
+}
+
+/// Whether what rises by its own warmth alone rises in the section from above, as it does under gravity along Y, and not in
+/// the one from the side. None where something else moves the fluid ([`Case::in_still_fluid`]).
+fn rises_from_above(case: &Case) -> Option<bool> {
+    let region = case.setup.regions.get(0).filter(|_| case.in_still_fluid())?;
+    Some(crate::warmth::along(case.setup.physics.by_name(&region.physics)?.gravity?) == 1)
+}
+
+/// Whether the section from above shows more of how warm such a flow ([`heated`]) is than the one from the side, as
+/// [`live_scene`] picks it for the velocity.
+fn warmth_from_above(case: &Case) -> bool {
+    let size = || crate::session::case_part_geometry(case).map(|g| [0, 1, 2].map(|a| g.hi[a] - g.lo[a]));
+    rises_from_above(case).filter(|_| !case.fluid_inside()).unwrap_or_else(|| inside_from_above(case, size()))
+}
+
+/// The temperature in the section through the middle of the parts, from above or from the side, with the parts seen through
+/// where the fluid is `inside` them. In °C, unless you have picked a unit for temperatures.
+fn temperature_plane(case: &Case, from_above: bool, inside: bool) -> Option<Scene> {
+    let g = crate::session::case_part_geometry(case)?;
+    let origin = [0, 1, 2].map(|a| 0.5 * (g.lo[a] + g.hi[a]));
+    let (axis, normal, view) = if from_above { ("Z", [0.0, 0.0, 1.0], View::Top) } else { ("Y", [0.0, 1.0, 0.0], View::Right) };
+    let unit = if fluidcraft_case::units::preferred_for(fluidcraft_case::units::Dim::TEMPERATURE).is_none() { "°C" } else { "" };
+    let scale = ColorScaleSpec { map: fluidcraft_case::scene::Colormap::Plasma, range: RangeSpec::Visible, unit: unit.into(), ..Default::default() };
+    let plane = Displayer::new(format!("Plane across {axis}"), Shape::Section { origin, normal }, ColorBy::Field { field: FieldRef::new("Temperature"), scale });
+    let scene = FieldScene { displayers: vec![grey_part(inside), plane], view, outline: false, axes: true, ..Default::default() };
+    Some(Scene::new(format!("Temperature, {axis} section"), SceneKind::Field(scene)))
+}
+
 /// The scene that shows a run from its start: the first field scene of the case's own, as an
 /// example has or a user makes, else a velocity plane. That is the one from above, or the one from
 /// the side when the part, whose box is `size`, reaches the middle of the domain only that way: a car
 /// on its road is seen best with the road under it and its wake behind. With the fluid inside
-/// the parts it is the plane that cuts them the longest way, so that a bent pipe shows from end to
-/// end.
+/// the parts it is the one that more of their openings lie in ([`inside_from_above`]), and where nothing blows the one that
+/// what is warm rises in.
 pub fn live_scene(case: &Case, size: Option<[f64; 3]>) -> Option<&Scene> {
     let own = |s: &&Scene| matches!(&s.kind, SceneKind::Field(f) if f.displayers.iter().any(|d| d.visible));
     if let Some(s) = case.scenes.iter().find(own) {
@@ -93,7 +172,7 @@ pub fn live_scene(case: &Case, size: Option<[f64; 3]>) -> Option<&Scene> {
     });
     let through = |a: usize| sides.is_none_or(|(d, size)| (d[a][1] - d[a][0]).abs() <= size[a]);
     let (above, side) = (scene(SceneKind::VelocityHorizontal), scene(SceneKind::VelocityVertical));
-    let from_above = if case.fluid_inside() { size.is_none_or(|s| s[2] <= s[1]) } else { through(2) || !through(1) };
+    let from_above = if case.fluid_inside() { inside_from_above(case, size) } else { rises_from_above(case).unwrap_or_else(|| through(2) || !through(1)) };
     if from_above {
         above.or(side)
     } else {

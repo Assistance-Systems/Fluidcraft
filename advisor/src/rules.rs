@@ -933,6 +933,20 @@ pub const CATALOG: &[RuleInfo] = &[
         source: "FluidCraft (set-up check)",
     },
     RuleInfo {
+        id: "bp.heat.open_sides",
+        category: Category::Physics,
+        title: "Outlets that let fluid back in where nothing blows",
+        why: "What comes back in through an outlet does so at the outlet's own pressure: it gets its speed for nothing. Where only warmth moves the fluid, a stream through the box then grows by itself and takes the heat away. A plate of 10 W that is at 57 °C in still air came out at 24 to 52 °C, by the size of the box. Fluid that comes in from rest (a total pressure of 0 Pa) and a top that only lets it out gave 56 to 57 °C in all of them.",
+        source: "FluidCraft (a plate in still air, in rooms of five sizes)",
+    },
+    RuleInfo {
+        id: "bp.heat.nothing_warmer",
+        category: Category::Physics,
+        title: "Heat with nothing that is warmer or colder",
+        why: "With the same temperature at the start, at every inlet and wall and in every solid, and nothing that makes heat, the temperature stays as it starts everywhere. The run then takes the time of one more equation and answers nothing about heat.",
+        source: "FluidCraft (set-up check)",
+    },
+    RuleInfo {
         id: "bp.heat.ignored_by_lbm",
         category: Category::Physics,
         title: "Heat and scalars on the lattice Boltzmann method",
@@ -2233,7 +2247,7 @@ fn seconds(t: f64) -> String {
     if t >= 0.1 {
         format!("{t:.3} s")
     } else {
-        format!("{t:.2e} s")
+        format!("{} s", crate::courant::short(t))
     }
 }
 
@@ -2273,7 +2287,7 @@ fn compressibility(f: &Facts, v: &mut Vec<Issue>) {
             v.push(
                 Issue::warning(
                     physics_node(&s.physics),
-                    format!("the free stream is at Mach {m:.2} ({:.0}): far below the speed of sound a density-based solver converges slowly and smears the pressure", In(s.speed.abs(), "m/s")),
+                    format!("the flow is at Mach {m:.2} ({:.0}): far below the speed of sound a density-based solver converges slowly and smears the pressure", In(s.speed.abs(), "m/s")),
                 )
                 .rule("bp.physics.density_based_at_low_mach")
                 .hint("Below Mach 0.3 (about 100 m/s in air) the density hardly changes: pick a finite-volume RANS solver, which is pressure based, and make the free stream a velocity inlet."),
@@ -3067,31 +3081,69 @@ fn heat(f: &Facts, v: &mut Vec<Issue>) {
         );
     }
     let Some(e) = &h.energy else { return };
-    let dt = h.t_range.map_or(0.0, |(lo, hi)| (hi - lo).max((hi - e.reference()).abs()).max((e.reference() - lo).abs()));
+    if h.even {
+        let start = In(e.initial_temperature, "K");
+        v.push(
+            Issue::warning(
+                enode,
+                format!("the heat of the flow is solved, but nothing in the case is warmer or colder than the rest: all of it stays at the {start} it starts with. Give an inlet, a wall or a solid a temperature of its own, or a solid the heat it makes"),
+            )
+            .rule("bp.heat.nothing_warmer")
+            .fix("Switch heat off", "energy.set", json!({"physics": h.physics, "energy": null})),
+        );
+        return;
+    }
+    if let Some((region, outlets)) = &h.let_in_for_nothing {
+        let named: Vec<String> = outlets.iter().map(|o| format!("\"{o}\"")).collect();
+        let (named, lets) = match &named[..] {
+            [a @ .., z] if !a.is_empty() => (format!("{} and {z}", a.join(", ")), "let"),
+            one => (one.concat(), "lets"),
+        };
+        v.push(
+            Issue::warning(
+                NodePath::new(&["regions", region]),
+                format!("nothing blows here, and {named} {lets} fluid back in for nothing: a stream of its own grows in such a run and takes the heat away, so what is warm comes out too cool. Let fluid come in from rest, and out through the top alone"),
+            )
+            .rule("bp.heat.open_sides")
+            .fix("Open all sides to fluid at rest", "region.open", json!({ "region": region })),
+        );
+    }
+    let given = h.t_range.map_or(0.0, |(lo, hi)| (hi - lo).max((hi - e.reference()).abs()).max((e.reference() - lo).abs()));
+    // (how warm a solid gets that makes heat is an estimate)
+    let made = h.made_warmer.filter(|m| *m > given);
+    let dt = made.unwrap_or(given);
     if dt <= 0.0 {
         return;
     }
     let beta = h.beta.unwrap_or(0.0);
-    if e.buoyancy && beta * dt > 0.1 {
+    if e.buoyancy && beta * given > 0.1 {
         v.push(
             Issue::warning(
                 enode.clone(),
-                format!("β ΔT is {:.2} (ΔT = {:.0} K from the reference temperature): above about 0.1 the Boussinesq buoyancy loses accuracy; the result is a first estimate", beta * dt, dt),
+                format!(
+                    "β ΔT is {:.2} (ΔT = {:.0} K from the reference temperature): above about 0.1 the Boussinesq buoyancy loses accuracy; the result is a first estimate",
+                    beta * given,
+                    given
+                ),
             )
             .rule("bp.heat.boussinesq"),
         );
     }
-    if let (Some(g), Some(alpha)) = (h.g, h.alpha) {
+    // (buoyancy that is switched on brings gravity with it, so a flow without that is told the same)
+    if let (g, Some(alpha)) = (h.g.unwrap_or(fluidcraft_case::setup::STANDARD_GRAVITY[2].abs()), h.alpha) {
         if h.speed > 0.0 && !e.buoyancy {
             let ri = fluidcraft_case::thermal::richardson(g, beta, dt, h.length, h.speed);
             if ri > 0.1 {
                 let mut on = e.clone();
                 on.buoyancy = true;
+                let moves = match made {
+                    Some(dt) => format!("what is about {dt:.0} K warmer rises through it by itself"),
+                    None => format!("temperatures {dt:.0} K apart set the fluid in motion by themselves"),
+                };
                 let text = format!(
-                    "the Richardson number is {} (ΔT = {:.0} K, U = {}): buoyancy changes this flow, but it is switched off",
+                    "the flow is slow, {}, and {moves}: the run leaves that out, as buoyancy is switched off (Richardson number {}: it matters from about 0.1, and from 1 it counts as much as the flow)",
+                    written(h.speed, "m/s", crate::courant::short),
                     short(ri),
-                    dt,
-                    written(h.speed, "m/s", short)
                 );
                 let i = if ri > 1.0 { Issue::warning(enode.clone(), text) } else { Issue::info(enode.clone(), text) };
                 v.push(i.rule("bp.heat.buoyancy_off").fix("Switch buoyancy on", "energy.set", json!({"physics": h.physics, "energy": on})));
@@ -3483,15 +3535,20 @@ fn if_it_radiated(hot: f64, gas: f64, h: f64, open: f64) -> f64 {
     lo
 }
 
-/// A duration in the unit that reads best.
+/// About how long `t` seconds are, in the unit that reads best and in two digits.
 fn duration(t: f64) -> String {
-    if t < 120.0 {
-        format!("{} s", short(t))
+    let (x, unit) = if t < 120.0 {
+        (t, "s")
     } else if t < 7200.0 {
-        format!("{} min", short(t / 60.0))
+        (t / 60.0, "min")
     } else {
-        format!("{} h", short(t / 3600.0))
+        (t / 3600.0, "h")
+    };
+    if x >= 10.0 || x <= 0.0 {
+        return format!("{x:.0} {unit}");
     }
+    let digits = 10f64.powf(1.0 - x.log10().floor());
+    format!("{} {unit}", (x * digits).round() / digits)
 }
 
 fn species(f: &Facts, v: &mut Vec<Issue>) {
@@ -4071,8 +4128,8 @@ fn convergence(f: &Facts, v: &mut Vec<Issue>) {
             if *orders < 3.0 && !unsteady {
                 let text = format!("the {eq} residual fell only {orders:.1} orders of magnitude (best practice: at least 3)");
                 v.push(if settled {
-                    // (inside a pipe nobody asks for forces)
-                    let answer = f.passage.is_some() || r.settled.iter().any(beside);
+                    // (inside a pipe nobody asks for forces, nor of a part whose temperature is the answer)
+                    let answer = f.passage.is_some() || r.settled.iter().any(beside) || r.settled.iter().all(|s| s.change.is_some());
                     let flat = if answer { "the answer has settled" } else { "the forces are flat" };
                     Issue::info("plots", format!("{text}, but {flat}")).rule("bp.convergence.residuals")
                 } else if r.draft {
@@ -4190,11 +4247,12 @@ pub(crate) fn sci(x: f64) -> String {
     }
 }
 
+/// A number to read: 12.50, and a small one in the digits that count, as 0.05 or 1.20e-5.
 pub(crate) fn short(x: f64) -> String {
-    if x >= 0.1 {
+    if x.abs() >= 0.1 {
         format!("{x:.2}")
     } else {
-        format!("{x:.2e}")
+        crate::courant::short(x)
     }
 }
 

@@ -752,6 +752,7 @@ pub fn extrude(core: &PolyMesh, inflation: &Inflation, patches: &[String], stack
         thinned_points: depths.iter().filter(|&&x| x < 0.9 * total).count(),
         min_share: depths.iter().copied().fold(f64::INFINITY, f64::min) / total,
         thin_faces,
+        thin_widths: vec![],
         min_last_to_cell,
         handoff: None,
         unlayered_faces: bare.len(),

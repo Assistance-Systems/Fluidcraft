@@ -78,6 +78,12 @@ fn import(s: &mut Session, file: &Path, scale: Option<f64>, largest: f64, turn: 
     Ok((name, note))
 }
 
+/// How the part `name` stands where nothing blows.
+pub(crate) fn stands_still(name: &str, (lo, hi): ([f64; 3], [f64; 3])) -> String {
+    let [long, wide, high] = [0, 1, 2].map(|a| crate::changes::with_unit(hi[a] - lo[a], "m"));
+    format!("{name} is {long} along X, {wide} along Y and {high} high, along Z")
+}
+
 /// How the part `name` stands in the stream, "the wind" or "the flow", which runs along +X: whoever sees no picture of the case
 /// finds here that it lies on its side, or meets the flow with its back.
 pub(crate) fn stands(name: &str, (lo, hi): ([f64; 3], [f64; 3]), stream: &str) -> String {
@@ -356,7 +362,9 @@ fn look(template: &str, name: &str) -> Value {
             let choices = ["Air", "Water", "Sea water"].map(|m| json!({"label": m, "value": m}));
             json!({"label": "Fluid", "kind": "choice", "choices": choices, "default": "Air", "help": "What flows past the part and carries the heat away."})
         }
-        ("hot_part", "speed") => json!({"label": "Velocity", "unit": "m/s", "default": HotPart::SPEED, "help": "How fast the air or water comes, before it meets the part."}),
+        ("hot_part", "speed") => {
+            json!({"label": "Velocity", "unit": "m/s", "default": HotPart::SPEED, "help": "How fast the air or water comes, before it meets the part. Give 0 where nothing blows: the part's own warmth then sets it in motion."})
+        }
         ("hot_part", "temperature") => {
             json!({"label": "Temperature", "unit": "°C", "default": HotPart::TEMPERATURE, "help": "The temperature of the air or water before it meets the part."})
         }

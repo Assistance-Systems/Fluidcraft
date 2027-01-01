@@ -40,7 +40,7 @@ Each solid has a material, a heat source (none, W/m³ or a total in W), a starti
 A [parameter study](../user-guide.md#a-parameter-study) can vary its heat and its conductivity, and
 they can follow parameters of the case.
 
-The automatic size is twice the fluid's cells on the part and at most a quarter of its thinnest
+The automatic size is twice the fluid's cells on most of the part and at most a quarter of its thinnest
 side. Where the part itself is thinner than that, its cells are made less across it, so that a fin
 of a heat sink or a bent sheet keeps two layers of them, or one where two would be too many (a solid
 has room for about 400 000 cells). With a size of your own that is too large for its thin places
@@ -174,6 +174,47 @@ solver (`solid.density_based`, fix: the pressure-based solver) or with the Euler
 model (`solid.eulerian`, fix: switch the model off). Each is an error, so the check reports it
 before the run starts and not as a run that stops.
 
+## Where nothing blows
+
+A part in still air is cooled by the air that its own warmth sets in motion. The start *Cooling a hot
+part* sets that up when its speed is 0. In a case of your own:
+
+1. Switch **Heat** and **Buoyancy (warm fluid rises)** on in the physics' panel. Buoyancy brings gravity
+   with it, along −Z, where the physics has none.
+2. Right-click the region and pick **Open all sides** (`region.open {"region": "Tunnel"}`). Air comes in
+   from rest through the sides and the floor, which have a total pressure of 0 Pa, and what rises leaves
+   through the top, an outlet that lets nothing back in. Walls and symmetry planes stay, so a part that
+   stands on a floor keeps it.
+
+The air gets laminar or turbulent by its Rayleigh number: below 10⁹ over the height of what is warm the
+run is laminar, above it k-ω SST (`physics.turbulence.rising`). The mesh is finer above the part, where
+the plume is, and not behind it.
+
+**Outlets on all sides would not do.** Air that comes back in through an outlet does so at the outlet's
+own pressure: it gets its speed for nothing, a stream through the box grows by itself and blows the heat
+away. `bp.heat.open_sides` tells it, with a button that opens the box as above. An aluminium plate of 150 ×
+150 × 10 mm, on edge in air at 20 °C, with 10 W (steady, laminar, Draft):
+
+| Free room round and under the plate, and over it, in heights of the plate | Outlets on all sides | *Open all sides* |
+|---|---|---|
+| 1, 2 | | 56.7 °C |
+| 2, 4 | 24 °C, and falling | 56.7 °C |
+| 3, 6 (the start's own) | 51.0 °C | 57.3 °C |
+| 6, 12 | 49.8 °C | |
+
+Churchill and Chu's correlation for a vertical plate gives 56 to 57 °C. At Standard it is 56.6 °C. Other parts with
+*Open all sides*, each at Draft in fluid at 20 °C, against the same authors' correlations:
+
+| Part | How much warmer it gets | By hand |
+|---|---|---|
+| The plate in water, 100 W (it swings by 0.3 K) | 6.3 K | 6.1 K, vertical plate, laminar |
+| A pipe that lies, 48 mm across and 1 m long, 50 W (it swings by 1.5 K) | 49.5 K | 48.5 K, horizontal cylinder |
+| A heater 1.8 m high, 1 m wide and 0.1 m deep, 1 kW, turbulent | 43.2 K | 47.2 K, vertical plate at any Rayleigh number |
+
+A part in still air gives off much of its heat by radiation, which a run does not take from a solid yet
+(see [Limitations](#limitations)): painted black, the same plate would be at about 37 °C. The advice
+`bp.cht.radiation_left_out` says so for your part.
+
 ## What is solved
 
 In each solid, transient heat conduction with a uniform heat source q''' (W/m³):
@@ -246,8 +287,14 @@ temperature); then each fluid face's wall temperature is set from the heat its p
 Both sides see the other through a Robin (mixed) condition with the physical conductance, the
 stable choice of the partitioned schemes analysed by Giles (1997) and Verstraete & Scholl
 (2016); a pure heat-flux or temperature hand-over can diverge when the two sides' conductances
-differ. Every pair's heat leaves one side and enters the other as the same number, so the
+differ. In both ways every pair's heat leaves one side and enters the other as the same number, so the
 heat balance closes to round-off once the iteration has converged.
+
+Turns find the same answer in a steady run, but slowly. With the fluid's wall cells held, a solid only rises
+to what drives its heat through the first half cells, so a turn goes the share h/U of the way, with h the heat
+transfer coefficient of the whole boundary layer. A chip under a heat sink came e times closer to its
+temperature in some 40 iterations. The processor in a box of electronics, whose wall layers are squeezed
+thin in the corners, took 540, so a Draft of 500 iterations ended about two thirds of the way.
 
 **Thin walls.** Each wall face has a temperature in the middle of the wall's thickness t,
 linked to the fluid through 1/(1/h_fluid + t/(2k)) and to its outside condition through the
@@ -282,7 +329,8 @@ The advisor checks these things about solids:
   heat as if they were one piece. Fine for a solder joint; a dry or bolted joint, or one with
   paste, is warmer on the side the heat comes from (Çengel, §3-2; Incropera & DeWitt, §3.1.4).
 * `bp.cht.biot`: a solid with a Biot number Bi = h L / k below 0.1 stays within a few per
-  cent of one temperature (h from the flow over the body, L its volume over its surface):
+  cent of one temperature (h from the flow over the body, or from the air that its warmth sets in
+  motion, whichever is more; L its volume over its surface):
   its conduction mesh is worth keeping only for the pattern inside it (Incropera & DeWitt,
   §5.1–5.2).
 * `bp.cht.interface_wall_law`: wall functions at a fluid–solid interface give the heat from

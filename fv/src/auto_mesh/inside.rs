@@ -8,8 +8,9 @@
 //! diameter of a round pipe, and twice the distance between two plates.
 //!
 //! * **Base size**: a sixteenth of it, from wall to wall (an eighth at the Draft fidelity, half a sixteenth at Final).
-//! * **Gap refinement**: 8 cells across a passage narrower than that.
-//! * **Openings**: 8 cells across each, also where a small one opens into a wide space.
+//! * **Gap refinement**: 8 cells across a passage narrower than that (4 at Draft, 16 at Final): the same passages get finer cells
+//!   at every fidelity, those narrower than half the hydraulic diameter, and all cells halve from one fidelity to the next.
+//! * **Openings**: as many cells across each, also where a small one opens into a wide space.
 //! * **Prism layers**: on the walls the flow sticks to, the first one sized from the friction in a
 //!   pipe where the flow is fastest.
 //! * **No wake refinement.**
@@ -18,6 +19,7 @@
 //! fluid are kept ([`fluidcraft_mesh::octree::OctreeSpec::volumes`]).
 
 use super::{bounds, plan_in, AutoMeshControls, Flow, MeshPlan, Room};
+use fluidcraft_case::setup::MeshLevel;
 use fluidcraft_mesh::merge::{merge_faces, ANY_FOLD};
 use fluidcraft_mesh::octree::OctreeSpec;
 use fluidcraft_mesh::{MeshError, PatchKind, PolyMesh, V3};
@@ -25,8 +27,15 @@ use std::borrow::Cow;
 
 /// Base cells across the hydraulic diameter.
 pub(super) const ACROSS: f64 = 16.0;
-/// Cells across a narrow passage, and across an opening.
-pub(super) const PER_GAP: f64 = 8.0;
+/// Cells across a narrow passage, and across an opening, at the fidelity Standard.
+const PER_GAP: f64 = 8.0;
+
+/// Cells across a narrow passage, and across an opening: twice as many at each fidelity as at the one before it, as of the base size. With
+/// the same number at all of them a part with narrow passages had as many cells at Draft as at Standard, and the two runs
+/// told nothing of what the cells in there do to the answer.
+pub(super) fn per_gap(level: MeshLevel) -> f64 {
+    PER_GAP / level.cell_factor()
+}
 
 /// Why the other meshers refuse a plan of the inside.
 pub(super) const TRIMMED_ONLY: &str = "the fluid inside the parts is meshed with trimmed hexahedra so far: choose the trimmed mesher";
@@ -137,11 +146,11 @@ fn width(tris: &[[V3; 3]]) -> f64 {
 
 impl Within {
     /// The cell size on side `i` of the plan when nothing else is asked for: the surface cell size
-    /// `size`, or what puts [`PER_GAP`] cells across an opening narrower than that (no finer than
+    /// `size`, or what puts `across` cells ([`per_gap`]) across an opening narrower than that (no finer than
     /// `floor`).
-    pub(super) fn largest(&self, i: usize, size: f64, floor: f64) -> f64 {
+    pub(super) fn largest(&self, i: usize, across: f64, size: f64, floor: f64) -> f64 {
         match self.widths.get(i) {
-            Some(&w) if w > 0.0 => size.min((w / PER_GAP).max(floor)),
+            Some(&w) if w > 0.0 => size.min((w / across).max(floor)),
             _ => size,
         }
     }

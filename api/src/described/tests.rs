@@ -68,6 +68,11 @@ fn an_inlet_says_what_comes_in_there() {
     };
     assert_eq!(inlet(on_lattice)[0], "inlet, 5 m/s along +X; on −X");
 
+    // a pressure drives what comes in, or it comes from rest
+    let pressed = |total_pressure| inlet(move |c| at_inlet(c).kind = BoundaryKind::TotalPressureInlet { total_pressure, direction: None, temperature: None });
+    assert_eq!(pressed(250.0)[0], "inlet, total pressure 250 Pa normal to the boundary; on −X");
+    assert_eq!(pressed(0.0), ["open to fluid at rest (total pressure 0 Pa); on −X", "åpen mot fluid i ro (totaltrykk 0 Pa); på −X"]);
+
     // the turbulence of what comes in is told where the model has one
     let stirred = |c: &mut Case| {
         c.setup.physics.get_mut(0).unwrap().turbulence = Turbulence::KOmegaSst;

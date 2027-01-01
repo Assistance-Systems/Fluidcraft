@@ -245,7 +245,7 @@ pub struct Studio {
     /// Scroll the tree to the selected node (after an edit made or moved it).
     reveal: bool,
     /// The node whose menu a right-click in a 3D view opened.
-    view_menu: Option<NodeId>,
+    view_menu: Option<(NodeId, Option<String>)>,
     /// The surfaces a list of a panel (a boundary's, a report's) has the mouse over this frame:
     /// the 3D views highlight them instead of what is selected.
     panel_hover: Option<crate::pick::Highlight>,
@@ -6154,12 +6154,17 @@ impl Studio {
             }
         }
         if g.resp.secondary_clicked() {
-            self.view_menu = owner.clone();
+            self.view_menu = owner.clone().map(|n| (n, g.hover.as_ref().and_then(crate::pick::surface)));
         }
         let mut out = vec![];
         let st = crate::nodeactions::state(self.running(), self.part.is_some());
         g.resp.context_menu(|ui| match &self.view_menu {
-            Some(n) if n.exists(case) => crate::nodeactions::menu(ui, case, n, st, &mut out, &mut crate::nodeactions::none),
+            Some((n, surface)) if n.exists(case) => {
+                if let Some(s) = surface {
+                    crate::nodeactions::surface_first(ui, case, n, s, st, &mut out);
+                }
+                crate::nodeactions::menu(ui, case, n, st, &mut out, &mut crate::nodeactions::none)
+            }
             _ => ui.close(),
         });
         let ctx = ui.ctx().clone();

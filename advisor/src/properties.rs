@@ -242,6 +242,8 @@ mod tests {
         Facts {
             solver: SolverKind::Fv,
             heat: Some(HeatFacts {
+                made_warmer: None,
+                let_in_for_nothing: None,
                 physics: p.name.clone(),
                 energy: p.energy.clone(),
                 g: None,
@@ -254,6 +256,7 @@ mod tests {
                 speed: 1.0,
                 scalars_without_source: vec![],
                 scalars: vec![],
+                even: false,
             }),
             properties: PropertyFacts::of(s, p),
             ..Default::default()

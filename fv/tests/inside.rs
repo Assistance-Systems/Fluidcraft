@@ -3,7 +3,7 @@
 //! flow on it, for pipes at any angle to the axes: the cells of the octree meet their walls and
 //! openings in every way there is.
 
-use fluidcraft_case::setup::AutoMeshControls;
+use fluidcraft_case::setup::{AutoMeshControls, MeshLevel};
 use fluidcraft_fv::auto_mesh::inside::{plan, Bound, Fluid, Side};
 use fluidcraft_fv::auto_mesh::{generate, AutoMesh, Flow};
 use fluidcraft_fv::simple::{FlowBc, Settings, Simple};
@@ -81,27 +81,56 @@ fn a_pipe_at_any_angle_gets_a_mesh_the_full_schemes_run_on() {
     }
 }
 
-/// A tank 0.4 m across with a pipe of 40 mm into it: the pipe has eight cells across, the tank the
-/// cells of its own width.
-#[test]
-fn a_small_opening_into_a_wide_space_gets_cells_of_its_own() {
+/// A tank 0.4 m across with a pipe of 40 mm into it.
+fn tank() -> Fluid {
     let (tank, feed) = (pipe("tank ", [0.0; 3], [1.0, 0.0, 0.0], 0.4, 0.2), pipe("feed ", [-0.2, 0.0, 0.0], [1.0, 0.0, 0.0], 0.25, 0.02));
     let mut sides = [tank, feed].concat();
     // the tank's own near end is wall, and the feed ends inside it
     sides[1].bound = Bound::Wall;
     sides[5].bound = Bound::Hidden;
-    let fluid = Fluid { sides, volumes: vec![vec![0, 1, 2], vec![3, 4, 5]], solids: vec![], volume: section(0.2) * 0.4, diameter: 0.3, throat: 0.04 };
-    let flow = Flow { speed: 1.0, nu: 1e-6, y_plus: 100.0, resolve_wall: false, inviscid: false };
-    let plan = plan(&fluid, 0.0, 2, &AutoMeshControls::default(), flow).unwrap();
+    Fluid { sides, volumes: vec![vec![0, 1, 2], vec![3, 4, 5]], solids: vec![], volume: section(0.2) * 0.4, diameter: 0.3, throat: 0.04 }
+}
+
+/// The pipe has eight cells across, the tank the cells of its own width.
+#[test]
+fn a_small_opening_into_a_wide_space_gets_cells_of_its_own() {
+    // (the first layer at this speed fills what a stack may take of the tank's cells, and that is too much for the pipe's)
+    let flow = Flow { speed: 0.5, nu: 1e-6, y_plus: 100.0, resolve_wall: false, inviscid: false };
+    let plan = plan(&tank(), 0.0, 2, &AutoMeshControls::default(), flow).unwrap();
     assert!((plan.base_size.value - 0.3 / 16.0).abs() < 1e-12);
     let made = generate(&plan).unwrap();
     assert_eq!(made.quality.bad_cells, 0, "{:?}", made.warnings);
+    // the layers take their share of the pipe's finer cells, which is no fault to tell of
+    let finer = made.layers.thin_widths.len();
+    assert!(finer > 100 && made.layers.thin_faces * 20 < finer, "{finer} {:?}", made.layers.thin_faces);
+    assert!(!made.warnings.iter().any(|w| w.contains("under half their planned thickness")), "{:?}", made.warnings);
     let m = &made.mesh;
     let across = |name: &str, d: f64| (section(0.5 * d) / m.patch(name).unwrap().len as f64).sqrt();
     // (the prisms at the rim are thinner than the rest)
     assert!(across("feed inlet", 0.04) < 0.04 / 8.0 * 1.1, "{}", across("feed inlet", 0.04));
     assert!(across("tank outlet", 0.4) > 0.3 / 16.0 * 0.6, "{}", across("tank outlet", 0.4));
     assert_eq!(m.patch("feed outlet").map_or(0, |p| p.len), 0);
+}
+
+/// All cells halve from one fidelity to the next, those of the narrow passages and the openings too: two runs that differ in
+/// their fidelity then tell what the cells do to the answer. With eight across at every fidelity a box with a gap in it had
+/// 1.64 million cells at Draft and 1.73 million at Standard.
+#[test]
+fn a_narrow_passage_gets_twice_the_cells_at_the_next_fidelity() {
+    let flow = Flow { speed: 1.0, nu: 1e-6, y_plus: 100.0, resolve_wall: false, inviscid: false };
+    let at = |level, proximity| plan(&tank(), 0.0, 2, &AutoMeshControls { level, proximity, ..AutoMeshControls::default() }, flow).unwrap();
+    let all = [MeshLevel::Draft, MeshLevel::Standard, MeshLevel::Final].map(|level| at(level, None));
+    // the hydraulic diameter of the pipe's end, which has corners
+    let end = 0.04 * (PI / SIDES as f64).cos();
+    for (p, across) in all.iter().zip([4.0, 8.0, 16.0]) {
+        assert_eq!(p.proximity.value, Some(across));
+        let (size, tank) = (p.surfaces[4].size, p.surfaces[2].size);
+        assert!((size - end / across).abs() < 1e-12 && (tank - 0.3 / 2.0 / across).abs() < 1e-12, "{size} {tank}");
+        // the passages that are refined are the same ones: those half as wide as the fluid and narrower
+        assert!((p.base_size.value * across - 0.15).abs() < 1e-12);
+    }
+    // a number of yours is the same at all of them
+    assert_eq!(at(MeshLevel::Draft, Some(3.0)).proximity.value, Some(3.0));
 }
 
 /// Laminar flow through a pipe at 45°, where the cells behind the openings are cut most askew, keeps

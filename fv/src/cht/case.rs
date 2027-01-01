@@ -93,22 +93,21 @@ pub fn closed_in_mesh(m: &PolyMesh, part: &str) -> bool {
     !edges.is_empty() && edges.values().all(|&n| n == 2)
 }
 
-/// Typical size of the faces of mesh `m` on the surfaces of `part` (median of √area), m.
+/// Typical size of the faces of mesh `m` on the surfaces of `part`, m: half of the area has faces no wider (√area). One by
+/// one the faces would not do: where a part stands on a floor, the floor's prism layers end in a dozen thin ones on its foot
+/// for each of the others.
 pub fn face_size(m: &PolyMesh, part: &str) -> Option<f64> {
     let prefix = format!("{part}/");
     let sf = m.face_areas();
-    let mut v: Vec<f64> = m
-        .patches()
-        .iter()
-        .filter(|p| p.name.starts_with(&prefix))
-        .flat_map(|p| p.faces())
-        .map(|f| norm(sf[f]).sqrt())
-        .collect();
-    if v.is_empty() {
-        return None;
-    }
-    v.sort_by(f64::total_cmp);
-    Some(v[v.len() / 2])
+    let mut areas: Vec<f64> = m.patches().iter().filter(|p| p.name.starts_with(&prefix)).flat_map(|p| p.faces()).map(|f| norm(sf[f])).collect();
+    areas.sort_by(f64::total_cmp);
+    let half = 0.5 * areas.iter().sum::<f64>();
+    let mut so_far = 0.0;
+    let typical = areas.into_iter().find(|a| {
+        so_far += a;
+        so_far >= half
+    })?;
+    Some(typical.sqrt())
 }
 
 /// The automatic cell size of a solid bounded by `surfaces`: twice the fluid's faces on it

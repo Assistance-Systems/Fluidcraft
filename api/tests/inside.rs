@@ -301,6 +301,142 @@ fn a_part_with_several_outlets_is_told_how_the_flow_divides() {
     let _ = std::fs::remove_dir_all(&d);
 }
 
+/// Who lets hot water into a pipe through its branch switches heat on, makes the branch's opening an inlet and gives it a
+/// temperature. The reports, the plots, the pictures, the advice and the answer follow, and go back with it.
+#[test]
+fn two_flows_that_meet_are_set_up_one_opening_at_a_time() {
+    let d = folder("mixing");
+    let stl = tee_stl(&d);
+    let mut s = Session::default();
+    run(&mut s, "template.apply", json!({"inputs": {"template": "internal_flow", "part": stl, "scale": 1.0, "speed": 1.0, "fluid": "Water"}}));
+    let notes = |v: &Value| v["notes"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect::<Vec<_>>();
+    let scenes = |s: &Session| names(&s.case.scenes);
+    let (region, usual) = ("regions/Fluid volume", scenes(&s));
+
+    // heat: how warm the water leaves comes to the reports, and its picture to the scenes
+    let heat = json!({"physics": "Fluid", "energy": {"initial_temperature": 293.15}});
+    let done = run(&mut s, "energy.set", heat.clone());
+    assert_eq!(notes(&done), ["report \"Outlet temperature\" added", "scene \"Temperature, Y section\" added"]);
+    assert_eq!(names(&s.case.reports), ["Outlet temperature", "Pressure drop", "Flow through Opening 2", "Flow through Opening 3"]);
+    let first = usual.iter().position(|n| n.starts_with("Velocity")).unwrap();
+    assert_eq!((scenes(&s)[first].as_str(), scenes(&s).len()), ("Temperature, Y section", usual.len() + 1));
+    // the branch and both ends lie in it, and a run opens on the speed in the same one
+    let mut speed_only = s.case.clone();
+    speed_only.scenes.0.remove(first);
+    assert_eq!(fluidcraft_api::scenes::live_scene(&speed_only, s.part.as_ref().map(|p| p.size)).unwrap().name, "Velocity, Y section");
+    assert_eq!(s.case.headline_report().unwrap().name, "Pressure drop");
+    // nothing is warmer or colder yet
+    let even = told(&s, "bp.heat.nothing_warmer").expect("it says so");
+    assert!(even.message.contains("all of it stays at the 293.15 K it starts with"), "{}", even.message);
+
+    // the branch's opening alone becomes an inlet, from the outlet that both ends share
+    let at = format!("{region}/Outlet");
+    let of_one = run(&mut s, "node.actions", json!({ "path": at }))["actions"].as_array().unwrap().iter().find(|a| a["label"] == "Type of one surface").unwrap().clone();
+    let opening = of_one["items"].as_array().unwrap().iter().find(|a| a["label"] == "Opening 2").unwrap_or_else(|| panic!("{of_one}"));
+    let inlet = opening["items"].as_array().unwrap().iter().find(|a| a["label"] == "Inlet (velocity)").unwrap();
+    assert_eq!((inlet["command"].as_str(), &inlet["params"]["surface"]), (Some("boundary.type"), &json!("Part/Opening 2")));
+    let done = run(&mut s, "boundary.type", inlet["params"].clone());
+    assert_eq!(done["changes"][0], json!({"field": "Boundary", "value": "Opening 2", "reason": "Opening 2 has a boundary of its own now, and \"Outlet\" keeps Opening 3"}));
+    assert_eq!(notes(&done), ["reports \"Flow through Opening 2\", \"Flow through Opening 3\" removed"]);
+    let list = [("Inlet".to_string(), vec!["Part/Opening 1".to_string()]), ("Outlet".into(), vec!["Part/Opening 3".into()]), ("Opening 2".into(), vec!["Part/Opening 2".into()])];
+    assert_eq!(boundaries(&s)[..3], list);
+    assert_eq!(names(&s.case.reports), ["Outlet temperature", "Pressure drop"]);
+    // one undo takes all of it back
+    assert_eq!(run(&mut s, "case.undo", json!({}))["undone"], "make surface \"Opening 2\" an inlet");
+    assert!(boundaries(&s)[1].1.len() == 2 && s.case.reports.len() == 4, "{:?}", boundaries(&s));
+    run(&mut s, "boundary.type", inlet["params"].clone());
+
+    // with a temperature of its own there is something to solve, and the answer says what leaves
+    run(&mut s, "boundary.thermal", json!({"region": "Fluid volume", "name": "Opening 2", "thermal": {"type": "temperature", "value": 333.15}}));
+    assert!(told(&s, "bp.heat.nothing_warmer").is_none());
+    let mesh = format!("meshes/{}", s.case.solver.mesh);
+    run(&mut s, "value.set", json!({"node": mesh, "field": "base_size", "value": "10 mm"}));
+    run(&mut s, "stopping.add", json!({"criterion": {"name": "Enough", "type": "steps", "steps": 60}}));
+    run(&mut s, "case.save", json!({"path": d.join("tee.fluidcraft.toml")}));
+    run(&mut s, "run.start", json!({}));
+    let status = run(&mut s, "run.status", json!({"wait_s": 300, "until_end": true}));
+    let values = status["answer"]["values"].as_array().unwrap_or_else(|| panic!("{status}"));
+    let told_of = |k: usize| (values[k]["report"].as_str().unwrap(), values[k]["value"].as_str().unwrap());
+    assert!(values.len() == 2 && told_of(0).0 == "Pressure drop" && told_of(1).0 == "Outlet temperature", "{values:?}");
+    // as much cold water as hot comes in through openings of the same size: 40 °C
+    let warm: f64 = told_of(1).1.strip_suffix(" °C").unwrap().parse().unwrap();
+    assert!((warm - 40.0).abs() < 2.0, "{warm} °C");
+
+    // without heat the report and the picture go again
+    let done = run(&mut s, "energy.set", json!({"physics": "Fluid", "energy": null}));
+    assert_eq!(notes(&done), ["report \"Outlet temperature\" removed", "scene \"Temperature, Y section\" removed"]);
+    assert_eq!((names(&s.case.reports), scenes(&s)), (vec!["Pressure drop".to_string()], usual));
+    // a picture of yours that shows the temperature is enough, and stays
+    run(&mut s, "energy.set", heat.clone());
+    run(&mut s, "object.rename", json!({"kind": "scene", "name": "Temperature, Y section", "new_name": "Mixing"}));
+    run(&mut s, "energy.set", json!({"physics": "Fluid", "energy": null}));
+    assert_eq!(scenes(&s)[first], "Mixing");
+    // one that came by itself goes too when the fluid is to be round the part
+    run(&mut s, "object.delete", json!({"kind": "scene", "name": "Mixing"}));
+    run(&mut s, "energy.set", heat);
+    assert!(scenes(&s).contains(&"Temperature, Y section".to_string()));
+    let done = run(&mut s, "region.set", json!({"name": "Fluid volume", "domain": {"fluid": "around", "automatic": true}}));
+    assert!(notes(&done).contains(&"scene \"Temperature, Y section\" removed".to_string()), "{done}");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// What an inlet brings as a flow counts as a speed too: the Mach number, and with it the advice on a gas that is pressed
+/// together, go by the fastest opening of the passages.
+#[test]
+fn the_mach_number_is_that_of_the_narrowest_opening() {
+    let d = folder("nozzle");
+    // 20 mm wide inside where it starts, 10 mm where it ends
+    let stl = {
+        std::fs::create_dir_all(&d).unwrap();
+        let at = |r: f64, k: usize, x: f64| {
+            let a = std::f64::consts::TAU * (k % N) as f64 / N as f64;
+            [x, r * a.cos(), r * a.sin()]
+        };
+        let ring = [(0.0, 0.01), (0.1, 0.005), (0.1, 0.012), (0.0, 0.012)];
+        let quad = |p: (f64, f64), q: (f64, f64), k: usize| {
+            let (a, b, c, e) = (at(p.1, k, p.0), at(q.1, k, q.0), at(q.1, k + 1, q.0), at(p.1, k + 1, p.0));
+            [[a, c, b], [a, e, c]]
+        };
+        let tris: Vec<[[f64; 3]; 3]> = (0..4).flat_map(|i| (0..N).flat_map(move |k| quad(ring[i], ring[(i + 1) % 4], k))).collect();
+        let stl = d.join("nozzle.stl");
+        fluidcraft::stl::write_stl(&stl, &tris).unwrap();
+        stl
+    };
+    let mut s = Session::default();
+    let start = |s: &mut Session, speed: Value| {
+        let mut inputs = json!({"template": "internal_flow", "part": stl, "scale": 1.0, "fluid": "Air"});
+        inputs.as_object_mut().unwrap().extend(speed.as_object().unwrap().clone());
+        run(s, "template.apply", json!({ "inputs": inputs }))["derived"].clone()
+    };
+    // 30 m/s into the wide end are 120 m/s out of the narrow one: Mach 0.35
+    let derived = start(&mut s, json!({"speed": 30.0}));
+    let mach = derived["mach"].as_f64().unwrap_or_else(|| panic!("{derived}"));
+    assert!((mach - 0.353).abs() < 0.005, "{mach}");
+    assert!(told(&s, "bp.physics.compressibility").is_some());
+    // and so are as many cubic metres a second
+    let area = 0.5 * N as f64 * (std::f64::consts::TAU / N as f64).sin() * 0.01 * 0.01;
+    let derived = start(&mut s, json!({"flow": 30.0 * area}));
+    assert!((derived["mach"].as_f64().unwrap_or_else(|| panic!("{derived}")) / mach - 1.0).abs() < 1e-6, "{derived}");
+    start(&mut s, json!({"speed": 3.0}));
+    assert!(told(&s, "bp.physics.compressibility").is_none());
+
+    // a pressure gives the speed it can where the way is narrowest: 3 bar 434 m/s out of the narrow end, and no more there
+    // for the wide one before it; and how much flows is what the run is made for
+    let pressure = json!({"type": "total_pressure_inlet", "total_pressure": 3e5});
+    run(&mut s, "boundary.set", json!({"region": "Fluid volume", "name": "Inlet", "kind": pressure}));
+    let mach = |s: &mut Session| run(s, "case.get", json!({}))["derived"]["mach"].as_f64().unwrap();
+    assert!((mach(&mut s) - 1.275).abs() < 0.005, "{}", mach(&mut s));
+    let shocks = told(&s, "bp.physics.shock_waves").unwrap();
+    assert!(shocks.message.contains("Mach 1.28 (434 m/s in air at 15 °C)"), "{}", shocks.message);
+    assert_eq!((names(&s.case.reports), s.case.headline_report().unwrap().name.as_str()), (vec!["Volume flow".to_string(), "Pressure drop".into()], "Volume flow"));
+    // the density-based solver says the same, and there it is the mass that flows
+    let fix = shocks.fix.unwrap();
+    run(&mut s, &fix.command, fix.params);
+    assert!((mach(&mut s) - 1.275).abs() < 0.005, "{}", mach(&mut s));
+    assert_eq!(names(&s.case.reports)[0], "Mass flow");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
 #[test]
 fn lids_go_on_a_part_and_come_off_again() {
     let d = folder("lids");

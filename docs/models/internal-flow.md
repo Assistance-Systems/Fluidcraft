@@ -38,15 +38,25 @@ Either way, in one undo step this
 * replaces the drag and lift reports by the **pressure drop** from inlets to outlets, with its plot,
 * where the fluid can leave through several openings, reports how much goes through each (*Flow through
   Opening 2*, …). The answer then says how the flow divides: "5 % leaves through Opening 2 and 95 %
-  through Opening 3".
+  through Opening 3",
+* with heat on, reports how warm the fluid leaves (*Outlet temperature*, over all that flows out, and that of each
+  opening where there are several), and adds a picture of the temperature through the middle of the parts.
+
+The reports follow when you make an opening something else or switch heat on or off. One that you changed
+stays as it is, and one that you deleted stays away.
 
 The Output says what was done. The region's panel then lists the openings with their boundaries, the
 volume of the fluid, its wall area and its mean hydraulic diameter, and the geometry scene shows the
 fluid: its walls see-through, a blue arrow into each inlet and an orange one out of each outlet.
-Change an opening as any boundary: swap inlet and outlet (*Type*), make it a wall to close it, or have
-the inlet give a flow (*Volume flow inlet*, *Mass flow inlet*): it starts with what the speed brought.
-*Around the parts* takes you back; the lids stay until you take them off (right-click the part > *Take
+To change an opening, pick another type for it in that list, or right-click it in the geometry view >
+*Type of "Opening 2"*. It gets a boundary of its own then, and the others stay as they are. *Wall* closes
+it. *Around the parts* takes you back; the lids stay until you take them off (right-click the part > *Take
 the lids off*).
+
+An inlet can give a flow in place of a speed (*Volume flow inlet*, *Mass flow inlet*): it starts with what
+the speed brought. Where you know the pressure and not the flow, as at a compressor or a tank, make it a
+*Total-pressure inlet*. How much goes through is the answer then: the case gets the report *Volume flow*, or *Mass
+flow* of a gas that compresses, before the pressure drop, and the run goes on until that has settled.
 
 **With commands** (the API and the MCP server take the same):
 
@@ -66,6 +76,27 @@ openings (surface, boundary, middle, normal, area, hydraulic diameter), what com
 inlet (its speed, and the volume and the mass each second) and the size of the fluid. **In the case
 file** the region has `domain = { fluid = "inside" }`, and the part's lids are one of its
 `surface_ops`: `{ op = "close_openings", name = "Opening" }`.
+
+## Two flows that meet
+
+Hot water into a pipe through its branch, and how warm the two are where they leave:
+
+1. Start as above, with the speed in the pipe. The first opening is the inlet and the others are outlets.
+2. Select the physics and tick **Heat (energy equation)**. Its *Starting temperature* is also what comes in
+   through each inlet that has none of its own.
+3. Make the branch's opening an *Inlet (velocity)*. It begins with the speed of the inlet there is.
+4. Give it its own speed and **Temperature**.
+
+```json
+{"command": "energy.set", "physics": "Fluid", "energy": {"initial_temperature": 293.15}}
+{"command": "boundary.type", "region": "Fluid volume", "name": "Outlet", "surface": "Part/Opening 2", "type": "inlet"}
+{"command": "boundary.thermal", "region": "Fluid volume", "name": "Opening 2", "thermal": {"type": "temperature", "value": 333.15}}
+```
+
+The answer has the pressure drop and, after it, the temperature at the outlet. In a tee 50 mm wide with a
+branch of 30 mm and 1 m/s in through both, 20 °C and 60 °C leave at 30.5 °C at Draft; what comes in makes
+30.6 °C. As long as nothing in the case is warmer or colder than the rest the advice says that there is no heat to
+solve (`bp.heat.nothing_warmer`).
 
 ## What counts as fluid
 
@@ -108,13 +139,15 @@ both are the diameter of a round pipe, and twice the gap between two plates.
 | Row of the mesh | Automatic, inside the parts |
 |---|---|
 | Base size | D / 16; D / 8 at the fidelity Draft, D / 32 at Final |
-| Gap refinement | 8 cells across a passage narrower than that, and across every opening |
+| Gap refinement | 8 cells across a passage narrower than that, and across every opening; 4 at Draft, 16 at Final |
 | First layer thickness | from the target y+ and the friction of a smooth pipe at the opening where the flow is fastest: u_τ = U √(f / 8), with f = 64 / Re of a laminar flow or Petukhov's (0.790 ln Re − 1.64)⁻² |
 | Wake refinement | none |
 | New refinement zones | 0.5 D in radius |
 
 **When it stops.** At a [fidelity](../user-guide.md#a-run-from-start-to-answer) a steady run stops when
-the pressure drop stays within 1 % (Draft), 0.5 % (Standard) or 0.2 % (Final) over 100 iterations.
+the pressure drop stays within 1 % (Draft), 0.5 % (Standard) or 0.2 % (Final) over 100 iterations. The
+temperature at the outlet is not waited for. It has a plot of its own, and the table of reports says whether it
+has settled.
 
 **Laminar or turbulent.** The Reynolds number is that of the passages, Re = U D_o / ν at the opening
 where the flow is fastest. Flow in a pipe stays laminar below about 2300 and is turbulent above about

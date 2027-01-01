@@ -35,6 +35,9 @@
 //! laminar below 2300, where a disturbance in a pipe dies out (White, Fluid Mechanics, chapter 6),
 //! turbulent above.
 //!
+//! Where nothing blows, and the fluid rises along parts that make heat, it goes by the Rayleigh number on their height
+//! ([`rising_turbulence`]).
+//!
 //! It also gives the Mach number of a gas flow ([`gas_mach`]) and its range ([`MachRegime`]).
 //! The lattice Boltzmann solver and the pressure-based finite-volume solver with a constant
 //! density keep the density constant, which holds below Mach 0.3; the pressure-based solver
@@ -56,6 +59,13 @@ pub const RULE: &str = "physics.turbulence.regime";
 
 /// Stable id of the rule for the flow inside the parts ([`passage_turbulence`]).
 pub const PASSAGE_RULE: &str = "physics.turbulence.passage";
+
+/// Stable id of the rule for the fluid that only warmth moves ([`rising_turbulence`]).
+pub const RISING_RULE: &str = "physics.turbulence.rising";
+
+/// From about this Rayleigh number on, on the height of what is warm, the fluid that rises along it is turbulent (Incropera &
+/// DeWitt, chapter 9).
+pub const RISING_TURBULENT_FROM_RA: f64 = 1e9;
 
 /// Below this Reynolds number of the mean speed and the hydraulic diameter, the flow through a
 /// passage is laminar.
@@ -239,6 +249,27 @@ pub fn passage_turbulence(passage: Option<Passage>) -> Resolved<Turbulence> {
     )
 }
 
+/// The automatic turbulence model where nothing blows and the fluid rises along parts that make heat, as an explainable value
+/// (rule [`RISING_RULE`]), from the Rayleigh number on their height.
+pub fn rising_turbulence(rayleigh: f64) -> Resolved<Turbulence> {
+    let (model, how) = if rayleigh < RISING_TURBULENT_FROM_RA {
+        (
+            Turbulence::Laminar,
+            format!(
+                "laminar flow: what rises along the parts by their warmth has a Rayleigh number of {}, and stays laminar below {}",
+                sci(rayleigh),
+                sci(RISING_TURBULENT_FROM_RA)
+            ),
+        )
+    } else {
+        (
+            Turbulence::KOmegaSst,
+            format!("turbulent flow: what rises along the parts by their warmth has a Rayleigh number of {}, above {}", sci(rayleigh), sci(RISING_TURBULENT_FROM_RA)),
+        )
+    };
+    Resolved::auto(model, RISING_RULE, how, vec![Input::new("Rayleigh number (height of the parts)", sci(rayleigh))])
+}
+
 /// `x` as a whole percentage, at least 1 for a share above zero.
 fn percent(share: f64) -> u32 {
     let p = (100.0 * share).round() as u32;
@@ -308,6 +339,20 @@ pub fn gas_mach(speed: f64, density: f64) -> Option<f64> {
     }
 }
 
+/// The speed (m/s) that a difference in pressure (`drop`, Pa) gives a fluid of `density` (kg/m³) at most, when none of it
+/// is lost on the way. For a liquid it is Bernoulli's. A gas gets colder as it expands and so ends slower; it is taken as
+/// one of two-atom molecules, as air is, that leaves into the pressure of the air around us.
+pub fn speed_of_a_drop(drop: f64, density: f64) -> f64 {
+    const ATMOSPHERE: f64 = 101_325.0;
+    let drop = drop.max(0.0);
+    if !is_gas(density) {
+        return (2.0 * drop / density).sqrt();
+    }
+    // from rest: u² = 2 c_p (T₀ − T), with T / T₀ = (p / p₀)^((γ − 1) / γ) and γ = 1.4
+    let colder = (ATMOSPHERE / (ATMOSPHERE + drop)).powf(2.0 / 7.0);
+    (7.0 * ATMOSPHERE / density * (1.0 - colder)).sqrt()
+}
+
 /// The speed range a Mach number is in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -340,6 +385,20 @@ impl MachRegime {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_rises_by_its_warmth_is_laminar_until_it_is_high_or_hot_enough() {
+        // a plate 15 cm high, and a wall of 2 m
+        for (ra, model, says) in [
+            (1.7e7, Turbulence::Laminar, "laminar flow: what rises along the parts by their warmth has a Rayleigh number of 1.7e7, and stays laminar below 1e9"),
+            (3e10, Turbulence::KOmegaSst, "turbulent flow: what rises along the parts by their warmth has a Rayleigh number of 3e10, above 1e9"),
+        ] {
+            let r = rising_turbulence(ra);
+            assert_eq!(r.value, model);
+            let crate::resolved::Source::Auto { rule, formula, inputs } = &r.source else { panic!("{r:?}") };
+            assert_eq!((rule.as_str(), formula.as_str(), inputs.len()), (RISING_RULE, says, 1));
+        }
+    }
 
     #[test]
     fn transition_moves_forward_as_the_free_stream_turbulence_rises() {
@@ -446,5 +505,21 @@ mod tests {
         // water is a liquid: no Mach number
         assert!(gas_mach(400.0, 998.2).is_none());
         assert!(gas_mach(400.0, 0.0).is_none());
+    }
+
+    #[test]
+    fn a_pressure_gives_a_gas_less_speed_than_a_liquid() {
+        // water from 2 bar: 20 m/s
+        assert!((speed_of_a_drop(2e5, 1000.0) - 20.0).abs() < 1e-9);
+        // air from a small pressure goes by Bernoulli too
+        assert!((speed_of_a_drop(100.0, 1.225) / (200.0f64 / 1.225).sqrt() - 1.0).abs() < 1e-3);
+        // from 3 bar it is at Mach 1.552, where it is 194.5 K: 433.9 m/s, for Bernoulli's 700
+        let (p, t0, t) = (1.0 + 3e5 / 101_325.0, 288.15, |m: f64| 1.0 + 0.2 * m * m);
+        let mach = (5.0 * (f64::powf(p, 2.0 / 7.0) - 1.0)).sqrt();
+        let u = mach * (1.4 * 287.05 * t0 / t(mach)).sqrt();
+        assert!((mach - 1.552).abs() < 1e-3 && (speed_of_a_drop(3e5, 1.225) / u - 1.0).abs() < 1e-3, "{mach} {u} {}", speed_of_a_drop(3e5, 1.225));
+        // nothing flows against a pressure, and into nothing it reaches a limit
+        assert_eq!(speed_of_a_drop(-50.0, 1.2), 0.0);
+        assert!(speed_of_a_drop(1e12, 1.225) < 5.0f64.sqrt() * AIR_SOUND_SPEED * 1.001);
     }
 }

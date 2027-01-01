@@ -86,7 +86,7 @@ fn short(x: f64) -> String {
     if x.abs() >= 0.1 {
         format!("{x:.2}")
     } else {
-        format!("{x:.2e}")
+        crate::courant::short(x)
     }
 }
 

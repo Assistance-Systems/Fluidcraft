@@ -523,6 +523,8 @@ fn boundary(case: &Case, r: &Region, b: &Boundary, nb: bool) -> RunRow {
         }
         BoundaryKind::MassFlowInlet { mass_flow_rate, direction } => format!("{}, {} {}", w("inlet", "innløp"), written(*mass_flow_rate, "kg/s", num), way(direction)),
         BoundaryKind::VolumeFlowInlet { volume_flow_rate, direction } => format!("{}, {} {}", w("inlet", "innløp"), written(*volume_flow_rate, "m³/s", num), way(direction)),
+        // what comes in there gets its speed from the pressure that pushes it, as in a room where nothing blows
+        BoundaryKind::TotalPressureInlet { total_pressure: 0.0, direction: None, .. } => w("open to fluid at rest (total pressure 0 Pa)", "åpen mot fluid i ro (totaltrykk 0 Pa)"),
         BoundaryKind::TotalPressureInlet { total_pressure, direction, .. } => {
             format!("{}, {} {} {}", w("inlet", "innløp"), w("total pressure", "totaltrykk"), written(*total_pressure, "Pa", num), way(direction))
         }

@@ -7,6 +7,7 @@
 //! disagree. What a node cannot do stays in its menu, greyed, with the reason on hover; a key
 //! that asks for it says the reason in the status bar.
 
+use crate::setuptree::SetupNode;
 use crate::tree::{Command, NodeId};
 use eframe::egui::{self, RichText};
 use fluidcraft::case::{Case, Edit, Kind};
@@ -144,6 +145,17 @@ pub fn menu(ui: &mut egui::Ui, case: &Case, node: &NodeId, st: State, out: &mut 
     }
 }
 
+/// What comes first in the menu of `node` where its surface `surface` was clicked in a view: what that surface is, to change it
+/// and no other surface of its boundary. Then whose menu the rest is. Nothing where the boundary has that surface alone.
+pub fn surface_first(ui: &mut egui::Ui, case: &Case, node: &NodeId, surface: &str, st: State, out: &mut Vec<Command>) {
+    let NodeId::Setup(SetupNode::Boundary(r, b)) = node else { return };
+    let Some(one) = fluidcraft_api::nodeactions::surface_type(case, r, b, surface, st) else { return };
+    draw(ui, Some(node), &[one], out, &mut none);
+    ui.separator();
+    let n = case.setup.regions.by_name(r).and_then(|r| r.boundaries.by_name(b)).map_or(0, |b| b.surfaces.len());
+    ui.weak(format!("{b}, with its {n} surfaces"));
+}
+
 /// The menu of several nodes selected together: what applies to all of them.
 pub fn selection_actions(case: &Case, nodes: &[NodeId], st: State) -> Vec<NodeAction> {
     let paths: Vec<String> = nodes.iter().map(NodeId::path).collect();
@@ -268,6 +280,11 @@ mod tests {
 
     /// The texts of a menu as it is painted.
     fn painted(list: &[NodeAction]) -> Vec<String> {
+        painted_by(|ui, cmds| draw(ui, Some(&NodeId::Solver), list, cmds, &mut none))
+    }
+
+    /// The texts of what `menu` paints, which asks for nothing by itself.
+    fn painted_by(menu: impl Fn(&mut egui::Ui, &mut Vec<Command>)) -> Vec<String> {
         fn walk(s: &egui::Shape, out: &mut Vec<String>) {
             match s {
                 egui::Shape::Text(t) => out.push(t.galley.text().to_string()),
@@ -281,7 +298,7 @@ mod tests {
             let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 800.0))), ..Default::default() };
             let mut out = ctx.run_ui(input, |ui| {
                 let mut cmds = vec![];
-                draw(ui, Some(&NodeId::Solver), list, &mut cmds, &mut none);
+                menu(ui, &mut cmds);
                 assert!(cmds.is_empty());
             });
             text.clear();
@@ -289,6 +306,20 @@ mod tests {
             out.drop_without_applying_deltas();
         }
         text
+    }
+
+    /// A surface clicked in a view comes first in the menu, and then whose menu the rest is. A boundary with one surface has
+    /// only its own.
+    #[test]
+    fn the_menu_of_a_clicked_surface_begins_with_it() {
+        let case = Case::default();
+        let menu = |b: &str, surface: &str| {
+            let node = NodeId::Setup(SetupNode::Boundary("Tunnel".into(), b.into()));
+            painted_by(|ui, cmds| surface_first(ui, &case, &node, surface, State::default(), cmds))
+        };
+        let text = menu("Tunnel sides", "domain/z-");
+        assert!(text.iter().any(|t| t.contains("Type of \u{201c}\u{2212}Z\u{201d}")) && text.iter().any(|t| t == "Tunnel sides, with its 4 surfaces"), "{text:?}");
+        assert_eq!(menu("Inlet", "domain/x-"), Vec::<String>::new());
     }
 
     /// Every menu has the same order, with the keys beside the entries; what a node cannot do

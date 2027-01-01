@@ -210,6 +210,15 @@ pub fn boundary_taking<'a>(case: &'a Case, s: &str) -> Option<(&'a str, &'a flui
     case.setup.regions.iter().find_map(|r| r.boundaries.iter().find(|b| b.surfaces.iter().any(|x| x == s)).map(|b| (r.name.as_str(), b)))
 }
 
+/// The surface `hit` is, as the setup names it: a part's ("Hull/deck") or a side of the domain ("domain/x-").
+pub fn surface(hit: &Hit) -> Option<String> {
+    match hit {
+        Hit::Surface(s) => Some(s.clone()),
+        Hit::Side(k) => DOMAIN_SURFACES.get(*k).map(|d| d.to_string()),
+        Hit::Derived(_) => None,
+    }
+}
+
 /// The tree node of the part surface `s` belongs to.
 fn part_node_of(case: &Case, s: &str) -> Option<NodeId> {
     let of = |name: &str| s.strip_prefix(name).is_some_and(|rest| rest.starts_with('/'));

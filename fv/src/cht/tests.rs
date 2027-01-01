@@ -630,6 +630,22 @@ fn two_bodies_brought_together_meet_at_the_temperature_of_their_effusivities() {
     assert!((lost / crossed - 1.0).abs() < 1e-6 && (gained / crossed - 1.0).abs() < 1e-6, "{lost} J, {gained} J, {crossed} J");
 }
 
+/// A part that stands on a floor has the ends of the floor's prism layers on its foot, a dozen thin faces under each of the
+/// others. The cells inside it go by the faces that most of its surface has, and not by those.
+#[test]
+fn the_cells_of_a_solid_go_by_most_of_its_surface() {
+    let mut side = BlockMesh { grading: [1.0, 1.0, 200.0], ..BlockMesh::new([6, 1, 16], [0.0; 3], [0.03, 0.01, 0.01]) };
+    side.sides[2] = ("Chip/front".into(), side.sides[2].1);
+    let m = side.build().unwrap();
+    let size = case::face_size(&m, "Chip").unwrap();
+    assert!((3.0e-3..3.5e-3).contains(&size), "{size}");
+    // (one by one half of them are no wider than this)
+    let mut all: Vec<f64> = m.patch("Chip/front").unwrap().faces().map(|f| norm(m.face_areas()[f]).sqrt()).collect();
+    all.sort_by(f64::total_cmp);
+    assert!(all[all.len() / 2] < 1.3e-3, "{all:?}");
+    assert_eq!(case::face_size(&m, "Board"), None);
+}
+
 /// A plate with one fin, thinner than the cells that would do for the plate: the mesh for the heat inside has the fin,
 /// and where cells of your own are too large for it the run says so.
 #[test]

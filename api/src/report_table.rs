@@ -499,7 +499,8 @@ pub struct Found {
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Answer {
     /// What the flow is asked for ([`Case::flow_report`]), then the force behind it: the drag
-    /// coefficient and the drag force. Then how warm the solids are, or first of all when one of them
+    /// coefficient and the drag force; or how warm the fluid inside the parts leaves, beside the
+    /// pressure it loses. Then how warm the solids are, or first of all when one of them
     /// makes heat ([`Case::solid_temperatures`]): the first of these is [`Case::headline_report`].
     pub values: Vec<Found>,
     /// How far the solid that makes heat is over the flow that comes in ([`Over`]).
@@ -558,6 +559,7 @@ pub fn answer(case: &Case, rows: &[Row], going: bool, wrong: Option<&EnergySpot>
             names.extend(case.reports.iter().find(same).map(|r| r.name.as_str()));
         }
     }
+    names.extend(case.outlet_temperature().map(|r| r.name.as_str()));
     let warm = case.solid_temperatures();
     let hot = warm.iter().filter(|w| w.1).chain(warm.iter().filter(|w| !w.1)).take(TEMPERATURES).map(|w| w.0.name.as_str());
     let at = if warm.iter().any(|w| w.1) { 0 } else { names.len() };

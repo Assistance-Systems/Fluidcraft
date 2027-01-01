@@ -332,6 +332,11 @@ fn a_small_load_that_hardly_counts_leaves_a_settled_result_valid() {
     let pipe = Facts { passage: Some(fluidcraft_case::regime::Passage { speed: 1.0, nu: 1e-6, diameter: 0.05 }), ..f.clone() };
     let (_, text) = of(&advise(&pipe), "bp.convergence.residuals").unwrap();
     assert!(text.contains("but the answer has settled"), "{text}");
+    // nor of a part whose temperature is the answer
+    let warm = Settling { report: "Highest temperature of chip".into(), mean: 330.0, spread: 0.002, drift: 0.001, change: Some(37.0), ..drag.clone() };
+    let hot = Facts { run: Some(RunFacts { settled: vec![warm], ..f.run.clone().unwrap() }), ..f.clone() };
+    let (_, text) = of(&advise(&hot), "bp.convergence.residuals").unwrap();
+    assert!(text.contains("but the answer has settled"), "{text}");
     assert_eq!(verdict(&all, f.run.as_ref(), &f.study).stage, Stage::Valid);
     // swinging as little it says nothing about the flow, and moving by 1.4 % of the drag it counts
     f.run = Some(run(Settling { drift: 0.01, ..side(0.1) }));
@@ -736,6 +741,8 @@ fn heated(buoyancy: bool, t_hot: f64, speed: f64) -> Facts {
     let mut e = fluidcraft_case::setup::Energy::at(288.15);
     e.buoyancy = buoyancy;
     f.heat = Some(HeatFacts {
+        made_warmer: None,
+        let_in_for_nothing: None,
         physics: "Fluid".into(),
         energy: Some(e),
         g: Some(9.81),
@@ -748,8 +755,40 @@ fn heated(buoyancy: bool, t_hot: f64, speed: f64) -> Facts {
         speed,
         scalars_without_source: vec![],
         scalars: vec![],
+        even: false,
     });
     f
+}
+
+/// Heat that is solved with nothing in the case that is warmer or colder than the rest answers nothing.
+#[test]
+fn heat_with_the_same_temperature_everywhere_is_told() {
+    let mut f = heated(false, 288.15, 5.0);
+    let id = "bp.heat.nothing_warmer";
+    let told = |f: &Facts| advise(f).into_iter().find(|i| i.rule == id);
+    assert!(told(&f).is_none());
+    f.heat.as_mut().unwrap().even = true;
+    let i = told(&f).unwrap();
+    assert!(i.message.contains("stays at the 288.15 K it starts with"), "{}", i.message);
+    let fix = i.fix.unwrap();
+    assert_eq!((fix.label.as_str(), fix.command.as_str(), &fix.params), ("Switch heat off", "energy.set", &serde_json::json!({"physics": "Fluid", "energy": null})));
+    // the lattice leaves all heat out, which is told instead
+    f.solver = SolverKind::Lbm;
+    assert!(told(&f).is_none());
+}
+
+/// Where nothing blows, an outlet that lets fluid back in sets up a stream of its own.
+#[test]
+fn outlets_that_let_still_fluid_back_in_are_told() {
+    let mut f = heated(true, 308.15, 0.0);
+    let id = "bp.heat.open_sides";
+    let told = |f: &Facts| advise(f).into_iter().find(|i| i.rule == id);
+    assert!(told(&f).is_none());
+    f.heat.as_mut().unwrap().let_in_for_nothing = Some(("Tunnel".into(), vec!["Outlet".into(), "Tunnel sides".into()]));
+    let i = told(&f).unwrap();
+    assert!(i.severity == Severity::Warning && i.message.starts_with("nothing blows here, and \"Outlet\" and \"Tunnel sides\" let fluid back in for nothing: "), "{}", i.message);
+    let fix = i.fix.unwrap();
+    assert_eq!((fix.label.as_str(), fix.command.as_str(), &fix.params), ("Open all sides to fluid at rest", "region.open", &serde_json::json!({"region": "Tunnel"})));
 }
 
 #[test]
@@ -762,8 +801,19 @@ fn heat_rules_speak_where_the_physics_needs_them() {
     let f = heated(false, 308.15, 0.5);
     let i = advise(&f).into_iter().find(|i| i.rule == "bp.heat.buoyancy_off").unwrap();
     assert_eq!(i.fix.as_ref().unwrap().params["energy"]["buoyancy"], true);
+    assert!(i.message.starts_with("the flow is slow, 0.5 m/s, and temperatures 20 K apart set the fluid in motion by themselves: "), "{}", i.message);
     // at 20 m/s it does not
     assert!(!has(&heated(false, 308.15, 20.0), "bp.heat.buoyancy_off"));
+    // so it is for a part that makes heat, whose temperature is an estimate, and where gravity is off too
+    let made = |speed: f64, g: Option<f64>| {
+        let mut f = heated(false, 288.15, speed);
+        let h = f.heat.as_mut().unwrap();
+        (h.t_range, h.made_warmer, h.g, h.length) = (None, Some(30.0), g, 0.1);
+        f
+    };
+    let i = advise(&made(0.05, None)).into_iter().find(|i| i.rule == "bp.heat.buoyancy_off").unwrap();
+    assert!(i.severity == Severity::Warning && i.message.contains("what is about 30 K warmer rises through it by itself"), "{}", i.message);
+    assert!(has(&made(0.5, Some(9.81)), "bp.heat.buoyancy_off") && !has(&made(2.0, None), "bp.heat.buoyancy_off"));
     // natural convection in a 1 m room at 20 K: Ra ≈ 2e9, turbulent; laminar is flagged
     let mut f = heated(true, 308.15, 0.0);
     f.physics.as_mut().unwrap().turbulence = Turbulence::Laminar;
@@ -1691,7 +1741,7 @@ fn conducting_solids_get_biot_wall_law_time_and_unit_advice() {
     let biot = v.iter().find(|i| i.rule == "bp.cht.biot").unwrap();
     assert_eq!(biot.severity, Severity::Info);
     assert_eq!(biot.node.to_string(), "solids/Block");
-    assert!(biot.message.contains("2.50e-3") && biot.message.contains("8.10 min"), "{}", biot.message);
+    assert!(biot.message.contains("about 0.0025") && biot.message.contains("8.1 min"), "{}", biot.message);
     // steady, all y+, no run: nothing else about the solid
     assert!(v.iter().filter(|i| i.rule.starts_with("bp.cht.")).count() == 1, "{v:?}");
     // a poor conductor (k = 0.2, PVC-like) has Bi = 2.5: no lumped hint
@@ -1934,7 +1984,7 @@ fn multiphase_rules_follow_the_cells_across_a_layer_and_the_densities() {
     let i = advise(&layered(0.1, Some(0.05))).into_iter().find(|i| i.rule == "bp.multiphase.interface_resolution").unwrap();
     assert_eq!(i.severity, Severity::Warning);
     let i = advise(&layered(0.1, None)).into_iter().find(|i| i.rule == "bp.multiphase.interface_resolution").unwrap();
-    assert!(i.severity == Severity::Info && i.message.contains("2.00e-2 m or finer"), "{}", i.message);
+    assert!(i.severity == Severity::Info && i.message.contains("0.02 m or finer"), "{}", i.message);
     // mercury under water under air: 11 241 times as dense as the air
     let mut heavy = layered(0.3, Some(0.05));
     heavy.multiphase.as_mut().unwrap().fluids = vec![("Mercury".into(), 13534.0), ("Water".into(), 998.2), ("Air".into(), 1.204)];

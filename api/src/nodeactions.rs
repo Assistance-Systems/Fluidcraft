@@ -14,7 +14,7 @@
 use crate::Session;
 use fluidcraft::case::{converged_default, report_criterion, Case, Kind, MeshKind, PolySource, RansModel, Report, ReportKind, SceneKind, SolverMethod, StopCriterion, TimeScheme, XAxis};
 use fluidcraft::reports::{SampleStat, Window};
-use fluidcraft_case::setup::{Boundary, Launch, Phases, Setup, SetupKind};
+use fluidcraft_case::setup::{surface_label, Boundary, Launch, Phases, Setup, SetupKind};
 use serde::Serialize;
 use serde_json::{json, Value};
 
@@ -1430,6 +1430,18 @@ fn setup_object(case: &Case, path: &str, kind: SetupKind, name: &str, region: Op
                     ])
                     .locked(busy),
             );
+            if !inside {
+                let why = s.boundary_choices(name).into_iter().find(|c| c.value == "total_pressure_inlet").and_then(|c| c.why_not);
+                v.push(
+                    NodeAction::kind("Open all sides")
+                        .run("region.open", json!({ "region": name }))
+                        .hint(
+                            "For a warm part where nothing blows: air or water at rest comes in all round the part, and what rises leaves over it. Walls and symmetry planes stay",
+                        )
+                        .unless(why)
+                        .locked(busy),
+                );
+            }
         }
         SetupKind::Material => v.push(save_to_library(name)),
         SetupKind::Solid => v.extend(report_temperature(case, name, busy)),
@@ -1488,21 +1500,50 @@ fn mooring(case: &Case, b: &str, st: State) -> Vec<NodeAction> {
     v
 }
 
+/// The most surfaces a boundary's menu lists one by one.
+const ONE_BY_ONE: usize = 24;
+
+/// The types boundary `b` of region `r` can have, to pick one: of all of it, or of its surface `one` alone, which then gets a
+/// boundary of its own. A type starts from values that suit (its own last ones, another inlet's speed), and the status bar
+/// says where they came from; one that the region's physics cannot use is greyed out with the reason.
+fn types(s: &Setup, r: &str, b: &Boundary, one: Option<&str>) -> Vec<NodeAction> {
+    let current = boundary_type(b).key;
+    let choices = s.boundary_choices(r);
+    let why_not = |key: &str| choices.iter().find(|c| c.value == key).and_then(|c| c.why_not.clone());
+    let set = |key: &str| {
+        let mut p = json!({"region": r, "name": b.name, "type": key});
+        if let Some(one) = one {
+            p["surface"] = json!(one);
+        }
+        p
+    };
+    let shown = BOUNDARY_TYPES.iter().filter(|t| t.key != "other");
+    shown.map(|t| NodeAction::kind(t.label).run("boundary.type", set(t.key)).checked(t.key == current).unless(why_not(t.key).filter(|_| t.key != current))).collect()
+}
+
+/// The entry that changes what surface `surface` is, and no other surface of its boundary: for the menu where the surface
+/// itself was clicked. None where its boundary has no other surface, as the boundary's own Type does the same.
+pub fn surface_type(case: &Case, r: &str, b: &str, surface: &str, st: State) -> Option<NodeAction> {
+    let s = &case.setup;
+    let bd = s.regions.by_name(r)?.boundaries.by_name(b).filter(|b| b.surfaces.len() > 1 && b.surfaces.iter().any(|x| x == surface))?;
+    let hint = format!("It gets a boundary of its own, and the others of \"{b}\" stay as they are.");
+    Some(NodeAction::kind(format!("Type of \u{201c}{}\u{201d}", surface_label(surface))).items(types(s, r, bd, Some(surface))).hint(hint).locked(st.busy))
+}
+
 /// A boundary's type, splitting, combining, copying its conditions and its wave damping.
 fn boundary_items(s: &Setup, r: &str, b: &str, busy: bool) -> Vec<NodeAction> {
     let Some(region) = s.regions.by_name(r) else { return vec![] };
     let Some(bd) = region.boundaries.by_name(b) else { return vec![] };
     let mut v = vec![];
-    let current = boundary_type(bd).key;
-    // the new type starts from values that suit (its own last ones, another inlet's speed), and
-    // the status bar says where they came from
-    let types: Vec<NodeAction> = BOUNDARY_TYPES
-        .iter()
-        .filter(|t| t.key != "other")
-        .map(|t| NodeAction::kind(t.label).run("boundary.type", json!({"region": r, "name": b, "type": t.key})).checked(t.key == current))
-        .collect();
-    v.push(NodeAction::kind("Type").items(types).hint("What the boundary is: wall, inlet, outlet, …").locked(busy));
-    if bd.surfaces.len() > 1 {
+    let n = bd.surfaces.len();
+    let hint =
+        if n > 1 { format!("What the boundary is: wall, inlet, outlet, … All its {n} surfaces become it.") } else { "What the boundary is: wall, inlet, outlet, …".into() };
+    v.push(NodeAction::kind("Type").items(types(s, r, bd, None)).hint(hint).locked(busy));
+    if (2..=ONE_BY_ONE).contains(&n) {
+        let each = bd.surfaces.iter().map(|one| NodeAction::kind(surface_label(one)).items(types(s, r, bd, Some(one)))).collect();
+        v.push(NodeAction::kind("Type of one surface").items(each).hint("That surface gets a boundary of its own, and the others stay as they are.").locked(busy));
+    }
+    if n > 1 {
         v.push(
             NodeAction::kind(format!("Split by surface ({})", bd.surfaces.len()))
                 .run("boundary.split", json!({"region": r, "name": b}))

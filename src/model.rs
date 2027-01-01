@@ -138,7 +138,7 @@ pub fn template_list() -> Vec<(&'static str, &'static str)> {
         ("wind_comfort", "The wind round buildings, and how often it blows too hard for people on foot there (NEN 8100, Lawson). Inputs: the buildings (a map file or a model), the terrain, the wind of the place."),
         (
             "hot_part",
-            "A part that makes heat, cooled by the air or water that flows past it: how hot it gets. Inputs: part file, unit, material, heat, speed, temperature, fluid.",
+            "A part that makes heat, cooled by air or water that flows past it or stands still: how hot it gets. Inputs: part file, unit, material, heat, speed, temperature, fluid.",
         ),
         (
             "free_fall_lifeboat",
@@ -327,7 +327,8 @@ pub struct HotPart {
     /// The heat the part makes, W, spread evenly over its volume ([`HotPart::HEAT`] when left out).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub heat: Option<f64>,
-    /// How fast the air or water comes, m/s ([`HotPart::SPEED`] when left out).
+    /// How fast the air or water comes, m/s ([`HotPart::SPEED`] when left out). 0 where nothing blows:
+    /// the part's own warmth then sets the air or water round it in motion.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub speed: Option<f64>,
     /// Its temperature before it meets the part, K (293.15 K, 20 °C, when left out).
@@ -350,9 +351,14 @@ impl HotPart {
     /// than 3 m.
     pub const LARGEST: f64 = 3.0;
 
+    /// Whether nothing is to blow on the part.
+    pub fn is_still(&self) -> bool {
+        self.speed == Some(0.0)
+    }
+
     /// The tunnel the case starts as, before it has the part and its heat.
     pub fn tunnel(&self) -> WindTunnel {
-        WindTunnel { speed: Some(self.speed.unwrap_or(Self::SPEED)), fluid: self.fluid.clone(), ..WindTunnel::default() }
+        WindTunnel { speed: Some(self.speed.filter(|_| !self.is_still()).unwrap_or(Self::SPEED)), fluid: self.fluid.clone(), ..WindTunnel::default() }
     }
 }
 
@@ -660,28 +666,76 @@ fn flow_through(opening: &str, name: &str) -> Report {
     Report::new(&format!("Flow through {name}"), kind)
 }
 
-/// The opening that `r` is a report of [`starting_reports`] for.
-fn flows_through(r: &Report) -> Option<String> {
-    let ReportKind::Surface { parts, field_unit, .. } = &r.kind else { return None };
-    let [opening] = parts.as_slice() else { return None };
-    let as_it_came = |name: &str| {
-        let mut made = flow_through(opening, name);
-        if let ReportKind::Surface { field_unit: unit, .. } = &mut made.kind {
-            unit.clone_from(field_unit);
-        }
-        made == *r
-    };
-    (as_it_came(short_name(opening)) || as_it_came(opening)).then(|| opening.clone())
+/// Whether `r` is the report `made` as the case started with it. The unit of its field, and that of a temperature, are of the
+/// units you prefer, which may be others now.
+fn as_it_came(r: &Report, made: &Report) -> bool {
+    let mut r = r.clone();
+    if r.name == OUTLET_TEMPERATURE {
+        r.display_unit.clone_from(&made.display_unit);
+    }
+    r.per_surface == made.per_surface && reads_the_same(&r, made) && Report { kind: made.kind.clone(), ..r } == *made
 }
 
-/// The reports and plots a case starts with, but for its residuals: [`Case::from_tunnel`]'s for the
-/// flow around its parts, and those of a flow inside them. Where that leaves through several openings, `outlets`, how
-/// much goes through each is what most want to know.
-fn starting_reports(inside: bool, outlets: &[String]) -> (Vec<Report>, Vec<Monitor>) {
-    if !inside {
+/// Whether `r` still reads what `made` does, whatever you have set of how it is shown.
+fn reads_the_same(r: &Report, made: &Report) -> bool {
+    let mut kind = r.kind.clone();
+    if let (ReportKind::Surface { field_unit, .. }, ReportKind::Surface { field_unit: unit, .. }) = (&mut kind, &made.kind) {
+        field_unit.clone_from(unit);
+    }
+    kind == made.kind
+}
+
+/// What the reports a case starts with are chosen by ([`Case::fit_reports`]).
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct ReportsFor {
+    /// Whether the fluid of the first region is inside the parts.
+    pub inside: bool,
+    /// The surfaces it leaves through then, in the order of their boundaries.
+    pub outlets: Vec<String>,
+    /// Whether its heat is solved.
+    pub heat: bool,
+    /// What tells how much flows, when its inlets give a pressure and the flow is for the run to find
+    /// ([`Case::flow_by_pressure`]).
+    pub flow: Option<SurfaceStat>,
+    /// Whether nothing blows on the parts ([`Case::in_still_fluid`]): what the warm fluid that rises past them does to them
+    /// weighs next to nothing.
+    pub still: bool,
+}
+
+/// The name of the report of how warm the flow is where it leaves.
+pub const OUTLET_TEMPERATURE: &str = "Outlet temperature";
+
+/// How warm the flow is where it leaves through `outlets`: the average over what flows, and with several of them that of
+/// each. In °C, unless you have picked a unit for temperatures.
+fn outlet_temperature(outlets: &[String]) -> Report {
+    let kind = ReportKind::Surface {
+        statistic: SurfaceStat::MassFlowAverage,
+        field: fluidcraft_case::scene::FieldRef::new("Temperature"),
+        parts: outlets.to_vec(),
+        field_unit: String::new(),
+    };
+    let unit = fluidcraft_case::units::preferred_for(fluidcraft_case::units::Dim::TEMPERATURE).is_none().then(|| "°C".to_string());
+    Report { display_unit: unit, per_surface: outlets.len() > 1, ..Report::new(OUTLET_TEMPERATURE, kind) }
+}
+
+/// How much flows, as the `statistic` tells it: what leaves through all of `outlets`.
+fn whole_flow(statistic: SurfaceStat, outlets: &[String]) -> Report {
+    Report::new(statistic.label(), ReportKind::Surface { statistic, field: crate::reports::pressure(), parts: outlets.to_vec(), field_unit: String::new() })
+}
+
+/// The reports and plots a case starts with, but for its residuals: [`Case::from_tunnel`]'s for the flow around its parts, none
+/// where that is still, and for a flow inside them the pressure it loses. Before that comes how much flows when a pressure
+/// drives it, and how warm it leaves when its heat is solved; where it leaves through several openings how much goes through
+/// each comes last.
+fn starting_reports(f: &ReportsFor) -> (Vec<Report>, Vec<Monitor>) {
+    if !f.inside && f.still {
+        return (vec![], vec![]);
+    }
+    if !f.inside {
         let c = Case::from_tunnel(TunnelOpts::default());
         return (c.reports.0, c.monitors.0.into_iter().filter(|m| !m.residuals).collect());
     }
+    let outlets = if f.outlets.len() > 1 { &f.outlets[..] } else { &[] };
     let drop = ReportKind::PressureDrop { from: vec![], to: vec![], pressure: Default::default(), weighting: Default::default() };
     let (mut reports, mut plots) = (vec![Report::new("Pressure drop", drop)], vec![Monitor::of("Pressure drop monitor", &["Pressure drop"])]);
     if !outlets.is_empty() {
@@ -692,11 +746,21 @@ fn starting_reports(inside: bool, outlets: &[String]) -> (Vec<Report>, Vec<Monit
         reports.extend(through);
         plots.push(Monitor::of("Flow through the outlets", &names.iter().map(String::as_str).collect::<Vec<_>>()));
     }
+    if f.heat && !f.outlets.is_empty() {
+        reports.insert(0, outlet_temperature(&f.outlets));
+        plots.insert(0, Monitor::of(&format!("{OUTLET_TEMPERATURE} monitor"), &[OUTLET_TEMPERATURE]));
+    }
+    if let Some(stat) = f.flow.filter(|_| !f.outlets.is_empty()) {
+        let flow = whole_flow(stat, &f.outlets);
+        plots.insert(0, Monitor::of(&format!("{} monitor", flow.name), &[&flow.name]));
+        reports.insert(0, flow);
+    }
     (reports, plots)
 }
 
-const INLET: &str = "Inlet";
-const OUTLET: &str = "Outlet";
+/// The names of the boundaries that a wind tunnel, and the fluid inside parts, come in and leave through.
+pub const INLET: &str = "Inlet";
+pub const OUTLET: &str = "Outlet";
 const SYMMETRY: &str = "Symmetry";
 
 /// Make the wind tunnel's setup `s` the one of a fluid inside the parts: no box around them, an
@@ -928,6 +992,26 @@ impl Case {
         self.setup.regions.get(0).is_some_and(|r| r.domain.is_inside())
     }
 
+    /// Whether the fluid of the first region moves by its own warmth alone: it has heat and buoyancy, and nothing else drives
+    /// it. No side gives it a speed or a flow, the same pressure stands on all its openings, and no wall moves and no fan or
+    /// rotor turns in it.
+    pub fn in_still_fluid(&self) -> bool {
+        use fluidcraft_case::zones::ZoneModel;
+        let Some(r) = self.setup.regions.get(0) else { return false };
+        let rises = self.setup.physics.by_name(&r.physics).and_then(|p| p.energy.as_ref()).is_some_and(|e| e.buoyancy);
+        let opening = |b: &Boundary| match b.kind {
+            BoundaryKind::Outlet { pressure: p } | BoundaryKind::TotalPressureInlet { total_pressure: p, .. } => Some(p),
+            _ => None,
+        };
+        let drives = |b: &Boundary| match b.kind {
+            BoundaryKind::Inlet { speed, .. } => speed != 0.0 || b.mass_flow.is_some(),
+            _ => b.motion.is_some() || b.target_mass_flow.is_some() || (b.kind.lets_flow_in() && opening(b).is_none()),
+        };
+        let (least, most) = r.boundaries.iter().filter_map(opening).fold((f64::INFINITY, f64::NEG_INFINITY), |(a, z), p| (a.min(p), z.max(p)));
+        let turns = |m: &ZoneModel| !matches!(m, ZoneModel::Porous(_) | ZoneModel::Net(_) | ZoneModel::Vegetation(_));
+        rises && least >= most && !r.boundaries.iter().any(drives) && !r.zones.iter().any(|z| turns(&z.model))
+    }
+
     /// The fluid inside the parts, when it is there ([`Case::fluid_inside`]), or why it cannot be
     /// made.
     pub fn inside(&self) -> Option<Result<std::sync::Arc<crate::inside::Inside>, String>> {
@@ -940,54 +1024,97 @@ impl Case {
         boundaries.filter(|b| matches!(b.kind, BoundaryKind::Outlet { .. })).flat_map(|b| b.surfaces.iter().cloned()).collect()
     }
 
-    /// Bring the reports and plots a case starts with in step with where its fluid is: the forces
-    /// on the part for a flow around it, the pressure the flow loses on its way for one inside it, and
-    /// where that leaves through several openings how much goes through each.
-    /// Those of the other kind go while they are as the case started with them and nothing of yours
-    /// uses them. Returns what came and went, in words.
-    pub fn fit_reports(&mut self) -> Vec<String> {
+    /// What tells how much flows through the parts when that is for the run to find: every inlet gives a total pressure, and
+    /// none a speed or a flow. The mass of a gas that compresses, whose volume is another at each place, else the volume.
+    /// `None` when an inlet says how much comes in, or the fluid is not inside the parts.
+    pub fn flow_by_pressure(&self) -> Option<SurfaceStat> {
+        let r = self.setup.regions.get(0).filter(|r| r.domain.is_inside())?;
+        let inlets: Vec<_> = r.boundaries.iter().filter(|b| b.kind.lets_flow_in() && !b.surfaces.is_empty()).collect();
+        let driven = !inlets.is_empty() && inlets.iter().all(|b| matches!(b.kind, BoundaryKind::TotalPressureInlet { .. }));
+        let constant = self.setup.physics.by_name(&r.physics).is_none_or(|p| p.equation_of_state.is_constant_density());
+        driven.then_some(if constant { SurfaceStat::VolumeFlow } else { SurfaceStat::MassFlow })
+    }
+
+    /// What the reports this case starts with are chosen by.
+    pub(crate) fn reports_for(&self) -> ReportsFor {
         let inside = self.fluid_inside();
-        // (one outlet has what comes in, and those of several go with them)
-        let outlets = if inside { Some(self.outlets()).filter(|o| o.len() > 1).unwrap_or_default() } else { self.reports.iter().filter_map(flows_through).collect() };
-        let ((old, old_plots), (new, new_plots)) = (starting_reports(!inside, &outlets), starting_reports(inside, &outlets));
-        // the criterion that the fidelity gave a steady run watches one of them, and goes on to what
+        let outlets = if inside { self.outlets() } else { vec![] };
+        ReportsFor { inside, outlets, heat: inside && self.start_temperature().is_some(), flow: self.flow_by_pressure(), still: !inside && self.in_still_fluid() }
+    }
+
+    /// Bring the reports and plots a case starts with in step with its flow ([`ReportsFor`]), when that is another than the
+    /// last time: the forces on the part for a flow around it that something blows, the pressure the flow loses on its way for
+    /// one inside it, how much flows when a pressure drives it, how warm it leaves when its heat is solved, and where it leaves
+    /// through several openings how much goes through each.
+    /// Those that no longer fit go while they are as the case started with them and nothing of yours uses them, and those of
+    /// the openings follow them. One you took away stays away.
+    pub fn fit_reports(&mut self) {
+        let now = self.reports_for();
+        let Some(was) = std::mem::replace(&mut self.reports_synced, Memo(Some(now.clone()))).0.filter(|w| *w != now) else { return };
+        let ((old, old_plots), (new, new_plots)) = (starting_reports(&was), starting_reports(&now));
+        let stays = |name: &str| new.iter().any(|r| r.name == name);
+        // the criterion that the fidelity gave a steady run watches one that goes, and goes on to what
         // the run is made for now
         let level = crate::preflight::steady_level(self);
         let watches = |c: &StopCriterion| {
-            let one_of_them = matches!(&c.kind, StopKind::Asymptotic { report, .. } if old.iter().any(|r| r.name == *report));
+            let one_of_them = matches!(&c.kind, StopKind::Asymptotic { report, .. } if !stays(report) && old.iter().any(|r| r.name == *report));
             one_of_them && level.is_some_and(|l| crate::preflight::made_by(l, c))
         };
         let had = self.stopping.len();
         self.stopping.0.retain(|c| !watches(c));
         let watched = self.stopping.len() < had;
-        let mut gone = vec![];
         for r in &old {
-            let Some(i) = self.reports.find(&r.name).filter(|&i| self.reports.0[i] == *r && !self.report_is_used(i, &old_plots)) else { continue };
-            self.reports.remove(i);
-            gone.push(r.name.clone());
+            let Some(i) = self.reports.find(&r.name) else { continue };
+            match new.iter().find(|n| n.name == r.name) {
+                // the same number of other openings
+                Some(n) if reads_the_same(&self.reports.0[i], r) => {
+                    let mine = &mut self.reports.0[i];
+                    if let (ReportKind::Surface { parts, .. }, ReportKind::Surface { parts: to, .. }) = (&mut mine.kind, &n.kind) {
+                        parts.clone_from(to);
+                        mine.per_surface = n.per_surface;
+                    }
+                }
+                None if as_it_came(&self.reports.0[i], r) && !self.report_is_used(i, &old_plots) => {
+                    self.reports.remove(i);
+                }
+                _ => {}
+            }
+        }
+        // (a part with another name has its openings' reports already, which followed it)
+        let had = |name: &str| old.iter().any(|r| r.name == name);
+        for (k, r) in new.iter().enumerate() {
+            if !had(&r.name) && !self.reports.iter().any(|x| x.name == r.name || reads_the_same(x, r)) {
+                self.reports.0.insert(k.min(self.reports.len()), r.clone());
+            }
         }
         let reports = &self.reports;
         for m in self.monitors.0.iter_mut().filter(|m| old_plots.contains(m)) {
+            if let Some(n) = new_plots.iter().find(|n| n.name == m.name && n.reports.iter().all(|r| reports.find(r).is_some())) {
+                m.reports.clone_from(&n.reports);
+            }
             m.reports.retain(|r| reports.find(r).is_some());
         }
         self.monitors.0.retain(|m| !m.reports.is_empty() || !old_plots.iter().any(|o| Monitor { reports: vec![], ..o.clone() } == *m));
-        let mut came = vec![];
-        for (k, r) in new.into_iter().enumerate().filter(|(_, r)| self.reports.find(&r.name).is_none()).collect::<Vec<_>>() {
-            came.push(r.name.clone());
-            self.reports.0.insert(k.min(self.reports.len()), r);
-        }
-        for (k, m) in new_plots.into_iter().enumerate().filter(|(_, m)| self.monitors.find(&m.name).is_none()).collect::<Vec<_>>() {
+        let had = |name: &str| old_plots.iter().any(|m| m.name == name);
+        for (k, m) in new_plots.into_iter().enumerate().filter(|(_, m)| !had(&m.name) && self.monitors.find(&m.name).is_none()).collect::<Vec<_>>() {
             self.monitors.0.insert(k.min(self.monitors.len()), m);
         }
         if let Some(l) = level.filter(|_| watched) {
             crate::preflight::watch_the_answer(self, l);
         }
-        let list = |n: &[String]| (if n.len() == 1 { "report " } else { "reports " }).to_string() + &n.iter().map(|n| format!("\"{n}\"")).collect::<Vec<_>>().join(", ");
+    }
+
+    /// What came to the reports and what went since they were `was`, in words; None when neither did.
+    pub fn reports_moved(&self, was: &[Report]) -> Option<String> {
+        let in_it = |all: &[Report], r: &Report| all.iter().any(|x| x.name == r.name);
+        let names = |from: &[Report], not_in: &[Report]| from.iter().filter(|r| !in_it(not_in, r)).map(|r| format!("\"{}\"", r.name)).collect::<Vec<_>>();
+        let (came, gone) = (names(&self.reports.0, was), names(was, &self.reports.0));
+        let list = |n: &[String]| (if n.len() == 1 { "report " } else { "reports " }).to_string() + &n.join(", ");
         match (came.is_empty(), gone.is_empty()) {
-            (true, true) => vec![],
-            (false, true) => vec![format!("{} added", list(&came))],
-            (true, false) => vec![format!("{} removed", list(&gone))],
-            (false, false) => vec![format!("{} in place of {}", list(&came), list(&gone))],
+            (true, true) => None,
+            (false, true) => Some(format!("{} added", list(&came))),
+            (true, false) => Some(format!("{} removed", list(&gone))),
+            (false, false) => Some(format!("{} in place of {}", list(&came), list(&gone))),
         }
     }
 
@@ -1172,6 +1299,15 @@ impl Case {
         // (six digits: the area is a sum over many small triangles)
         let speed = format!("{:.5e}", volume / area).parse().unwrap_or(volume / area);
         Some(Inflow { area, speed, volume, mass: volume * density })
+    }
+
+    /// What of [`Case::inflow`] comes in through `surface`, one of those of inlet `b`: its share by its area.
+    pub fn inflow_through(&self, b: &Boundary, surface: &str) -> Option<Inflow> {
+        let whole = self.inflow(b)?;
+        let made = self.inside()?.ok()?;
+        let area: f64 = made.pieces.iter().filter(|p| p.name == surface).map(|p| p.area).sum();
+        let share = area / whole.area;
+        (area > 0.0).then_some(Inflow { area, speed: whole.speed, volume: share * whole.volume, mass: share * whole.mass })
     }
 
     /// Set the wind tunnel's free-stream speed: the tunnel's and its main inlet's, also when you
@@ -1470,6 +1606,7 @@ impl Case {
         let c = self.follow_the_tunnel(always);
         self.setup.fill_in_turbulence();
         self.inlet_synced = Memo(self.main_inlet_speed());
+        self.fit_reports();
         self.criterion_follows_the_answer();
         self.reports_follow_the_flow();
         c
@@ -1855,7 +1992,7 @@ pub fn poly_mesh(
 mod tests {
     use super::*;
     use crate::case::Edit;
-    use fluidcraft_case::setup::{BoundaryKind, SetupEdit};
+    use fluidcraft_case::setup::{BoundaryKind, BoundaryType, SetupEdit};
 
     #[test]
     fn tunnel_settings_flow_into_the_setup() {
@@ -2249,6 +2386,137 @@ mod tests {
         let mut back = Case::from_toml(&named.to_toml().unwrap()).unwrap();
         assert_eq!(back.sync_setup_parts(), Vec::<String>::new());
         assert_eq!(boundaries(&back), boundaries(&named));
+    }
+
+    /// The reports and plots a case starts with follow where its flow leaves and whether its heat is solved. Those you changed
+    /// stay, and one you took away stays away.
+    #[test]
+    fn the_starting_reports_follow_the_outlets_and_the_heat() {
+        let d = crate::inside::tests::folder("model_reports");
+        let pipes = vec![closed_pipe(&d, "Pipe A", 0.0), closed_pipe(&d, "Pipe B", 2.0)];
+        let mut c = Case::starting(TunnelOpts { speed: 2.0, parts: pipes, ..TunnelOpts::default() });
+        c.sync_setup_parts();
+        put_fluid(&mut c, Domain::inside());
+        // (by itself only the first of the four openings is an inlet)
+        let let_in = |c: &mut Case, surface: &str| {
+            let (region, name, surface) = ("Tunnel".into(), "Outlet".into(), Some(surface.into()));
+            c.setup.apply(SetupEdit::SetBoundaryType { region, name, surface, to: BoundaryType::Inlet, case_speed: None, brings: None }).unwrap();
+            c.sync_setup();
+        };
+        let_in(&mut c, "Pipe B/Opening 1");
+        let reports = |c: &Case| c.reports.iter().map(|r| r.name.clone()).collect::<Vec<_>>();
+        let plots = |c: &Case| c.monitors.iter().filter(|m| !m.residuals).map(|m| m.name.clone()).collect::<Vec<_>>();
+        let openings = |c: &Case, name: &str| match &c.reports.by_name(name).unwrap().kind {
+            ReportKind::Surface { parts, .. } => parts.clone(),
+            k => panic!("{k:?}"),
+        };
+        let heat = |c: &mut Case, on: bool| {
+            let energy = on.then(|| fluidcraft_case::setup::Energy::at(293.15));
+            c.setup.apply(SetupEdit::SetEnergy { physics: "Fluid".into(), energy }).unwrap();
+            c.sync_setup();
+        };
+        let was = c.reports.0.clone();
+        assert_eq!(c.reports_moved(&was), None);
+        let through = ["Flow through Pipe A/Opening 2", "Flow through Pipe B/Opening 2"];
+        assert_eq!(reports(&c), ["Pressure drop", through[0], through[1]]);
+
+        // with heat how warm each of them leaves comes first, and the answer stays the pressure drop
+        heat(&mut c, true);
+        assert_eq!(reports(&c), [OUTLET_TEMPERATURE, "Pressure drop", through[0], through[1]]);
+        assert_eq!(plots(&c), ["Outlet temperature monitor", "Pressure drop monitor", "Flow through the outlets"]);
+        assert_eq!(openings(&c, OUTLET_TEMPERATURE), ["Pipe A/Opening 2", "Pipe B/Opening 2"]);
+        assert!(c.reports.by_name(OUTLET_TEMPERATURE).unwrap().per_surface && c.outlet_temperature().is_some());
+        assert_eq!(c.headline_report().unwrap().name, "Pressure drop");
+        assert_eq!(c.reports_moved(&was).as_deref(), Some("report \"Outlet temperature\" added"));
+
+        // one of the outlets made an inlet: what is left is one, and how much leaves through it is what comes in
+        let was = c.reports.0.clone();
+        let_in(&mut c, "Pipe B/Opening 2");
+        assert_eq!(reports(&c), [OUTLET_TEMPERATURE, "Pressure drop"]);
+        assert_eq!(plots(&c), ["Outlet temperature monitor", "Pressure drop monitor"]);
+        assert_eq!(openings(&c, OUTLET_TEMPERATURE), ["Pipe A/Opening 2"]);
+        assert!(!c.reports.by_name(OUTLET_TEMPERATURE).unwrap().per_surface);
+        assert_eq!(c.reports_moved(&was), Some(format!("reports \"{}\", \"{}\" removed", through[0], through[1])));
+
+        // it goes with the heat, but not once you have changed it
+        heat(&mut c, false);
+        assert_eq!((reports(&c), plots(&c)), (vec!["Pressure drop".to_string()], vec!["Pressure drop monitor".to_string()]));
+        heat(&mut c, true);
+        assert_eq!(c.reports.by_name(OUTLET_TEMPERATURE).unwrap().display_unit.as_deref(), Some("°C"));
+        c.reports.get_mut(0).unwrap().group = Some("Mine".into());
+        heat(&mut c, false);
+        assert_eq!(reports(&c), [OUTLET_TEMPERATURE, "Pressure drop"]);
+
+        // one you took away stays away, until there is a reason for it again
+        c.reports.remove(0);
+        c.monitors.0.retain(|m| m.name != "Outlet temperature monitor");
+        heat(&mut c, true);
+        assert_eq!(reports(&c)[0], OUTLET_TEMPERATURE);
+        c.reports.remove(0);
+        c.sync_setup();
+        let mut back = Case::from_toml(&c.to_toml().unwrap()).unwrap();
+        back.sync_setup();
+        assert!(reports(&c) == ["Pressure drop"] && reports(&back) == ["Pressure drop"], "{:?}", reports(&back));
+    }
+
+    /// Warmth alone moves the fluid where no side gives it a speed or a flow, and the same pressure stands on all that are open.
+    #[test]
+    fn the_fluid_is_still_where_warmth_alone_moves_it() {
+        use fluidcraft_case::thermal::Energy;
+        let mut c = Case::starting(TunnelOpts { speed: 2.0, ..TunnelOpts::default() });
+        c.sync_setup_parts();
+        let of = |c: &mut Case, name: &str, kind: BoundaryKind| {
+            c.setup.apply(SetupEdit::SetBoundary { region: "Tunnel".into(), name: name.into(), kind: Some(kind), surfaces: None, damping: None }).unwrap();
+            c.in_still_fluid()
+        };
+        c.setup.physics.get_mut(0).unwrap().energy = Some(Energy { buoyancy: true, ..Energy::at(293.15) });
+        assert!(!c.in_still_fluid(), "the tunnel's inlet blows");
+        assert!(of(&mut c, "Inlet", BoundaryKind::inlet(0.0, [1.0, 0.0, 0.0])));
+        let rest = |p: f64| BoundaryKind::TotalPressureInlet { total_pressure: p, direction: None, temperature: None };
+        assert!(of(&mut c, "Inlet", rest(0.0)));
+        assert!(!of(&mut c, "Inlet", rest(5.0)) && !of(&mut c, "Inlet", rest(-5.0)), "a pressure drives it, or draws it");
+        assert!(of(&mut c, "Outlet", BoundaryKind::Outlet { pressure: -5.0 }), "the same on both");
+        c.setup.regions.get_mut(0).unwrap().boundaries.0[1].target_mass_flow = Some(0.1);
+        assert!(!c.in_still_fluid(), "a fan draws it out");
+        c.setup.regions.get_mut(0).unwrap().boundaries.0[1].target_mass_flow = None;
+        c.setup.physics.get_mut(0).unwrap().energy.as_mut().unwrap().buoyancy = false;
+        assert!(!c.in_still_fluid(), "without buoyancy nothing moves it");
+    }
+
+    /// When you give a pressure, how much flows is the answer, and the run goes on until that has settled.
+    #[test]
+    fn a_flow_that_a_pressure_drives_is_reported() {
+        let d = crate::inside::tests::folder("model_driven");
+        let mut c = Case::starting(TunnelOpts { speed: 2.0, parts: vec![closed_pipe(&d, "Pipe", 0.0)], ..TunnelOpts::default() });
+        c.sync_setup_parts();
+        put_fluid(&mut c, Domain::inside());
+        crate::preflight::set_level(&mut c, crate::preflight::Level::Draft).unwrap();
+        let reports = |c: &Case| c.reports.iter().map(|r| r.name.clone()).collect::<Vec<_>>();
+        let watched = |c: &Case| c.stopping.iter().find_map(|s| if let StopKind::Asymptotic { report, .. } = &s.kind { Some(report.clone()) } else { None });
+        let inlet = |c: &mut Case, kind: BoundaryKind| {
+            c.setup.apply(SetupEdit::SetBoundary { region: "Tunnel".into(), name: "Inlet".into(), kind: Some(kind), surfaces: None, damping: None }).unwrap();
+            c.sync_setup();
+        };
+        assert_eq!((reports(&c), watched(&c).as_deref()), (vec!["Pressure drop".to_string()], Some("Pressure drop")));
+
+        let pressure = BoundaryKind::TotalPressureInlet { total_pressure: 5000.0, direction: None, temperature: None };
+        inlet(&mut c, pressure.clone());
+        assert_eq!(reports(&c), ["Volume flow", "Pressure drop"]);
+        assert_eq!((c.headline_report().unwrap().name.as_str(), watched(&c).as_deref()), ("Volume flow", Some("Volume flow")));
+        assert_eq!(c.monitors.iter().find(|m| !m.residuals).unwrap().name, "Volume flow monitor");
+
+        // of a gas that compresses it is the mass: its volume is another at each place
+        c.setup.physics.get_mut(0).unwrap().equation_of_state = fluidcraft_case::setup::EquationOfState::air();
+        c.sync_setup();
+        assert_eq!((reports(&c), watched(&c).as_deref()), (vec!["Mass flow".to_string(), "Pressure drop".into()], Some("Mass flow")));
+
+        // with a speed given it is no answer any more (and such a gas has its heat solved, so how warm it leaves is told too)
+        inlet(&mut c, BoundaryKind::inlet(2.0, [1.0, 0.0, 0.0]));
+        assert_eq!((reports(&c), watched(&c).as_deref()), (vec![OUTLET_TEMPERATURE.to_string(), "Pressure drop".into()], Some("Pressure drop")));
+        // and without its report the drop in pressure leads
+        inlet(&mut c, pressure);
+        c.reports.remove(0);
+        assert_eq!(c.headline_report().unwrap().name, "Pressure drop");
     }
 
     #[test]

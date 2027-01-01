@@ -74,6 +74,7 @@ pub mod surface_reports;
 pub mod tables;
 pub mod values;
 pub mod ventilation;
+mod warmth;
 pub mod wind_comfort;
 pub mod wind_points;
 pub mod xyplot;

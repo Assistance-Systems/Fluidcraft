@@ -7,8 +7,9 @@ use fluidcraft::case::{Case, ReportKind, Severity, StopKind};
 use fluidcraft::model::WindOnBuilding;
 use fluidcraft_api::changes::{between, Shape};
 use fluidcraft_api::{execute, study, Session};
+use fluidcraft_case::resolved::Source;
 use fluidcraft_case::roughness::WallRoughness;
-use fluidcraft_case::setup::{BoundaryKind, Domain, HeatSource};
+use fluidcraft_case::setup::{AxisDirection, BoundaryKind, Domain, HeatSource, Turbulence, STANDARD_GRAVITY};
 use fluidcraft_report::study::{Design, Parameter};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
@@ -97,6 +98,7 @@ fn a_ready_made_start_leaves_nothing_to_put_right() {
         (json!({"template": "wind_tunnel", "part": part, "ground": true}), vec!["bp.boundary.wind_profile", "bp.reports.split_parts"]),
         (json!({"template": "wind_on_building", "part": part}), vec!["bp.reports.split_parts"]),
         (json!({"template": "hot_part", "part": part}), vec![]),
+        (json!({"template": "hot_part", "part": part, "speed": 0}), vec![]),
     ] {
         let mut s = Session::default();
         run(&mut s, "template.apply", json!({ "inputs": inputs }));
@@ -241,6 +243,104 @@ fn a_hot_part_makes_its_heat_and_the_run_waits_for_its_temperature() {
     let plot = s.case.monitors.get(0).unwrap();
     assert_eq!((plot.name.as_str(), &plot.reports[..]), ("Temperature monitor", &["Highest temperature of sink".to_string()][..]));
     assert_eq!(against(&s), Vec::<String>::new());
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// Nothing blows on a part that cools in still air: the box round it is open, the air rises by the part's warmth, and what that
+/// weighs on the part is no answer.
+#[test]
+fn a_hot_part_cools_in_still_air() {
+    let (dir, file) = block("plate", [10.0, 150.0, 150.0]);
+    let mut s = Session::default();
+    let made = run(&mut s, "template.apply", json!({"inputs": {"template": "hot_part", "part": file, "speed": 0}}));
+    let stands = "plate is 0.01 m along X, 0.15 m along Y and 0.15 m high, along Z; nothing blows, and what its warmth sets in motion rises along +Z and leaves through the top of the box: turn the part when it should stand another way";
+    assert_eq!(made["notes"][1], stands);
+    let physics = |s: &Session| s.case.setup.physics.get(0).unwrap().clone();
+    let p = physics(&s);
+    assert!(p.gravity == Some(STANDARD_GRAVITY) && p.energy.as_ref().is_some_and(|e| e.buoyancy), "{p:?}");
+    let kinds = |s: &Session| s.case.setup.regions.get(0).unwrap().boundaries.iter().map(|b| (b.name.clone(), b.kind.type_of().id(), b.surfaces.len())).collect::<Vec<_>>();
+    let open = [("Open sides".to_string(), "total_pressure_inlet", 5), ("Open top".into(), "outlet", 1), ("Part surface".into(), "wall", 1)];
+    assert_eq!(kinds(&s), open);
+    let names = |s: &Session| (s.case.reports.iter().map(|r| r.name.clone()).collect::<Vec<_>>(), s.case.monitors.iter().map(|m| m.name.clone()).collect::<Vec<_>>());
+    let (reports, plots) = names(&s);
+    assert_eq!(reports, ["Highest temperature of plate"]);
+    assert!(plots[0] == "Temperature monitor" && !plots.iter().any(|n| n.contains("Drag") || n.contains("Force")), "{plots:?}");
+    assert_eq!(s.case.headline_report().map(|r| r.name.as_str()), Some("Highest temperature of plate"));
+    // the run shows how warm the air is in the section that it rises in
+    let shown = |s: &Session| fluidcraft_api::scenes::live_scene(&s.case, s.part.as_ref().map(|p| p.size)).unwrap().name.clone();
+    assert_eq!(shown(&s), "Temperature, Y section");
+
+    // the air gets to some 0.4 m/s, upwards, and stays laminar along so low a part
+    assert!((0.3..0.5).contains(&s.case.tunnel.speed), "{} m/s", s.case.tunnel.speed);
+    let rule = |s: &Session| match &physics(s).turbulence_choice.unwrap().source {
+        Source::Auto { rule, .. } => rule.clone(),
+        Source::User => "yours".into(),
+    };
+    assert_eq!((p.turbulence, rule(&s).as_str()), (Turbulence::Laminar, "physics.turbulence.rising"));
+    let plan = fluidcraft_api::fv::automated_plan(&s.case).unwrap();
+    assert_eq!(plan.wake.direction.value, AxisDirection::PlusZ);
+    // in still air a part loses about as much by radiation as to the air, and a run leaves that out: this alone is told
+    let told = against(&s);
+    assert!(
+        matches!(&told[..], [one] if one.starts_with("bp.cht.radiation_left_out: the flow alone would leave solid \"plate\" at about 328 K, but it also radiates")),
+        "{told:?}"
+    );
+
+    // a heater as high as a man, and it does not
+    let (tall, heater) = block("heater", [0.1, 1.0, 1.8]);
+    let mut t = Session::default();
+    run(&mut t, "template.apply", json!({"inputs": {"template": "hot_part", "part": heater, "speed": 0, "heat": 1000}}));
+    assert_eq!((physics(&t).turbulence, rule(&t).as_str()), (Turbulence::KOmegaSst, "physics.turbulence.rising"));
+
+    // an outlet that lets air back in gives it a speed for nothing, and a stream of its own grows: the advice says so, and its
+    // button opens the box as it was
+    let asked = |s: &Session| s.issues().into_iter().find(|i| i.rule == "bp.heat.open_sides");
+    assert!(asked(&s).is_none());
+    run(&mut s, "boundary.type", json!({"region": "Tunnel", "name": "Open sides", "type": "outlet"}));
+    let i = asked(&s).expect("the advice");
+    assert!(i.message.starts_with("nothing blows here, and \"Open sides\" lets fluid back in for nothing: "), "{}", i.message);
+    let fix = i.fix.unwrap();
+    run(&mut s, &fix.command, fix.params);
+    assert_eq!(kinds(&s), open);
+    assert!(asked(&s).is_none());
+
+    // a fan is set before one side: it blows again, and so the part has a drag
+    run(&mut s, "boundary.type", json!({"region": "Tunnel", "name": "Open sides", "surface": "domain/x-", "type": "inlet"}));
+    let (reports, _) = names(&s);
+    assert!(reports.contains(&"Drag coefficient".to_string()) && reports.contains(&"Highest temperature of plate".to_string()), "{reports:?}");
+    assert_eq!((rule(&s).as_str(), shown(&s).as_str()), ("physics.turbulence.regime", "Temperature on plate"));
+    for d in [dir, tall] {
+        std::fs::remove_dir_all(&d).ok();
+    }
+}
+
+/// Warm fluid rises only where there is gravity, so buoyancy brings that with it, and says so. In a flow as slow as a draught the
+/// advice asks for it.
+#[test]
+fn buoyancy_brings_gravity_with_it() {
+    let (dir, file) = block("plate", [10.0, 150.0, 150.0]);
+    let mut s = Session::default();
+    run(&mut s, "template.apply", json!({"inputs": {"template": "hot_part", "part": file, "speed": 0.05}}));
+    let asked = |s: &Session| s.issues().into_iter().find(|i| i.rule == "bp.heat.buoyancy_off");
+    let i = asked(&s).expect("the advice");
+    assert!(i.message.contains("the flow is slow, 0.05 m/s, and what is about ") && i.message.contains(" K warmer rises through it by itself"), "{}", i.message);
+    let fix = i.fix.unwrap();
+    let done = run(&mut s, &fix.command, fix.params);
+    assert_eq!(done["changes"], json!([{"field": "gravity", "value": "9.81 m/s² down", "reason": "warm fluid rises only where there is gravity"}]));
+    let p = s.case.setup.physics.get(0).unwrap();
+    assert!(p.gravity == Some(STANDARD_GRAVITY) && p.energy.as_ref().is_some_and(|e| e.buoyancy) && asked(&s).is_none());
+    assert!(against(&s).iter().all(|t| t.starts_with("bp.cht.radiation_left_out: ")), "{:?}", against(&s));
+
+    // a gravity of your own stays, and one that you take away after stays away
+    run(&mut s, "physics.set", json!({"name": "Fluid", "gravity": [0.0, 9.0, 0.0]}));
+    let on = |t: f64| json!({"physics": "Fluid", "energy": {"initial_temperature": t, "buoyancy": true}});
+    assert!(run(&mut s, "energy.set", on(300.0))["changes"].as_array().is_none_or(|c| c.is_empty()));
+    assert_eq!(s.case.setup.physics.get(0).unwrap().gravity, Some([0.0, 9.0, 0.0]));
+
+    // a fan's stream blows it away
+    let mut s = Session::default();
+    run(&mut s, "template.apply", json!({"inputs": {"template": "hot_part", "part": file, "speed": 5.0}}));
+    assert!(asked(&s).is_none());
     std::fs::remove_dir_all(&dir).ok();
 }
 

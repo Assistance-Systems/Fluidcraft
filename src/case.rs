@@ -2843,6 +2843,10 @@ pub struct Case {
     /// brought in step: when it is another now, the criterion on it follows.
     #[doc(hidden)]
     pub answer_synced: crate::model::Memo<String>,
+    /// What the case's own reports were chosen by when they were last brought in step with its flow
+    /// ([`Case::fit_reports`]).
+    #[doc(hidden)]
+    pub reports_synced: crate::model::Memo<crate::model::ReportsFor>,
     /// The directions of the standard force reports ([`Case::standard_directions`]) when the setup was last
     /// brought in step: when they are others now, the flow of a 2D case was turned, and the reports follow.
     #[doc(hidden)]
@@ -2993,6 +2997,7 @@ impl Case {
             template_inputs: crate::model::template_inputs(&o),
             inlet_synced: crate::model::Memo(Some(o.speed)),
             answer_synced: crate::model::Memo(Some("Drag coefficient".into())),
+            reports_synced: crate::model::Memo(Some(crate::model::ReportsFor::default())),
             directions_synced: Default::default(),
             tunnel: o,
             accepted: vec![],
@@ -3090,8 +3095,17 @@ impl Case {
 
     /// The report that tells most of the flow itself: the drag coefficient (a force coefficient along
     /// +X), else the first force coefficient; with the fluid inside the parts the first pressure
-    /// drop, or the first moment in a tank that nothing flows through.
+    /// drop, or the first moment in a tank that nothing flows through. Where a pressure drives the flow
+    /// ([`Case::flow_by_pressure`]) it is how much flows.
     pub fn flow_report(&self) -> Option<&Report> {
+        if self.flow_by_pressure().is_some() {
+            use crate::reports::SurfaceStat::{MassFlow, VolumeFlow};
+            let out = self.outlets();
+            let all_of_it = |parts: &[String]| parts.len() == out.len() && out.iter().all(|o| parts.contains(o));
+            if let Some(r) = self.reports.iter().find(|r| matches!(&r.kind, ReportKind::Surface { statistic: MassFlow | VolumeFlow, parts, .. } if all_of_it(parts))) {
+                return Some(r);
+            }
+        }
         if self.fluid_inside() {
             let drop = self.reports.iter().find(|r| matches!(r.kind, ReportKind::PressureDrop { .. }) && self.has_its_sides(r));
             let moment = |r: &&Report| matches!(r.kind, ReportKind::Moment { .. } | ReportKind::MomentCoefficient { .. });
@@ -3101,6 +3115,16 @@ impl Case {
         }
         let along = |r: &&Report| matches!(r.kind, ReportKind::ForceCoefficient { direction, .. } if direction[0] > 0.9);
         self.reports.iter().find(along).or_else(|| self.reports.iter().find(|r| matches!(r.kind, ReportKind::ForceCoefficient { .. })))
+    }
+
+    /// The report of how warm the fluid inside the parts is where it leaves: the average of its temperature over what flows
+    /// out through one of the outlets, or more.
+    pub fn outlet_temperature(&self) -> Option<&Report> {
+        let outlets = self.fluid_inside().then(|| self.outlets())?;
+        let there = |parts: &[String]| !parts.is_empty() && parts.iter().all(|p| outlets.contains(p));
+        self.reports.iter().find(
+            |r| matches!(&r.kind, ReportKind::Surface { statistic: crate::reports::SurfaceStat::MassFlowAverage, field, parts, .. } if field.name == "Temperature" && there(parts)),
+        )
     }
 
     /// The reports of how warm the solids are, each with whether one of its solids makes heat: for a
@@ -5000,6 +5024,7 @@ impl Case {
         // the inlet as it was saved: no change of yours
         c.inlet_synced = crate::model::Memo(c.main_inlet_speed());
         c.answer_synced = crate::model::Memo(c.headline_report().map(|r| r.name.clone()));
+        c.reports_synced = crate::model::Memo(Some(c.reports_for()));
         c.directions_synced = crate::model::Memo(Some(c.standard_directions()));
         c.accepted = f.accepted;
         c.parameters = f.parameters;

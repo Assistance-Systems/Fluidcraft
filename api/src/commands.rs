@@ -288,10 +288,13 @@ fn setup_commands() -> Vec<CommandSpec> {
             crate::given::check(s, &mut e)?;
             // an inlet with nothing else to take its speed from takes a wind tunnel's, and one that is to give
             // its flow another way what it brings now
-            if let SetupEdit::SetBoundaryType { region, name, case_speed, brings, .. } = &mut e {
+            if let SetupEdit::SetBoundaryType { region, name, surface, case_speed, brings, .. } = &mut e {
                 *case_speed = (!crate::setupedit::is_setup_case(&s.case.setup)).then_some(s.case.tunnel.speed);
                 let first = s.case.setup.regions.get(0).filter(|r| r.name == *region);
-                *brings = first.and_then(|r| r.boundaries.by_name(name)).and_then(|b| s.case.inflow(b));
+                *brings = first.and_then(|r| r.boundaries.by_name(name)).and_then(|b| match surface {
+                    Some(one) => s.case.inflow_through(b, one),
+                    None => s.case.inflow(b),
+                });
             }
             // a profile file given relative is taken from the case file's folder (a case file
             // writes it relative again when it lies beside it)
@@ -313,7 +316,13 @@ fn setup_commands() -> Vec<CommandSpec> {
             };
             // the fluid goes inside the parts, or back around them
             let turned = crate::inside::before(s, &e)?;
-            let d = s.case.setup.apply(e).map_err(bad)?;
+            let lifts = lifts_without_gravity(&s.case, &e);
+            let (had, heated) = (s.case.reports.clone(), crate::scenes::heated(&s.case));
+            let opening = match &e {
+                SetupEdit::SetBoundaryType { region, surface: Some(one), .. } => Some((region.clone(), one.clone())),
+                _ => None,
+            };
+            let mut d = s.case.setup.apply(e).map_err(bad)?;
             if let Some(f) = follow {
                 s.case.setup.apply(f).map_err(bad)?;
             }
@@ -322,11 +331,25 @@ fn setup_commands() -> Vec<CommandSpec> {
                 let pieces: Vec<String> = s.case.setup.regions.by_name(&region).map(|r| r.boundaries.iter().filter(|b| !before.contains(&b.name)).map(|b| node(&b.name)).collect()).unwrap_or_default();
                 s.case.split_binding_nodes(&node(&name), &pieces);
             }
+            if let Some((node, change)) = opening.and_then(|(region, one)| crate::inside::named_as_it_is(&mut s.case, &region, &one)) {
+                d.node = node;
+                d.changes.push(change);
+            }
+            if let Some(p) = lifts.and_then(|i| s.case.setup.physics.get_mut(i)) {
+                p.gravity = Some(fluidcraft_case::setup::STANDARD_GRAVITY);
+                let (value, reason) = ("9.81 m/s² down".into(), "warm fluid rises only where there is gravity".into());
+                d.changes.push(fluidcraft_case::setup::Change { field: "gravity".into(), value, reason });
+            }
             s.case.sync_solver_from_physics();
             s.push_criteria();
             let mut out = json!({"node": d.node, "changes": d.changes});
-            if let Some(told) = turned {
-                crate::inside::after(s, told, &mut out);
+            let mut told = turned.map(|told| crate::inside::after(s, told, &mut out)).unwrap_or_default();
+            // what the case is asked for and shows follows the openings and the heat
+            s.case.fit_reports();
+            told.extend(s.case.reports_moved(&had.0));
+            told.extend(crate::scenes::follow_the_heat(&mut s.case, heated));
+            if !told.is_empty() {
+                out["notes"] = json!(told);
             }
             out["issues"] = issues(s);
             Ok(out.into())
@@ -337,6 +360,15 @@ fn setup_commands() -> Vec<CommandSpec> {
         p.insert("city".into(), json!({"type": "string", "description": "Put the sun over this city (solar.cities lists them): its latitude, longitude and time zone."}));
     }
     commands
+}
+
+/// The physics that `e` switches buoyancy on in while it has no gravity, by its place in the case.
+fn lifts_without_gravity(c: &fluidcraft::case::Case, e: &SetupEdit) -> Option<usize> {
+    let SetupEdit::SetEnergy { physics, energy: Some(on) } = e else { return None };
+    let i = c.setup.physics.find(physics)?;
+    let p = c.setup.physics.get(i)?;
+    let had = p.energy.as_ref().is_some_and(|e| e.buoyancy);
+    (on.buoyancy && !had && p.gravity.is_none()).then_some(i)
 }
 
 /// The definitions `v` refers to (through `#/$defs/…`), directly or through each other.

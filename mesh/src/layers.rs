@@ -408,6 +408,8 @@ pub struct LayerReport {
     pub min_share: f64,
     /// Layered wall faces whose stacks are on average under half the planned thickness.
     pub thin_faces: usize,
+    /// How wide each of those faces is, m (√area), where that is known.
+    pub thin_widths: Vec<f64>,
     /// Builder estimate. For trimmed cells this precedes the core displacement.
     pub min_last_to_cell: f64,
     /// Measured on the final mesh when all requested columns can be traced.
@@ -1444,6 +1446,7 @@ fn layer(
         let pts = mesh.face(f);
         if pts.iter().map(|&p| share[p]).sum::<f64>() < 0.5 * pts.len() as f64 {
             report.thin_faces += 1;
+            report.thin_widths.push(norm(mesh.face_areas()[f]).sqrt());
         }
     }
     // new points: layer k = 0..n-1 of wall point p; the old point becomes the top of the stack

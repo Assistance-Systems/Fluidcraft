@@ -205,9 +205,39 @@ pub fn richardson(g: f64, beta: f64, delta_t: f64, length: f64, speed: f64) -> f
     g * beta * delta_t.abs() * length / (speed * speed).max(1e-300)
 }
 
+/// How much warmer than the still fluid round it (K) a part gets that gives off `flux` (W/m²), by the flow that its own warmth
+/// sets up along it ([`crate::radiation::h_natural`]), under gravity `g` (m/s²) in a fluid of expansion `beta` (1/K),
+/// kinematic viscosity `nu`, thermal diffusivity `alpha` (m²/s) and `conductivity` (W/(m·K)). `length` (m) is how far the
+/// fluid goes along the part, from under it to where it leaves it: with that one law serves bodies of any shape (Lienhard
+/// 1973, Int. J. Heat Mass Transfer 16, 2121). That is the height of a plate on edge, and the height and the width of a block.
+pub fn warmth_in_still_fluid(g: f64, beta: f64, flux: f64, length: f64, nu: f64, alpha: f64, conductivity: f64) -> f64 {
+    let carried = |dt: f64| crate::radiation::h_natural(rayleigh(g, beta, dt, length, nu, alpha), nu / alpha, conductivity, length);
+    // what is carried off per kelvin goes as the third root of the warmth at most, so this closes in threefold each time
+    (0..40).fold(1.0, |dt, _| flux / carried(dt))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_warm_surface_in_still_fluid() {
+        // 10 W off a plate 150 mm high with 0.051 m² of surface, in air at 20 °C
+        let (beta, nu, alpha, k) = (3.41e-3, 1.51e-5, 2.11e-5, 0.0257);
+        let over = |watts: f64| warmth_in_still_fluid(9.81, beta, watts / 0.051, 0.15, nu, alpha, k);
+        let t = over(10.0);
+        let h = crate::radiation::h_natural(rayleigh(9.81, beta, t, 0.15, nu, alpha), nu / alpha, k, 0.15);
+        assert!((h * t * 0.051 - 10.0).abs() < 1e-9 && (34.0..39.0).contains(&t), "{t} K at {h} W/(m² K)");
+        // what the runs of such parts gave: on edge, lying flat, and a block of 30 × 30 × 10 mm with 2 W. What lies flat gets
+        // warmer than the law says, since the air under it has to find its way out
+        for (flux, length, run) in [(10.0 / 0.051, 0.15 + 0.01, 37.3), (10.0 / 0.051, 0.01 + 0.15, 43.4), (2.0 / 0.003, 0.01 + 0.03, 78.1)] {
+            let t = warmth_in_still_fluid(9.81, beta, flux, length, nu, alpha, k);
+            assert!((0.7..1.05).contains(&(t / run)), "{t} K, and {run} K in the run");
+        }
+        // the more it makes the faster the air rises, so ten times the heat is less than ten times the warmth
+        assert!((5.5..7.0).contains(&(over(100.0) / t)), "{}", over(100.0) / t);
+        assert_eq!(over(0.0), 0.0);
+    }
 
     #[test]
     fn energy_reads_with_defaults() {

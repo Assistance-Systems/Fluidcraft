@@ -861,8 +861,13 @@ pub fn automated_plan(case: &Case) -> Result<fluidcraft_fv::auto_mesh::MeshPlan,
     let region = case.setup.regions.get(0).ok_or("the case has no fluid region")?;
     // the region's physics zones, which may ask for finer cells ("Refine the mesh here")
     let physics: Vec<fluidcraft_case::zones::PhysicsZone> = region.zones.iter().cloned().collect();
-    // the way the flow comes in, which an automatic wake refinement follows
-    let along = case.setup.free_stream(region).map(|f| f.velocity).or_else(|| fluidcraft::model::main_inlet(region).and_then(|b| b.inflow_direction()));
+    let phys = case.setup.physics.by_name(&region.physics);
+    // the way the flow comes in, which an automatic wake refinement follows, or where nothing blows the way what is warm rises
+    let along = if case.in_still_fluid() {
+        phys.and_then(|p| p.gravity).map(|g| g.map(|x| -x))
+    } else {
+        case.setup.free_stream(region).map(|f| f.velocity).or_else(|| fluidcraft::model::main_inlet(region).and_then(|b| b.inflow_direction()))
+    };
     // the user's zones with cells of their own size, the physics zones' and the other settings
     // go into whichever plan the parts make
     let settled = |mut p: fluidcraft_fv::auto_mesh::MeshPlan| {
@@ -874,13 +879,12 @@ pub fn automated_plan(case: &Case) -> Result<fluidcraft_fv::auto_mesh::MeshPlan,
         p
     };
     let plan = |faces: &[(String, Vec<[[f64; 3]; 3]>)], domain, base, layers, flow| plan_with(faces, domain, base, layers, &controls, flow).map(settled);
-    let phys = case.setup.physics.by_name(&region.physics);
     let inlet = case.inflow_speed();
     let initial = phys.and_then(|p| match p.initial {
         Initial::Uniform { velocity } => Some(velocity.iter().map(|v| v * v).sum::<f64>().sqrt()),
         _ => None,
     });
-    let stream = inlet.or(initial).filter(|s| *s > 0.0);
+    let stream = inlet.or(initial).filter(|s| *s > 0.0).or_else(|| crate::warmth::in_still_fluid(&case).map(|r| r.speed));
     // the walls of a rotor go through the fluid as fast as its tips and the stream together
     let tips = tip_speed(&case, region);
     let speed = if tips > 0.0 { tips.hypot(stream.unwrap_or(0.0)) } else { stream.unwrap_or(1.0) };

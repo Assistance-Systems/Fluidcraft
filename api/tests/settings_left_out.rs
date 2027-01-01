@@ -608,6 +608,7 @@ const ELSEWHERE: &[(&str, &str)] = &[
     ("parts.assign", "it is about the geometry"),
     ("physics.add", "it makes a physics"),
     ("region.add", "it makes a region"),
+    ("region.open", "it makes boundaries, of kinds that boundary.set and boundary.backflow try"),
     ("region.set", "it gives a region its physics and its box"),
 ];
 

@@ -366,12 +366,13 @@ fn plan_in(parts: Vec<(String, Vec<[V3; 3]>)>, room: &Room, base_size: f64, pris
         ),
         (None, None) => Resolved::auto(None, "automesh.curvature", "off: small radii get the surface cell size, as anywhere else", vec![]),
     };
+    let per_gap = inside::per_gap(controls.level);
     let proximity = match controls.proximity {
         Some(v) => Resolved::user((v > 0.0).then_some(v)),
         None if within.is_some() => Resolved::auto(
-            Some(inside::PER_GAP),
+            Some(per_gap),
             "automesh.proximity_inside",
-            "8 cells across: a passage of the fluid narrower than 8 base cells gets finer ones",
+            format!("{per_gap} cells across: a passage of the fluid narrower than {per_gap} base cells gets finer ones"),
             vec![Input::new("base size", m(b))],
         ),
         None => Resolved::auto(None, "automesh.proximity", "off: narrow gaps get the surface cell size, as anywhere else", vec![]),
@@ -456,7 +457,7 @@ fn plan_in(parts: Vec<(String, Vec<[V3; 3]>)>, room: &Room, base_size: f64, pris
             by.dedup();
             // of the fluid inside the parts only the walls get layers, and an opening narrower than
             // the passages has cells across it
-            let (most, wall) = within.map_or((surface_size.value, true), |w| (w.largest(i, surface_size.value, min_surface_size.value), w.sticks(i)));
+            let (most, wall) = within.map_or((surface_size.value, true), |w| (w.largest(i, per_gap, surface_size.value, min_surface_size.value), w.sticks(i)));
             SurfacePlan {
                 size: sized.and_then(|c| c.size).map_or(most, |s| s.metres(b)),
                 layers: wall && layered.is_none_or(|c| c.prism_layers == SurfaceLayers::Same),
@@ -1364,17 +1365,17 @@ fn trimmed(
                         warnings.push("the step from the prism layers to the next cell could not be measured on every wall (two stacks meet, or a cell leans into one): look at the mesh in narrow gaps and corners before you run".into());
                     }
                 }
+                // where the wall cells are made finer (a narrow passage, a tight curve, a surface control) a stack takes its
+                // share of them, which is as it should be: those are not counted as thin
+                r.thin_faces = r.thin_widths.iter().filter(|w| **w > plan.surface_size.value / 2f64.sqrt()).count();
                 // every layered wall face carries `layers` prism cells
                 let layered = r.prism_cells / r.layers.max(1);
                 if r.thin_faces * 10 > layered {
-                    // a surface control's finer cells thin them too (its own warning says so)
-                    let finer = plan.surfaces.iter().any(|s| s.layers && s.size < plan.surface_size.value);
                     warnings.push(format!(
-                        "the prism layers are under half their planned thickness on {} of {} wall faces ({:.0}%): {} left the wall cells thin there, or the full stack's prisms would not stand on the wall's shape; a smaller surface size or a thinner stack (fewer layers) fits",
+                        "the prism layers are under half their planned thickness on {} of {} wall faces ({:.0}%): snapping left the wall cells thin there, or the full stack's prisms would not stand on the wall's shape; a smaller surface size or a thinner stack (fewer layers) fits",
                         r.thin_faces,
                         layered,
-                        100.0 * r.thin_faces as f64 / layered.max(1) as f64,
-                        if finer { "snapping or a surface control's finer cells" } else { "snapping" }
+                        100.0 * r.thin_faces as f64 / layered.max(1) as f64
                     ));
                 }
                 // the size jump from the last layer to the (shrunk) wall cell above it

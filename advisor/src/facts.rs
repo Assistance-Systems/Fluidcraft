@@ -497,6 +497,14 @@ pub struct HeatFacts {
     pub alpha: Option<f64>,
     /// Lowest and highest temperature the boundaries and the start give, K.
     pub t_range: Option<(f64, f64)>,
+    /// How much warmer than the fluid the solids that make heat get, K, estimated before a run. None without one, and where
+    /// temperatures are given.
+    #[serde(default)]
+    pub made_warmer: Option<f64>,
+    /// Where nothing blows around the parts and outlets let fluid back in: the region, and those outlets. What comes back in
+    /// through one gets its speed for nothing, so that a stream of its own grows.
+    #[serde(default)]
+    pub let_in_for_nothing: Option<(String, Vec<String>)>,
     /// Walls with a temperature or heat flux of their own.
     pub heated_walls: Vec<(String, String)>,
     /// A length for the Rayleigh and Richardson numbers: the body's length, or the domain's
@@ -509,6 +517,10 @@ pub struct HeatFacts {
     /// Every passive scalar of the physics, by name.
     #[serde(default)]
     pub scalars: Vec<String>,
+    /// Nothing is warmer or colder than the rest, and nothing brings heat in or takes it out: the
+    /// temperature stays as it starts.
+    #[serde(default)]
+    pub even: bool,
 }
 
 /// Thermal radiation of a physics with heat, and what it takes to judge whether it is needed
@@ -630,7 +642,8 @@ pub struct StreamFacts {
     /// The fluid's name as the case shows it (the gas of a free surface).
     pub fluid: String,
     /// Fastest speed the setup gives the flow, m/s: the lattice Boltzmann tunnel's speed, or
-    /// the fastest inlet of a finite-volume case (0: no inlet).
+    /// the fastest inlet of a finite-volume case, and inside the parts what goes through their
+    /// narrowest opening (0: no inlet).
     pub speed: f64,
     /// The fluid's density, kg/m³.
     pub density: f64,

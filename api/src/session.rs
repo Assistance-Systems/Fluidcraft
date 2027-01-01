@@ -389,14 +389,18 @@ impl Session {
 
     /// Bring automatic values in step with the case: the collision model (from the part's
     /// Reynolds number), the finite-volume turbulence model (from the flow regime around the parts,
-    /// or in the passages inside them) and the precision (from the solver). Commands call it before
+    /// where nothing blows from how fast the fluid rises along them by their warmth, or in the passages
+    /// inside them) and the precision (from the solver). Commands call it before
     /// and after they run.
     pub fn refresh_auto(&mut self) {
         self.follow_the_frames();
         let size = self.part.as_ref().map(|p| p.size.map(|v| v * self.case.tunnel.scale));
         fluidcraft::preflight::refresh_collision(&mut self.case, size);
         match self.case.inside() {
-            None => fluidcraft::preflight::refresh_turbulence(&mut self.case, size),
+            None => match crate::warmth::in_still_fluid(&self.case) {
+                Some(rising) => fluidcraft::preflight::refresh_rising_turbulence(&mut self.case, rising.rayleigh),
+                None => fluidcraft::preflight::refresh_turbulence(&mut self.case, size),
+            },
             Some(Ok(_)) => {
                 let nu = self.case.tunnel.nu;
                 let passage = crate::inside::passages_of(&self.case).and_then(|p| p.fastest).map(|(speed, diameter)| Passage { speed, nu, diameter });
