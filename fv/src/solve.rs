@@ -486,8 +486,13 @@ fn pcg_amg(
         }
     }
     amg::give(h);
+    PIT.fetch_add(info.iterations, std::sync::atomic::Ordering::Relaxed);
+    PSOLVES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     true
 }
+/// Counters for the benchmarks.
+pub static PIT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+pub static PSOLVES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 pub fn bicgstab(a: &LduMatrix, m: &FvMesh, x: &mut [f64], c: &Controls) -> SolveInfo {
     bicgstab_with(a, m, x, c, None)

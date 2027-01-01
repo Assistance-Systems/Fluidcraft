@@ -201,6 +201,11 @@ pub trait Solver: Checkpointable {
     fn name(&self) -> String;
     /// Current simulation time in seconds.
     fn time(&self) -> f64;
+    /// What loading a checkpoint did that the user should hear (a turbulence model changed since the file was written);
+    /// taken, so asked for once after the load.
+    fn take_load_notes(&mut self) -> Vec<String> {
+        Vec::new()
+    }
     /// Largest stable time step, if the solver has one (LBM's is fixed by the lattice).
     fn max_dt(&self) -> Option<f64> {
         None
