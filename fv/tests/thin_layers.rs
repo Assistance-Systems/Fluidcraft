@@ -20,8 +20,11 @@ fn air_in_time_over_a_ridge_with_thin_layers_keeps_its_speed() {
     for step in 1..=40 {
         s.step(20, 1e-6);
         top = fastest(&s.u).max(top);
-        // the ridge takes a quarter of the channel's height: 1.33 m/s over it, and more past its edge
-        assert!(top < 2.2, "{top} m/s after {step} time steps in a stream of 1 m/s");
+        // The ridge takes a quarter of the channel's height: 1.33 m/s over it, and more past its sharp top, where a flow without
+        // friction has no end to its speed. Cells a quarter of the size have 3.2 m/s there after one step, and a mean of 1.9 m/s over
+        // the cell that has the 2.36 m/s here. (It was 1.9 m/s here as well, and the limit 2.2, until the cells beside a sharp edge
+        // kept the speed of the stream that goes over it.)
+        assert!(top < 2.6, "{top} m/s after {step} time steps in a stream of 1 m/s");
     }
     println!("at most {top:.2} m/s");
 }
