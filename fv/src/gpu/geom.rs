@@ -91,10 +91,42 @@ pub(crate) fn planes(v: &[V3]) -> Vec<f64> {
     out
 }
 
+/// `v` as 3 planes that each start a multiple of `stride` numbers apart (`stride >= v.len()`, the padding is 0): a plane
+/// can be bound alone as a window of the buffer, which the device's alignment of window offsets allows when `stride`
+/// numbers are a multiple of it.
+pub(crate) fn planes_strided(v: &[V3], stride: usize) -> Vec<f64> {
+    let mut out = vec![0.0; 3 * stride];
+    for k in 0..3 {
+        out[k * stride..k * stride + v.len()].par_iter_mut().enumerate().for_each(|(i, o)| *o = v[i][k]);
+    }
+    out
+}
+
 /// Planes as vectors.
 pub(crate) fn from_planes(p: &[f64]) -> Vec<V3> {
     let n = p.len() / 3;
     (0..n).map(|i| [p[i], p[n + i], p[2 * n + i]]).collect()
+}
+
+/// A list of cells or faces on the device, in real numbers: for each of the `len` its number in two parts,
+/// thousands and ones of 4096 (exact in 32 bits too), and what the list has of it, `stride` in all.
+pub struct GpuList {
+    pub buf: wgpu::Buffer,
+    pub len: usize,
+    pub stride: usize,
+}
+
+impl GpuList {
+    /// The list of `rows`, the shorter ones filled up with zeros; `None` when there are none.
+    fn upload(ctx: &GpuContext, prec: Precision, label: &str, rows: &[(usize, Vec<f64>)]) -> Option<GpuList> {
+        let stride = 2 + rows.iter().map(|(_, v)| v.len()).max()?;
+        let mut numbers = vec![0.0; stride * rows.len()];
+        for ((i, v), row) in rows.iter().zip(numbers.chunks_mut(stride)) {
+            row[..2].copy_from_slice(&[(i / 4096) as f64, (i % 4096) as f64]);
+            row[2..2 + v.len()].copy_from_slice(v);
+        }
+        Some(GpuList { buf: ctx.storage_from(label, &pack(prec, &numbers)), len: rows.len(), stride })
+    }
 }
 
 /// A mesh's geometry on the device, for one precision.
@@ -111,6 +143,10 @@ pub struct GpuGeom {
     pub poor: bool,
     /// Whether the mesh has faces between a crushed cell and a much larger one ([`FvMesh::lopsided`]).
     pub lopsided: bool,
+    /// The cells of crushed stacks ([`FvMesh::crushed`]), whose gradient is made from what stands on their faces: each
+    /// cell's number and the vector of every one of its faces in their order (`grad::cells_by_faces`), for fields that
+    /// are empty on the mesh's empty patches.
+    pub by_faces: Option<GpuList>,
     /// 1 in the cells that overreach, else 0 (`n_cells`; [`FvMesh::overreaching`]); `None` on a mesh without
     /// any, and on a poor one, where the gradient of the convection is limited in all cells.
     pub overreaching: Option<wgpu::Buffer>,
@@ -120,9 +156,13 @@ pub struct GpuGeom {
     pub vol: wgpu::Buffer,
     /// Cell centres (3 planes of `n_cells`).
     pub cc: wgpu::Buffer,
-    /// Face area vectors, owner to neighbour (3 planes of `n_faces`).
+    /// Numbers between the starts of the planes of the face vectors below (`sf`, `fc`, `fcn`, `dlt`): `n_faces` rounded up to
+    /// the device's alignment of binding offsets. A kernel binds each plane alone, as a window of `n_faces` numbers, so
+    /// that a mesh is limited by one plane fitting a binding and not by the three (see [`GpuGeom::plane_windows`]).
+    pub plane_stride: usize,
+    /// Face area vectors, owner to neighbour (3 planes of `n_faces`, `plane_stride` apart).
     pub sf: wgpu::Buffer,
-    /// Face centres (3 planes of `n_faces`).
+    /// Face centres (3 planes of `n_faces`, `plane_stride` apart).
     pub fc: wgpu::Buffer,
     /// The centre of every internal face as its neighbour sees it, across the period for a periodic
     /// face (3 planes of `n_faces`; the boundary faces' are their own); `None` on a mesh without coupled
@@ -162,7 +202,7 @@ impl GpuGeom {
             if bytes > limit {
                 Err(format!(
                     "{what} of this mesh ({n} cells, {nf} faces) take {} in {rs} bytes per number, over the {} a shader binds in one buffer on {}; \
-                     use 32-bit numbers or a smaller mesh",
+                     the geometry is kept in the precision of the kernels (in mixed mode 64-bit), so use full 32-bit numbers (--gpu-f32, not for every case) or a smaller mesh",
                     size(bytes),
                     size(limit),
                     ctx.adapter_name
@@ -171,23 +211,34 @@ impl GpuGeom {
                 Ok(())
             }
         };
-        fit("the face vectors", 3 * nf)?;
+        // a face vector is bound plane by plane (windows of `nf` numbers) in a buffer of three planes
+        let align = (ctx.limits.min_storage_buffer_offset_alignment as usize).max(4);
+        let stride = nf.div_ceil(align / rs as usize).max(1) * (align / rs as usize);
+        fit("a plane of the face vectors", nf)?;
+        // (the three planes together only have to fit a buffer, not a binding)
+        let total = 3 * stride as u64 * rs;
+        if total > ctx.limits.max_buffer_size {
+            return Err(format!("the face vectors of this mesh ({n} cells, {nf} faces) take {} on {}, more than a buffer of the device holds ({})", size(total), ctx.adapter_name, size(ctx.limits.max_buffer_size)));
+        }
         fit("the cell vectors", 3 * n)?;
         let up = |label: &str, data: &[f64]| ctx.storage_from(label, &pack(prec, data));
+        let upv = |label: &str, v: &[V3]| ctx.storage_from(label, &pack(prec, &planes_strided(v, stride)));
         let fpat: Vec<u32> = m.face_patch.iter().map(|&p| p as u32).collect();
         let fcn = if coupled > 0 {
-            fit("the face centres as the neighbours see them", 3 * nf)?;
+
             let mut seen = m.mesh.face_centres().to_vec();
             for cf in m.mesh.coupled().into_iter().flat_map(|c| c.faces()) {
                 seen[cf.face] = cf.centre;
             }
-            Some(up("face-centres-seen-by-neighbours", &planes(&seen)))
+            Some(upv("face-centres-seen-by-neighbours", &seen))
         } else {
             None
         };
         let marks = |over: &[bool]| over.iter().map(|&o| f64::from(u8::from(o))).collect::<Vec<f64>>();
         let overreaching = m.overreaching().filter(|_| !m.poor).map(|over| up("overreaching-cells", &marks(over)));
         let patches = m.mesh.patches().iter().map(|p| (p.name.clone(), p.kind)).collect::<Vec<_>>();
+        let empty: Vec<bool> = patches.iter().map(|(_, kind)| *kind == PatchKind::Empty).collect();
+        let by_faces: Vec<(usize, Vec<f64>)> = crate::grad::cells_by_faces(m, &empty).into_iter().map(|(c, v)| (c, v.concat())).collect();
         Ok(GpuGeom {
             ctx: ctx.clone(),
             prec,
@@ -198,18 +249,26 @@ impl GpuGeom {
             n_patches: patches.len(),
             poor: m.poor,
             lopsided: !m.lopsided.is_empty(),
+            by_faces: GpuList::upload(ctx, prec, "gradients-by-faces", &by_faces),
             overreaching,
             patches,
             vol: up("volumes", m.mesh.cell_volumes()),
             cc: up("cell-centres", &planes(m.mesh.cell_centres())),
-            sf: up("face-areas", &planes(m.mesh.face_areas())),
-            fc: up("face-centres", &planes(m.mesh.face_centres())),
+            plane_stride: stride,
+            sf: upv("face-areas", m.mesh.face_areas()),
+            fc: upv("face-centres", m.mesh.face_centres()),
             fcn,
             n_coupled: coupled,
-            dlt: up("deltas", &planes(&m.delta)),
+            dlt: upv("deltas", &m.delta),
             wt: up("weights", &m.weight),
             fpat: ctx.storage_from("face-patches", bytemuck::cast_slice(&fpat)),
         })
+    }
+
+    /// The window of plane `k` (0, 1, 2) of a face-vector buffer of this geometry: `n_faces` numbers.
+    pub fn plane_windows<'a>(&self, buf: &'a wgpu::Buffer) -> [wgpu::BufferBinding<'a>; 3] {
+        let rs = self.prec.bytes() as u64;
+        std::array::from_fn(|k| wgpu::BufferBinding { buffer: buf, offset: (k * self.plane_stride) as u64 * rs, size: wgpu::BufferSize::new((self.n_faces.max(1) as u64) * rs) })
     }
 
     /// The face centres as the neighbours see them ([`Role::Fcn`](super::Role::Fcn)): `fcn`, or the face centres
@@ -221,7 +280,7 @@ impl GpuGeom {
     /// Bytes of device memory the geometry takes.
     pub fn bytes(&self) -> usize {
         let rs = self.prec.bytes();
-        rs * (self.n_cells * (4 + self.overreaching.is_some() as usize) + self.n_faces * (9 + 3 * self.fcn.is_some() as usize) + self.n_internal)
+        rs * (self.n_cells * (4 + self.overreaching.is_some() as usize) + self.plane_stride * (9 + 3 * self.fcn.is_some() as usize) + self.n_internal)
             + 4 * (self.n_faces - self.n_internal)
     }
 }

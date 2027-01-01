@@ -128,7 +128,7 @@ pub(crate) fn rules(f: &Facts, v: &mut Vec<Issue>) {
                     format!("the plants of zone \"{}\" have no effect in this run: {who} leaves vegetation out; it acts in runs of the pressure-based finite-volume solver and the lattice Boltzmann solver", p.zone),
                 )
                 .rule("bp.vegetation.solver")
-                .fix("Use the finite-volume method", "solver.set", json!({"method": {"method": "fv_rans", "time": time, "turbulence": "k_omega_sst"}})),
+                .fix("Use the finite-volume method", "solver.set", json!({"method": {"method": "fv_rans", "time": time}})),
             );
             continue;
         }

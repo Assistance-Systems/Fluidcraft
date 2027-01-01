@@ -334,10 +334,15 @@ mod gpu {
         let what = format!("{collision:?}, {precision:?}, {} levels", 1 + regions.len());
         let [mut cpu, mut gpu] = [false, true].map(|gpu| Sim::with_levels(a_ball_over_a_floor(collision, precision, regions), gpu).expect("a graphics card"));
         assert!(gpu.is_gpu());
-        for steps in [15, 40, 65] {
-            let [a, b] = [&mut cpu, &mut gpu].map(|s| s.advance(steps));
-            let (size, apart) = (0..3).fold((0.0f64, 0.0f64), |(s, d), k| (s.max(a[k].abs()), d.max((a[k] - b[k]).abs())));
-            println!("{what}: over {steps} steps the forces are {:.1e} apart", apart / size);
+        // Against the force at full speed: while the walls come up to it there is next to none, 1/250 of it in the first steps, and
+        // single precision rounds as much there as later. A driver that adds in another order (Mesa 26.2) was 1.2e-4 of those
+        // first forces off, with the fluid 3e-6 of the stream apart. A ramp that is a step late is 1e-2 off after the next 40.
+        let steps = [15, 40, 65];
+        let [a, b] = [&mut cpu, &mut gpu].map(|s| steps.map(|n| s.advance(n)));
+        let size = a.iter().flatten().fold(0.0f64, |s, f| s.max(f.abs()));
+        for (n, (a, b)) in steps.iter().zip(a.iter().zip(&b)) {
+            let apart = (0..3).map(|k| (a[k] - b[k]).abs()).fold(0.0, f64::max);
+            println!("{what}: over {n} steps the forces are {:.1e} apart", apart / size);
             assert!(apart < most * size, "{what}: {a:?} and {b:?}");
         }
         for (l, (a, b)) in cpu.levels().levels.iter().zip(&gpu.levels().levels).enumerate() {

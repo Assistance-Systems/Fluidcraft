@@ -784,13 +784,17 @@ impl Ctx {
         }
         let (x, y) = (tri.x.map(|v| v as i64), tri.y.map(|v| v as i64));
         // edge j runs between the two vertices other than j; e_j ≥ 0 inside; edges that are not
-        // top or left need e_j > 0, so shared edges are filled once
+        // top or left need e_j > 0 (one is taken off them), so shared edges are filled once
         let edge = |a: usize, b: usize| {
             let (dx, dy) = (x[b] - x[a], y[b] - y[a]);
             let top_left = dy < 0 || (dy == 0 && dx > 0);
             (-dy, dx, a, if top_left { 0 } else { -1 })
         };
         let edges = [edge(1, 2), edge(2, 0), edge(0, 1)];
+        // what is taken off is no part of a point's weights: they would add up to less than one,
+        // by as much as the triangle is small, and with the near plane close to the eye that
+        // brought what lies metres behind a surface out in front of it
+        let off = edges.map(|(_, _, _, bias)| bias);
         let area = ((x[1] - x[0]) * (y[2] - y[0]) - (y[1] - y[0]) * (x[2] - x[0])) as f32;
         let inv_area = 1.0 / area;
         let px0 = tri.bbox[0] as i64 * SUB + SUB / 2;
@@ -803,7 +807,7 @@ impl Ctx {
             let row = (py - band.y0) as usize * band.w;
             for px in tri.bbox[0]..tri.bbox[2] {
                 if (e[0] | e[1] | e[2]) >= 0 {
-                    let l = [e[0] as f32 * inv_area, e[1] as f32 * inv_area, e[2] as f32 * inv_area];
+                    let l = [0, 1, 2].map(|j| (e[j] - off[j]) as f32 * inv_area);
                     let z = l[0] * tri.z[0] + l[1] * tri.z[1] + l[2] * tri.z[2];
                     let i = row + px as usize;
                     if z < band.depth[i] || (blend && z == band.depth[i]) {

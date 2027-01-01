@@ -86,10 +86,15 @@ impl SavedState {
         }
     }
 
+    /// Which run it is of and when it was saved: "run 3, iteration 400".
+    pub fn of_run(&self) -> String {
+        let run = self.run.map_or(String::new(), |r| format!("run {r}, "));
+        format!("{run}{}", self.moment())
+    }
+
     /// "run 3, step 400, t = 1.2500 s (fields)", for lists.
     pub fn describe(&self) -> String {
-        let run = self.run.map_or(String::new(), |r| format!("run {r}, "));
-        format!("{run}{} ({})", self.moment(), self.kind.label())
+        format!("{} ({})", self.of_run(), self.kind.label())
     }
 
     /// Whether a run can continue from it (restart files; run.resume with `file`).
@@ -131,9 +136,33 @@ pub struct Listing {
     pub states: Vec<SavedState>,
     /// The mesh that restart files and `.vtu` time steps of a program's folder open with.
     pub mesh: Option<PathBuf>,
+    /// The run meant where none is named ([`crate::Session::saved_states`] says which).
+    #[serde(skip)]
+    pub meant: Meant,
+}
+
+/// The run meant where none is named.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Meant {
+    /// The folder's newest.
+    #[default]
+    Newest,
+    /// This one, the case's own.
+    Run(u32),
+    /// None: the runs that saved a state are all of other cases, which write to the same folder.
+    NotOne,
 }
 
 impl Listing {
+    /// Run `run`, or without one the run that is meant then.
+    pub fn run_of(&self, run: Option<u32>) -> Option<u32> {
+        run.or(match self.meant {
+            Meant::Newest => self.states.iter().filter_map(|s| s.run).max(),
+            Meant::Run(n) => Some(n),
+            Meant::NotOne => None,
+        })
+    }
+
     /// Whether any run in it is still going (or died without saying so).
     pub fn running(&self) -> bool {
         self.runs.iter().any(|r| r.state == "running")
@@ -158,36 +187,18 @@ pub fn list(folder: &Path) -> Result<Listing, String> {
     }
     let runs = fluidcraft_case::results::list(folder);
     if !runs.is_empty() {
-        let mut l = Listing {
-            folder: folder.to_path_buf(),
-            kind: FolderKind::Output,
-            runs: vec![],
-            states: vec![],
-            mesh: None,
-        };
+        let mut l = Listing { folder: folder.to_path_buf(), kind: FolderKind::Output, runs: vec![], states: vec![], mesh: None, meant: Meant::Newest };
         for (n, dir) in runs {
             add_run(&mut l, n, &dir);
         }
         return Ok(l);
     }
     if let Ok(m) = fluidcraft_case::results::read_manifest(folder) {
-        let mut l = Listing {
-            folder: folder.to_path_buf(),
-            kind: FolderKind::Run,
-            runs: vec![],
-            states: vec![],
-            mesh: None,
-        };
+        let mut l = Listing { folder: folder.to_path_buf(), kind: FolderKind::Run, runs: vec![], states: vec![], mesh: None, meant: Meant::Newest };
         add_run(&mut l, m.run, folder);
         return Ok(l);
     }
-    let mut l = Listing {
-        folder: folder.to_path_buf(),
-        kind: FolderKind::Program,
-        runs: vec![],
-        states: vec![],
-        mesh: None,
-    };
+    let mut l = Listing { folder: folder.to_path_buf(), kind: FolderKind::Program, runs: vec![], states: vec![], mesh: None, meant: Meant::Newest };
     // post files
     for p in files(&folder.join("post"), |n| n.ends_with(".fcpf")) {
         if let Ok(h) = fluidcraft_post::io::read_header(&p) {
@@ -847,11 +858,14 @@ pub fn pick<'a>(
                 )
             });
     }
-    let run = run.or_else(|| listing.states.iter().filter_map(|s| s.run).max());
+    let run = listing.run_of(run);
     let of_run: Vec<&SavedState> = listing.states.iter().filter(|s| s.run == run).collect();
     if of_run.is_empty() {
         return Err(match run {
             Some(r) => format!("run {r} has no saved states"),
+            None if listing.meant == Meant::NotOne => {
+                "no run of this case has saved states, only other cases' runs in the same folder: give run for one of those (results.states lists them)".into()
+            }
             None => "there are no saved states".into(),
         });
     }

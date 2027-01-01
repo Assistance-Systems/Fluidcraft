@@ -24,7 +24,7 @@
 //! line into it to read the temperature on.
 //!
 //! `cargo run --release -p fluidcraft-api --example santa_case -- [--out folder] [--mach 3.5]
-//! [--base 0.5] [--steps N] [--blender preview|good|final]` (`--base` is the automated mesh's
+//! [--base 0.4] [--steps N] [--blender preview|good|final]` (`--base` is the automated mesh's
 //! base size in m; `--steps` also runs the case here for N iterations and draws its scenes into
 //! the folder; `--blender` then renders the scenes in Blender too, as Studio's Render in Blender
 //! does, into `blender_*.png`).
@@ -55,7 +55,7 @@ struct Args {
 }
 
 fn args() -> Args {
-    let mut a = Args { out: PathBuf::from("santa-case"), mach: 3.5, base: 0.5, steps: 0, blender: None };
+    let mut a = Args { out: PathBuf::from("santa-case"), mach: 3.5, base: 0.4, steps: 0, blender: None };
     let v: Vec<String> = std::env::args().skip(1).collect();
     for pair in v.chunks(2) {
         let value = pair.get(1).cloned().unwrap_or_default();
@@ -144,14 +144,15 @@ fn main() {
         ok(execute(&mut s, "advice.accept", json!({"rule": i["rule"], "node": i["node"], "reason": reason})));
     }
     // the nose is 11 cm across, which the surface cells (a sixteenth of the base size) cross in
-    // three or four: a ball of finer cells around it lets the air stop at its tip
+    // four or five: a ball of finer cells around it lets the air stop at its tip. The rest is for a
+    // picture of the shock waves: cells small enough for every antler would be a million
     let mesh = s.case.solver.mesh.clone();
     let (c, r) = nose();
     let zone = json!({"name": "Nose", "shape": {"type": "sphere", "centre": c, "radius": r + 0.1}, "size": r / 7.0});
     ok(execute(
         &mut s,
         "object.set",
-        json!({"kind": "mesh", "name": mesh, "object": {"type": "polyhedral", "source": "automated", "base_size": a.base, "prism_layers": 0, "zones": [zone]}}),
+        json!({"kind": "mesh", "name": mesh, "object": {"type": "polyhedral", "source": "automated", "base_size": a.base, "surface_size": a.base / 16.0, "curvature": 0.0, "prism_layers": 0, "zones": [zone]}}),
     ));
     // a steady run counts iterations: the tunnel's flow-throughs do not apply
     ok(execute(&mut s, "stopping.add", json!({"criterion": {"name": "Iterations", "type": "steps", "steps": 2000}})));

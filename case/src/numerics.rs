@@ -69,6 +69,9 @@ pub struct FvNumerics {
     /// Extra pressure-correction passes for the non-orthogonal part of the face gradients, 0 to 5.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mesh_correction_passes: Option<usize>,
+    /// Green-Gauss pressure gradient where a crushed prism stack meets a core cell: 0 (off, the default) or 1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thin_layer_gradient: Option<usize>,
     /// The first iterations of a steady run that limit the convection gradient, 0 to 100 000.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub start_iterations: Option<usize>,
@@ -152,7 +155,7 @@ impl Equation {
 
 /// The numerics fields `value.*` takes, in the order the Solver panel shows them: the schemes
 /// (as Fluent's Solution Methods), then the under-relaxation (its Solution Controls).
-pub const FIELDS: [&str; 13] = [
+pub const FIELDS: [&str; 14] = [
     "momentum_convection",
     "turbulence_convection",
     "time_order",
@@ -161,6 +164,7 @@ pub const FIELDS: [&str; 13] = [
     "turbulence_relaxation",
     "energy_relaxation",
     "mesh_correction_passes",
+    "thin_layer_gradient",
     "start_iterations",
     "pressure_tolerance",
     "momentum_tolerance",
@@ -224,7 +228,7 @@ impl SolverPart {
     pub fn fields(self) -> &'static [&'static str] {
         match self {
             SolverPart::TimeStepping => &["time_order", "start_iterations"],
-            SolverPart::Flow => &["momentum_convection", "momentum_relaxation", "pressure_relaxation", "mesh_correction_passes", "pressure_tolerance", "momentum_tolerance", "pressure_max_iterations", "momentum_max_iterations"],
+            SolverPart::Flow => &["momentum_convection", "momentum_relaxation", "pressure_relaxation", "mesh_correction_passes", "thin_layer_gradient", "pressure_tolerance", "momentum_tolerance", "pressure_max_iterations", "momentum_max_iterations"],
             SolverPart::Turbulence => &["turbulence_convection", "turbulence_relaxation"],
             SolverPart::Energy => &["energy_relaxation"],
         }
@@ -496,6 +500,7 @@ impl FvNumerics {
             "turbulence_relaxation" => "Turbulence under-relaxation",
             "energy_relaxation" => "Energy under-relaxation",
             "mesh_correction_passes" => "Mesh correction passes",
+            "thin_layer_gradient" => "Thin-layer pressure gradient",
             "start_iterations" => "Robust start iterations",
             "pressure_tolerance" => "Pressure solver tolerance",
             "momentum_tolerance" => "Momentum solver tolerance",
@@ -604,6 +609,13 @@ impl FvNumerics {
                 true,
                 Kind::Count,
             ),
+            "thin_layer_gradient" => (
+                "thin_layer_gradient",
+                self.thin_layer_gradient.map(|n| n as f64),
+                Resolved::auto(0.0, "fv.thin_layer_gradient", "0 (off): the pressure gradient is the least-squares one, and in prism layers crushed to a hundredth of a millimetre at a sharp edge (a wing's trailing edge, a car's roof edge) it comes from what stands on the cells' faces, which keeps such runs from breaking down. 1 takes the Green-Gauss gradient in the cells on both sides of a face where one cell takes under a tenth of the way between the two centres: something to try when a run breaks down there all the same. It gives clearly wrong drag on smooth bodies with layers (a sphere: 0.055 against 0.126). The CPU only; a run with it on stays on the CPU and says why", vec![]),
+                true,
+                Kind::Count,
+            ),
             "start_iterations" => (
                 "start_iterations",
                 self.start_iterations.map(|n| n as f64),
@@ -698,6 +710,7 @@ impl FvNumerics {
             "turbulence_relaxation" => self.turbulence_relaxation = relax(v)?,
             "energy_relaxation" => self.energy_relaxation = relax(v)?,
             "mesh_correction_passes" => self.mesh_correction_passes = whole(v, 5.0, "the number of mesh correction passes")?,
+            "thin_layer_gradient" => self.thin_layer_gradient = whole(v, 1.0, "the thin-layer pressure gradient (0 off, 1 on)")?,
             "start_iterations" => self.start_iterations = whole(v, 100_000.0, "the number of robust start iterations")?,
             "pressure_tolerance" => self.pressure_tolerance = tolerance(v)?,
             "momentum_tolerance" => self.momentum_tolerance = tolerance(v)?,
@@ -765,7 +778,7 @@ mod tests {
         let mut n = FvNumerics::default();
         assert!(n.is_auto());
         let rows = n.rows(steady);
-        assert_eq!(rows.iter().map(|r| r.value.value).collect::<Vec<_>>(), vec![2.0, 2.0, 2.0, 0.6, 1.0, 0.7, 1.0, 1.0, 60.0, 0.01, 0.1, 1000.0, 200.0]);
+        assert_eq!(rows.iter().map(|r| r.value.value).collect::<Vec<_>>(), vec![2.0, 2.0, 2.0, 0.6, 1.0, 0.7, 1.0, 1.0, 0.0, 60.0, 0.01, 0.1, 1000.0, 200.0]);
         assert_eq!(rows[0].words(), "Second order (accurate)");
         assert_eq!(rows[2].words(), "Second order (BDF2)");
         // the time discretisation counts in time only, the turbulence convection with a model

@@ -497,6 +497,7 @@ fn settings(kind: Kind, dir: &Path) -> Vec<Setting> {
     set("turbulence relaxation", none(), solver("turbulence_relaxation", json!(0.3)));
     set("energy relaxation", vec![heat.clone(), hot.clone()], solver("energy_relaxation", json!(0.4)));
     set("corrections for slanted cells", none(), solver("mesh_correction_passes", json!(3)));
+    set("thin-layer pressure gradient", none(), solver("thin_layer_gradient", json!(1)));
     set("start iterations", none(), solver("start_iterations", json!(1)));
     set("pressure tolerance", none(), solver("pressure_tolerance", json!(0.5)));
     // (the equations of a fast gas in cells this large are solved in one sweep: a gas as thick as syrup asks for more)
@@ -530,8 +531,9 @@ const HARMLESS: &[Reason] = &[
     ("turbulent Prandtl number", |k| k.smooth() && k != Lattice, "there is no turbulence model"),
     ("first-order turbulence", Kind::smooth, "there is no turbulence model"),
     ("turbulence relaxation", Kind::smooth, "there is no turbulence model"),
-    ("low y+ walls", Kind::smooth, "there is no turbulence model"),
+    ("low y+ walls", |k| k.smooth() && k != Lattice, "there is no turbulence model"),
     ("wall functions", |k| k.smooth() && k != Lattice, "there is no turbulence model"),
+    ("low y+ walls", |k| k == Lattice, "its walls hold the fluid by themselves at so low a Reynolds number"),
     ("low y+ walls", |k| k == DensityBasedSst, "it solves the flow down to the wall as it is"),
     ("model of the small eddies", |k| k != Eddies, "it belongs to a model that resolves the large ones"),
     ("eddies at the inlet", |k| k != Eddies, "they belong to a model that resolves eddies"),
@@ -540,6 +542,7 @@ const HARMLESS: &[Reason] = &[
     ("first-order time", Kind::steady, "a steady run has no time steps"),
     ("time step", Kind::steady, "a steady run has no time steps"),
     ("adaptive time steps", Kind::steady, "a steady run has no time steps"),
+    ("thin-layer pressure gradient", |_| true, "the meshes of this test have no prism layers, and the gradient changes only where a crushed stack meets a core cell"),
     ("start iterations", Kind::in_time, "they belong to a steady run"),
     ("start velocity", |k| k.steady() && k.density_based(), "a steady answer does not hang on its start"),
     ("start velocity by a formula", |k| k.steady() && k.density_based(), "a steady answer does not hang on its start"),

@@ -4,7 +4,7 @@
 Which cases have been run, with what result, and which need a new run because the code they
 depend on has changed since. The full history is `results/validation_runs.jsonl`.
 
-**246 cases: 3 up to date, 243 stale, 0 never run.**
+**248 cases: 0 up to date, 246 stale, 2 never run.**
 
 *Up to date*: the source of the crates the case uses and its own folder are byte for byte what they were at the last recorded run. *Stale*: something changed since, so run it again (`cargo xtask status --run`). The "Declared" column is the status the case claims in its case.toml; "Last run" is the ledger.
 
@@ -109,6 +109,7 @@ depend on has changed since. The full history is `results/validation_runs.jsonl`
 | fv-heated-pipe-variable-properties | heated-pipe-variable-properties | finite volume | not validated | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
 | fv-heated-plate | heated-plate | finite volume | validated | STALE | PASS | full | 0.13.0 | 2026-12-26 04:46:08 | d646085+ | desktop |
 | fv-interface-mms | interface-mms | finite volume | verified | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
+| fv-les-backstep-lmk | les-backstep-lmk | finite volume | not validated | never run |  |  |  |  |  |  |
 | fv-les-channel-retau395 | les-channel-retau395 | finite volume | partial | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
 | fv-les-cylinder-re3900 | les-cylinder-re3900 | finite volume | not validated | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
 | fv-les-decaying-isotropic | les-decaying-isotropic | finite volume | partial | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
@@ -140,6 +141,7 @@ depend on has changed since. The full history is `results/validation_runs.jsonl`
 | fv-radiation-cavity | radiation-cavity | finite volume | validated | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
 | fv-radiation-cube | radiation-cube | finite volume | not validated | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
 | fv-radiation-slab | radiation-slab | finite volume | verified | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
+| fv-rectangular-wing | rectangular-wing | finite volume | partial | never run |  |  |  |  |  |  |
 | fv-rotating-channel | rotating-channel | finite volume | not validated | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
 | fv-rotating-disk-enclosed | rotating-disk-enclosed | finite volume | validated | STALE | PASS | full | 0.14.0 | 2026-12-30 21:48:02 | 81085e68+ | vm |
 | fv-rough-channel | rough-channel | finite volume | not validated | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
@@ -219,9 +221,9 @@ depend on has changed since. The full history is `results/validation_runs.jsonl`
 | solid-cantilever-elastica | solid-cantilever-elastica | finite volume | verified | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
 | turbulent-pipe-heated-viscosity-correction | turbulent-pipe-heated-viscosity-correction | finite volume | partial | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
 | turbulent-pipe-shear-thinning-dodge-metzner | turbulent-pipe-shear-thinning-dodge-metzner | finite volume | not validated | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
-| val-07-motion | val-07-motion | body motion | verified | up to date | PASS | quick | 0.14.0 | 2026-12-30 21:48:06 | 81085e68+ | vm |
-| val-14-floating | val-14-floating | body motion | partial | up to date | PASS | quick | 0.14.0 | 2026-12-30 21:48:06 | 81085e68+ | vm |
-| val-16-launch | val-16-launch | body motion | partial | up to date | PASS | quick | 0.14.0 | 2026-12-30 21:48:06 | 81085e68+ | vm |
+| val-07-motion | val-07-motion | body motion | verified | STALE | PASS | quick | 0.14.0 | 2026-12-30 21:48:06 | 81085e68+ | vm |
+| val-14-floating | val-14-floating | body motion | partial | STALE | PASS | quick | 0.14.0 | 2026-12-30 21:48:06 | 81085e68+ | vm |
+| val-16-launch | val-16-launch | body motion | partial | STALE | PASS | quick | 0.14.0 | 2026-12-30 21:48:06 | 81085e68+ | vm |
 | vof-advection | advection | finite volume, free surface (VOF) | verified | STALE | PASS | quick | 0.14.0 | 2026-12-30 21:48:06 | 81085e68+ | vm |
 | vof-bubble-growth-superheated | vof-bubble-growth-superheated | finite volume | not validated | STALE | PASS | quick | 0.14.0 | 2026-12-30 21:48:06 | 81085e68+ | vm |
 | vof-capillary-rise | capillary-rise | finite volume, free surface (VOF) | not validated | STALE | PASS | quick | 0.14.0 | 2026-12-30 21:48:06 | 81085e68+ | vm |
@@ -257,7 +259,7 @@ depend on has changed since. The full history is `results/validation_runs.jsonl`
 | vof-wedge-drop | wedge-drop | finite volume, free surface (VOF) | partial | STALE | PASS | quick | 0.14.0 | 2026-12-30 21:48:06 | 81085e68+ | vm |
 | waves-theory | theory | wave solver | verified | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
 
-## Phenomena checked by more than one case (8 of 230)
+## Phenomena checked by more than one case (8 of 232)
 
 The same physical problem validated with different solvers, models or set-ups. When code under one of them changes, compare the others.
 

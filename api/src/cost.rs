@@ -8,7 +8,7 @@
 //! Studio keeps those for its next sessions ([`speeds`], [`use_speeds`]).
 
 use crate::mesh::MeshStatus;
-use fluidcraft::case::{applicable, limits_run, step_limit, Basis, Case, Logic, ObjectList, RunKind, SolverMethod, StopCriterion, StopKind, STEADY_ITERATION_CAP};
+use fluidcraft::case::{applicable, limits_run, Basis, Case, CaseIssue, Logic, NodePath, ObjectList, RunKind, SolverMethod, StopCriterion, StopKind, STEADY_ITERATION_CAP};
 use fluidcraft::preflight::{duration, gpu_info, level_of, set_level, GpuInfo, Level};
 use fluidcraft_case::free_surface_turbulence::damping_applies;
 use fluidcraft_case::numerics::{FvNumerics, RunDevice};
@@ -16,6 +16,7 @@ use fluidcraft_case::outlet::Backflow;
 use fluidcraft_case::periodic::{PeriodicPair, PeriodicTransform};
 use fluidcraft_case::rotation::WallMotion;
 use fluidcraft_case::setup::{BoundaryKind, Continuum, DesBase, Phases, SubgridModel, Time, Turbulence};
+use fluidcraft_mesh::memory::{self, Fit, Left};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
@@ -31,6 +32,9 @@ pub struct FvEstimate {
     pub cells_exact: bool,
     /// What the run holds in memory, about, bytes.
     pub memory: u64,
+    /// What it can do with at the least, bytes: a run that does not get that is refused.
+    #[serde(skip)]
+    pub least_memory: u64,
     /// The device the run will use: "GPU: …" or "CPU: 8 threads".
     pub device: String,
     pub on_gpu: bool,
@@ -145,9 +149,9 @@ fn rough(n: usize) -> String {
 /// lattice solver, and while the mesh's cells are not known (no part yet, or a mesh file that has
 /// not been read).
 pub fn estimate(case: &Case, status: &MeshStatus, size: Option<[f64; 3]>) -> Option<FvEstimate> {
-    let level = level_of(case).and_then(|l| status.levels.iter().find(|x| x.level == l));
-    let (cells, exact) = match level.filter(|l| status.planned_cells != Some(l.cells)) {
-        // another fidelity was picked since `status` was worked out
+    // another fidelity was picked since `status` was worked out
+    let picked = level_of(case).filter(|l| status.level != Some(*l)).and_then(|l| status.levels.iter().find(|x| x.level == l));
+    let (cells, exact) = match picked {
         Some(l) => (l.cells, false),
         None => match status.cells.filter(|_| status.up_to_date).or(status.in_memory) {
             Some(n) => (n, true),
@@ -190,14 +194,14 @@ fn estimate_for(case: &Case, cells: usize, cells_exact: bool, size: Option<[f64;
         Err(why) => (format!("CPU: {threads} thread{}", if threads == 1 { "" } else { "s" }), why.clone()),
     };
     let on_gpu = card.is_ok();
+    let (least, most) = memory_per_cell(&case.solver.method);
     let speed = speed(Kind::of(case, on_gpu), card.as_ref().ok(), threads);
     let seconds_per_step = speed.map(|(rate, _)| cells as f64 / rate);
     let list = applicable(&case.stopping, kind);
+    let limit = limits(case, size).into_iter().map(|(_, n)| n).min();
     let steps = match kind {
-        RunKind::Steady => {
-            Some(step_limit(&list, 1.0, f64::INFINITY).unwrap_or(if limits_run(&list, kind) { usize::MAX } else { STEADY_ITERATION_CAP })).filter(|n| *n < usize::MAX)
-        }
-        _ => time_steps(case, &list, size),
+        RunKind::Steady => Some(limit.unwrap_or(if limits_run(&list, kind) { usize::MAX } else { STEADY_ITERATION_CAP })).filter(|n| *n < usize::MAX),
+        _ => limit,
     };
     let wall =
         list.iter().filter(|c| c.enabled && c.logic == Logic::Or).filter_map(|c| if let StopKind::WallTime { seconds } = c.kind { Some(seconds) } else { None }).reduce(f64::min);
@@ -211,7 +215,8 @@ fn estimate_for(case: &Case, cells: usize, cells_exact: bool, size: Option<[f64;
         level: level_of(case),
         cells,
         cells_exact,
-        memory: BASE_MEMORY + cells as u64 * BYTES_PER_CELL,
+        memory: BASE_MEMORY + cells as u64 * most,
+        least_memory: cells as u64 * least,
         device,
         on_gpu,
         not_on_gpu,
@@ -222,15 +227,48 @@ fn estimate_for(case: &Case, cells: usize, cells_exact: bool, size: Option<[f64;
         steps,
         seconds,
         seconds_at_least,
-        sooner: sooner(&list),
+        sooner: sooner(case, &list),
     })
 }
 
-/// Memory of a run, about: measured for the pressure-based solver with k-ω SST and the γ
-/// transition model on meshes of 42 000 to 73 000 cells (4 200 to 4 900 bytes a cell beside the
-/// 100 MB the program takes itself).
-const BYTES_PER_CELL: u64 = 5_000;
+/// The memory of a run, bytes a cell: the least it can do with, and what it holds when more is there. A run takes 2.5 kB with
+/// the density-based solver and 3.3 kB with the pressure-based one (steady k-ω SST on 451,600 cells), and up to 1.6 kB more is
+/// held from making the mesh: 4.2 to 4.9 kB in all with k-ω SST and the γ transition model on 42,000 to 73,000 cells.
+pub(crate) fn memory_per_cell(method: &SolverMethod) -> (u64, u64) {
+    if matches!(method, SolverMethod::FvDensity { .. }) {
+        (2_000, 3_800)
+    } else {
+        (3_000, 4_900)
+    }
+}
+
+/// What the program takes itself, bytes.
 const BASE_MEMORY: u64 = 100_000_000;
+
+/// What is wrong when a run that costs `e`, on the mesh `mesh`, takes more memory than is `left`: an error when the run would
+/// be refused once its mesh is made (`memory_note` in [`crate::fv`]), else a warning. A fidelity of `levels` ([`levels`]) that
+/// fits is its fix.
+pub(crate) fn memory_issue(mesh: &str, e: &FvEstimate, levels: impl FnOnce() -> Vec<(Level, FvEstimate)>, left: Left) -> Option<CaseIssue> {
+    let fit = left.fit(e.memory);
+    if fit == Fit::Ram {
+        return None;
+    }
+    let node = NodePath::new(&["meshes", mesh]);
+    // (up to the colon it says enough for the line above the tree)
+    let what = |much: &str| format!("{much} memory to run {}: it takes about {}, and this computer has {} left", e.cells_text(), memory::size(e.memory), memory::size(left.ram));
+    let issue = if left.fit(e.least_memory) == Fit::No {
+        CaseIssue::error(node, what("too little"))
+    } else if fit == Fit::No {
+        CaseIssue::warning(node, format!("{}. If it runs out, the system ends the program with every case that is open in it", what("hardly enough")))
+    } else {
+        CaseIssue::warning(node, format!("{}, so the disk stands in for the rest, which makes the run many times slower", what("hardly enough")))
+    }
+    .rule("mesh.memory");
+    Some(match levels().into_iter().rev().find(|(l, x)| Some(*l) != e.level && x.memory <= left.ram) {
+        Some((l, x)) => issue.fix(format!("Use the {} level ({})", l.label(), x.cells_text()), "case.level", serde_json::json!({ "level": l })),
+        None => issue.hint("A mesh with larger cells, or a smaller domain, takes less."),
+    })
+}
 
 /// The threads a run of `cells` cells takes ([`crate::run::spawn`]).
 fn threads_for(case: &Case, cells: usize) -> usize {
@@ -240,23 +278,28 @@ fn threads_for(case: &Case, cells: usize) -> usize {
     }
 }
 
-/// The time steps of a run in time, when they are known before it starts: its time step is yours,
-/// or the one the latest run picked, and stays the same all through.
-fn time_steps(case: &Case, list: &ObjectList<StopCriterion>, size: Option<[f64; 3]>) -> Option<usize> {
-    let p = case.setup.regions.get(0).and_then(|r| case.setup.physics.by_name(&r.physics))?;
-    let by_count = || {
-        let steps = list.iter().filter(|c| matches!(c.kind, StopKind::Steps { .. })).cloned().collect();
-        step_limit(&steps, 1.0, f64::INFINITY)
+/// The limits among the stopping criteria of `case`, its part `size` across, that end a run by
+/// themselves: the name of each with the step it ends the run at, where that is known before the run
+/// starts. A limit on the time of a finite-volume run is known in steps when its time step is yours, or
+/// the one the latest run picked, and stays the same all through.
+pub(crate) fn limits(case: &Case, size: Option<[f64; 3]>) -> Vec<(String, usize)> {
+    let kind = case.solver.method.run_kind();
+    let one_step = || {
+        let p = case.setup.regions.get(0).and_then(|r| case.setup.physics.by_name(&r.physics))?;
+        (!p.time_step_varies() && p.time_step.value.is_finite() && p.time_step.value > 0.0).then_some(())
     };
-    let dt = p.time_step.value;
-    if p.time_step_varies() || !dt.is_finite() || dt <= 0.0 {
-        return by_count();
-    }
-    match size {
+    let clock = match kind {
+        RunKind::Steady => None,
         // (one flow-through as the run counts it: at the speed of its inflow)
-        Some(size) => crate::run::timing(case, Some(size)).and_then(|(_, pass)| step_limit(list, dt, pass)),
-        None => by_count(),
-    }
+        RunKind::Transient => one_step().and_then(|_| crate::run::timing(case, size)),
+        RunKind::Lattice => crate::run::timing(case, size),
+    };
+    let at = |c: &StopCriterion| match (&c.kind, clock) {
+        (StopKind::Steps { steps }, _) => Some(*steps),
+        (_, Some((dt, pass))) => c.step_limit(dt, pass),
+        _ => None,
+    };
+    applicable(&case.stopping, kind).iter().filter(|c| c.enabled && c.logic == Logic::Or).filter_map(|c| Some((c.name.clone(), at(c)?))).collect()
 }
 
 /// The first iteration at which a report that has settled can end a steady run: its criterion waits
@@ -275,16 +318,18 @@ fn earliest(list: &ObjectList<StopCriterion>) -> Option<f64> {
 /// Whether something else than a limit can end the runs of `case`, so that its limit is the most
 /// they take.
 pub fn ends_sooner(case: &Case) -> bool {
-    !sooner(&applicable(&case.stopping, case.solver.method.run_kind())).is_empty()
+    !sooner(case, &applicable(&case.stopping, case.solver.method.run_kind())).is_empty()
 }
 
-/// What ends a run before its limit, in words.
-fn sooner(list: &ObjectList<StopCriterion>) -> Vec<String> {
+/// What ends a run of `case` before its limit, in words, from the criteria `list` that it checks.
+fn sooner(case: &Case, list: &ObjectList<StopCriterion>) -> Vec<String> {
     let percent = |v: f64| format!("{} %", (v * 100.0 * 1e6).round() / 1e6);
     let when = |k: &StopKind| match k {
         StopKind::Asymptotic { report, window, tolerance, relative, basis, .. } => {
-            let within = if *relative { percent(*tolerance) } else { format!("{tolerance}") };
-            format!("\"{report}\" stays within {within} over {window} {}", if *basis == Basis::Iterations { "iterations" } else { "s" })
+            let steady = *basis == Basis::Iterations;
+            let rest = if steady && *relative { case.rest_within(report, *tolerance) } else { String::new() };
+            let within = if *relative { percent(*tolerance) + case.share_of(report) } else { format!("{tolerance}") };
+            format!("\"{report}\" stays within {within}{rest} over {window} {}", if steady { "iterations" } else { "s" })
         }
         StopKind::Residual { equations, below } if equations.is_empty() => format!("every residual is below {below:e}"),
         StopKind::Residual { equations, below } => format!("the residuals of {} are below {below:e}", equations.join(", ")),
@@ -592,7 +637,11 @@ mod tests {
         let d = estimate_for(&c, 100_000, false, None, none).unwrap();
         assert_eq!(d.steps, Some(500));
         assert!((d.seconds.unwrap() * 4.0 - e.seconds.unwrap()).abs() < 1e-6 * e.seconds.unwrap());
-        assert!(d.sooner.contains(&"\"Drag coefficient\" stays within 1 % over 100 iterations".to_string()), "{:?}", d.sooner);
+        assert!(
+            d.sooner.contains(&"\"Drag coefficient\" stays within 1 % and the rest of the force within 4 % (2 % while it keeps rising or falling) over 100 iterations".to_string()),
+            "{:?}",
+            d.sooner
+        );
         // its criterion looks at the drag from iteration 200: the shortest the run can be
         assert_eq!(d.seconds_at_least, d.seconds_per_step.map(|s| 200.0 * s));
         assert!(e.seconds_at_least.is_none(), "the residuals alone tell nothing about the time: {e:?}");
@@ -704,7 +753,7 @@ mod tests {
         use crate::mesh::LevelCells;
         let mut c = case(Turbulence::KOmegaSst);
         let levels = Level::ALL.into_iter().zip([10_000, 40_000, 160_000]).map(|(level, cells)| LevelCells { level, cells }).collect();
-        let mut st = MeshStatus { planned_cells: Some(40_000), levels, ..Default::default() };
+        let mut st = MeshStatus { planned_cells: Some(40_000), level: Some(Level::Standard), levels, ..Default::default() };
         let cells = |c: &Case, st: &MeshStatus| estimate(c, st, None).map(|e| (e.cells, e.cells_exact)).unwrap();
         assert_eq!(cells(&c, &st), (40_000, false));
         // the mesh a run made of these sizes is still in memory, or it was generated: its own count
@@ -719,6 +768,31 @@ mod tests {
             self::levels(&c, &st, None).iter().map(|(l, e)| (*l, e.cells)).collect::<Vec<_>>(),
             [(Level::Draft, 10_000), (Level::Standard, 40_000), (Level::Final, 160_000)]
         );
+    }
+
+    /// A pump of 22 million cells was to run on a computer with 15 GB of memory, and nothing was said before its mesh was made.
+    #[test]
+    fn a_run_that_does_not_fit_in_the_memory_is_told_before_it_starts() {
+        const GB: u64 = 1_000_000_000;
+        let mut c = case(Turbulence::KOmegaSst);
+        set_level(&mut c, Level::Standard).unwrap();
+        let at = |cells: usize| estimate_for(&c, cells, false, None, none).unwrap();
+        let levels = [(Level::Draft, at(2_800_000)), (Level::Standard, at(22_000_000)), (Level::Final, at(170_000_000))];
+        let told = |cells: usize, ram: u64, all: u64| memory_issue("Automated", &at(cells), || levels.to_vec(), Left { ram: ram * GB, all: all * GB });
+        assert!(told(2_800_000, 15, 15).is_none());
+        let i = told(22_000_000, 15, 20).unwrap();
+        assert_eq!((i.is_error(), i.node.0.as_str()), (true, "meshes/Automated"));
+        assert_eq!(i.message, "too little memory to run about 22 M cells: it takes about 108 GB, and this computer has 15.0 GB left");
+        let f = i.fix.unwrap();
+        assert_eq!((f.label.as_str(), f.command.as_str(), &f.params), ("Use the Draft level (about 2.8 M cells)", "case.level", &serde_json::json!({"level": "draft"})));
+        // it is refused by the least it can do with, as the run would be
+        assert!(told(5_100_000, 15, 15).unwrap().is_error());
+        let i = told(4_900_000, 15, 15).unwrap();
+        assert!(!i.is_error() && i.message.ends_with("the system ends the program with every case that is open in it"), "{}", i.message);
+        let i = told(4_000_000, 15, 40).unwrap();
+        assert!(!i.is_error() && i.message.contains("the disk stands in for the rest"), "{}", i.message);
+        // no fidelity fits
+        assert!(told(4_000_000, 8, 8).unwrap().fix.is_none());
     }
 
     #[test]

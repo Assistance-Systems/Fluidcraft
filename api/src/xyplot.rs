@@ -25,7 +25,7 @@ pub fn sources(s: &Session, xy: &XyPlot, run: Option<u32>) -> Result<Vec<Arc<Fie
     if xy.steps.is_empty() {
         return match run {
             Some(n) => s.load_fields(n, None).map(|f| vec![f]),
-            None => s.fields().or_else(|e| fluidcraft_case::results::list(&s.output_dir()).iter().rev().find_map(|(n, _)| s.load_fields(*n, None).ok()).ok_or(e)).map(|f| vec![f]),
+            None => s.fields().or_else(|e| s.runs_newest_first().iter().find_map(|(n, _)| s.load_fields(*n, None).ok()).ok_or(e)).map(|f| vec![f]),
         };
     }
     let n = run_of(s, run).ok_or("the plot's steps are saved steps of a run: run the case first (with Save fields every …), or give run (results.list)")?;
@@ -34,7 +34,7 @@ pub fn sources(s: &Session, xy: &XyPlot, run: Option<u32>) -> Result<Vec<Arc<Fie
 
 /// The run whose saved steps an XY plot reads: `run`, the session's run, or the latest stored run.
 fn run_of(s: &Session, run: Option<u32>) -> Option<u32> {
-    run.or_else(|| s.run_dir.as_ref().and_then(|d| d.file_name()?.to_str()?.parse().ok())).or_else(|| fluidcraft_case::results::list(&s.output_dir()).last().map(|r| r.0))
+    run.or_else(|| s.run_dir.is_some().then(|| s.run_number() as u32)).or_else(|| s.newest_run().map(|r| r.0))
 }
 
 /// The time steps (and times, s) whose fields the run an XY plot reads has saved, oldest first.
@@ -88,7 +88,7 @@ pub fn plot_with(case: &Case, m: &Monitor, sets: &[Arc<FieldSet>], meshes: &[Geo
         [f] => f.label(),
         _ => String::new(),
     };
-    Ok((Plot { title: m.name.clone(), x_label: xy.x.label().into(), y_label, series, style: m.style.clone() }, notes))
+    Ok((Plot { title: m.name.clone(), x_label: xy.x.label().into(), y_label, series, history: false, style: m.style.clone() }, notes))
 }
 
 /// The points of a series (horizontal, vertical) and a note on how they were taken.

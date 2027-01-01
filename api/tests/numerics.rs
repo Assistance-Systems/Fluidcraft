@@ -63,7 +63,7 @@ fn the_numerics_are_the_solvers_own_until_you_set_them() {
     assert_eq!(fields, fluidcraft_case::numerics::FIELDS.to_vec());
     let values: Vec<&Value> = rows.iter().map(|r| &r["value"]).collect();
     let second = json!("second");
-    assert_eq!(values, [&second, &second, &second, &json!(0.6), &json!(1.0), &json!(0.7), &json!(1.0), &json!(1), &json!(60), &json!(0.01), &json!(0.1), &json!(1000), &json!(200)], "{rows:?}");
+    assert_eq!(values, [&second, &second, &second, &json!(0.6), &json!(1.0), &json!(0.7), &json!(1.0), &json!(1), &json!(0), &json!(60), &json!(0.01), &json!(0.1), &json!(1000), &json!(200)], "{rows:?}");
     assert!(rows.iter().all(|r| r["auto"] == true && r["locked"] == false), "{rows:?}");
     // laminar, steady, without heat: neither the turbulence values nor the time discretisation
     // nor the energy relaxation is used, and they say so

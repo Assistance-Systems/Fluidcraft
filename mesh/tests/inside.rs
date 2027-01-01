@@ -82,7 +82,7 @@ fn snapped(s: &OctreeSpec, mesh: &PolyMesh) -> PolyMesh {
     // the walls first: a point of an opening and a wall that share no edge follows the wall
     let (open, walls): (Vec<usize>, Vec<usize>) = (0..s.surfaces.len()).partition(|k| s.open.contains(k));
     let refs: Vec<(&str, &[[V3; 3]])> = walls.iter().chain(&open).map(|&k| (s.surfaces[k].name.as_str(), s.surfaces[k].triangles.as_slice())).collect();
-    snap_inside(&mut m, &refs, 3, 30, &Progress::NONE).unwrap();
+    snap_inside(&mut m, &refs, &[], 3, 30, &Progress::NONE).unwrap();
     m
 }
 

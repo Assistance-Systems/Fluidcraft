@@ -34,7 +34,8 @@ pub enum Steps {
 #[derive(Clone, Debug)]
 pub struct Request {
     pub scene: String,
-    /// The run whose saved fields to draw (its number in results.list); None = the newest run.
+    /// The run whose saved fields to draw (its number in results.list); None = the case's newest that
+    /// saved some.
     pub run: Option<u32>,
     pub steps: Steps,
     pub width: u32,
@@ -69,7 +70,7 @@ impl Default for Request {
 pub fn scene_for(case: &fluidcraft::case::Case, name: &str, set: &fluidcraft_post::FieldSet) -> Result<FieldScene, String> {
     match case.scenes.by_name(name).map(|s| s.kind.clone()) {
         Some(k @ (SceneKind::VelocityHorizontal | SceneKind::VelocityVertical)) => {
-            crate::scenes::velocity_plane(&k, set, case.fluid_inside()).ok_or_else(|| "the fields have no extent to place the plane in".to_string())
+            crate::scenes::velocity_plane(&k, set, case.fluid_inside(), crate::mesh::part_box_of(case)).ok_or_else(|| "the fields have no extent to place the plane in".to_string())
         }
         _ => crate::scenes::field_scene(case, name).cloned(),
     }
@@ -89,21 +90,20 @@ fn file_safe(s: &str) -> String {
 /// Draw the scene at the requested steps of the run and write the Blender folder. `progress`
 /// gets (done, total) as frames are drawn.
 pub fn export(s: &Session, r: &Request, progress: &mut dyn FnMut(usize, usize)) -> Result<Written, String> {
-    export_case(&s.case, &s.output_dir(), r, progress)
+    export_case(&s.case, &s.output_dir(), &Request { run: r.run.or_else(|| run_drawn(s)), ..r.clone() }, progress)
 }
 
-/// [`export`] from a case and its output folder (for a thread that has no session).
+/// The run a scene is drawn at when none is named: the case's newest that saved some fields.
+pub fn run_drawn(s: &Session) -> Option<u32> {
+    let saved = |d: &Path| fluidcraft_case::results::read_manifest(d).is_ok_and(|m| !m.post.is_empty());
+    s.runs_newest_first().into_iter().find(|r| saved(&r.1)).map(|r| r.0)
+}
+
+/// [`export`] from a case and its output folder, for a thread that has no session. `r` names the run
+/// ([`run_drawn`]), as other cases can have theirs in that folder too.
 pub fn export_case(case: &fluidcraft::case::Case, output: &Path, r: &Request, progress: &mut dyn FnMut(usize, usize)) -> Result<Written, String> {
-    let output = output.to_path_buf();
-    let runs = fluidcraft_case::results::list(&output);
-    let (run, dir) = match r.run {
-        Some(n) => runs.into_iter().find(|x| x.0 == n).ok_or_else(|| format!("there is no run {n} in {}", output.display()))?,
-        None => runs
-            .into_iter()
-            .filter(|x| fluidcraft_case::results::read_manifest(&x.1).is_ok_and(|m| !m.post.is_empty()))
-            .max_by_key(|x| x.0)
-            .ok_or("no run has saved fields yet: run the case first (fields are saved at the end and at every history save)")?,
-    };
+    let run = r.run.ok_or("no run of this case has saved fields yet: run the case first (fields are saved at the end and at every history save)")?;
+    let dir = crate::fields::run_folder(output, run)?;
     let m = fluidcraft_case::results::read_manifest(&dir).map_err(|e| format!("run {run}: {e}"))?;
     if m.post.is_empty() {
         return Err(format!("run {run} saved no fields: a run saves them at its end and at every history save"));

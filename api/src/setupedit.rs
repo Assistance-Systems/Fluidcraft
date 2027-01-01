@@ -535,6 +535,11 @@ pub fn names(s: &mut Setup, kind: SetupKind, region: Option<&str>) -> Result<Vec
     Ok(on_list!(s, kind, region, l => l.iter().map(|x| x.name().to_string()).collect::<Vec<_>>()))
 }
 
+/// The objects of the list of `kind` as plain data.
+pub(crate) fn values(s: &mut Setup, kind: SetupKind, region: Option<&str>) -> Result<Vec<serde_json::Value>, String> {
+    Ok(on_list!(s, kind, region, l => l.iter().map(|x| serde_json::to_value(x).unwrap_or_default()).collect::<Vec<_>>()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

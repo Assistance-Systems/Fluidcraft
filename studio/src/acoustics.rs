@@ -82,9 +82,9 @@ pub fn results(ui: &mut egui::Ui, session: &Session) {
     }
     // the runs, looked at every few seconds
     if v.runs.as_ref().is_none_or(|r| r.0.elapsed() > Duration::from_secs(3)) {
-        let runs = fluidcraft_case::results::list(&session.output_dir());
-        let rec = runs.iter().rev().find(|r| !record::sources(&r.1).is_empty()).cloned();
-        let ff = runs.iter().rev().find(|r| r.1.join(record::DIR).join(farfield::FILE).is_file()).cloned();
+        let runs = session.runs_newest_first();
+        let rec = runs.iter().find(|r| !record::sources(&r.1).is_empty()).cloned();
+        let ff = runs.iter().find(|r| r.1.join(record::DIR).join(farfield::FILE).is_file()).cloned();
         v.runs = Some((Instant::now(), rec, ff));
     }
     let (rec, ff) = v.runs.as_ref().map(|r| (r.1.clone(), r.2.clone())).unwrap_or_default();
@@ -172,7 +172,7 @@ pub fn results(ui: &mut egui::Ui, session: &Session) {
             ui.label(t);
             ui.end_row();
         };
-        row(ui, "Position", format!("{:.3}, {:.3}, {:.3} m", m.position[0], m.position[1], m.position[2]));
+        row(ui, "Position", crate::quantity::point(m.position));
         row(ui, "Sound pressure level", format!("{:.1} dB  ({:.1} dB(A)) re {}", m.oaspl_db, m.oaspl_a_db, pressure(f.reference_pressure)));
         row(ui, "Loudest line", format!("{:.1} Hz at {:.1} dB", m.peak_hz, m.peak_db));
         row(ui, "RMS pressure", format!("{:.4e} Pa", m.p_rms_pa));
@@ -278,7 +278,7 @@ fn signal_round(x: f64) -> String {
 
 /// A plot of level against frequency, the frequency axis log or not.
 fn level_plot(id: &str, log: bool) -> Plot<'static> {
-    let p = Plot::new(id).height(240.0).legend(Legend::default()).allow_scroll(false).y_axis_label("level [dB]");
+    let p = crate::plotview::empty(id).height(240.0).legend(Legend::default()).allow_scroll(false).y_axis_label("level [dB]");
     if !log {
         return p.x_axis_label("frequency [Hz]");
     }
@@ -346,14 +346,17 @@ fn bands(ui: &mut egui::Ui, sp: &farfield::Spectrum, p_ref: f64, a_weighted: boo
 fn pressure_plot(ui: &mut egui::Ui, sig: &Signal) {
     let idx = signal::thin(&(0..sig.len()).collect::<Vec<_>>(), 4000);
     let series = |v: &[f64]| -> Vec<[f64; 2]> { idx.iter().map(|k| [sig.time(*k), v[*k]]).collect() };
-    Plot::new("far field pressure").height(240.0).legend(Legend::default()).allow_scroll(false).x_axis_label("reception time [s]").y_axis_label("acoustic pressure [Pa]").show(
-        ui,
-        |p| {
+    crate::plotview::empty("far field pressure")
+        .height(240.0)
+        .legend(Legend::default())
+        .allow_scroll(false)
+        .x_axis_label("reception time [s]")
+        .y_axis_label("acoustic pressure [Pa]")
+        .show(ui, |p| {
             p.line(Line::new("pressure", PlotPoints::from(series(&sig.p))));
             p.line(Line::new("thickness", PlotPoints::from(series(&sig.thickness))));
             p.line(Line::new("loading", PlotPoints::from(series(&sig.loading))));
-        },
-    );
+        });
 }
 
 #[cfg(test)]

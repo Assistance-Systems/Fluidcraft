@@ -12,7 +12,7 @@ use fluidcraft::case::{Case, SceneKind};
 use fluidcraft_api::animation::{self, Request};
 use fluidcraft_api::guard;
 use fluidcraft_api::session::OpenedState;
-use fluidcraft_api::states::{self, SavedState};
+use fluidcraft_api::states::{self, Listing, SavedState};
 use fluidcraft_api::Session;
 use fluidcraft_post::FieldSet;
 use std::path::{Path, PathBuf};
@@ -32,6 +32,8 @@ struct Loading {
 #[derive(Default)]
 struct History {
     when: Option<Instant>,
+    /// The session's run when the folder was read, whether it went, and the state that was open.
+    of: Option<(u64, bool, Option<PathBuf>)>,
     folder: PathBuf,
     run: Option<u32>,
     states: Vec<SavedState>,
@@ -64,26 +66,45 @@ fn keep_own(states: &mut Vec<SavedState>, run: &Path) {
     states.retain(|x| x.file.starts_with(run));
 }
 
+/// Whether the run whose states are shown still goes: the session knows of its `own`, and the run
+/// `run` of a folder says so itself.
+fn goes(l: &Listing, own: Option<bool>, run: Option<u32>) -> bool {
+    own.unwrap_or_else(|| l.runs.iter().any(|r| r.state == "running" && run.is_none_or(|n| n == r.run)))
+}
+
 impl TimeBar {
     fn refresh(&mut self, s: &Session) {
-        if self.history.when.is_some_and(|t| t.elapsed() < Duration::from_secs(3)) {
+        // at once when the session's run starts or ends, or a state is opened or closed, too: the
+        // window may not be drawn again after it
+        let of = Some((s.run_id, s.running(), s.opened.as_ref().map(|o| o.state.file.clone())));
+        if self.history.of == of && self.history.when.is_some_and(|t| t.elapsed() < Duration::from_secs(3)) {
             return;
         }
-        let (folder, run) = match &s.opened {
-            Some(o) => (o.folder.clone(), o.state.run),
-            None => (s.output_dir(), None),
+        (self.history.when, self.history.of) = (Some(Instant::now()), of);
+        let own = s.run_dir.as_ref().filter(|_| s.opened.is_none());
+        let (folder, listing) = match &s.opened {
+            Some(o) => (o.folder.clone(), states::list(&o.folder)),
+            None => (s.output_dir(), s.saved_states()),
         };
-        self.history.when = Some(Instant::now());
-        match states::list(&folder) {
-            Ok(l) => {
-                self.history.running = l.running();
+        self.history.states.clear();
+        if let Ok(l) = listing {
+            // the run of the state that is open; without one the session's own, or the one the case
+            // shows when it is opened again, and no other's
+            let run = match &s.opened {
+                Some(o) => o.state.run,
+                None => own.map(|_| s.run_number() as u32).or(match l.meant {
+                    states::Meant::Run(n) => Some(n),
+                    _ => None,
+                }),
+            };
+            if run.is_some() || s.opened.is_some() {
                 self.history.states = animation::history(&l, run);
-                if let (None, Some(own)) = (&s.opened, &s.run_dir) {
-                    keep_own(&mut self.history.states, own);
-                }
-                self.history.run = run.or_else(|| self.history.states.first().and_then(|x| x.run));
             }
-            Err(_) => self.history.states.clear(),
+            if let Some(own) = own {
+                keep_own(&mut self.history.states, own);
+            }
+            self.history.run = run.or_else(|| self.history.states.first().and_then(|x| x.run));
+            self.history.running = goes(&l, own.map(|_| s.running()), self.history.run);
         }
         self.history.folder = folder;
     }
@@ -142,7 +163,8 @@ impl TimeBar {
         }
     }
 
-    /// The bar. Nothing is drawn until the run has saved a state.
+    /// The bar. Nothing is drawn until the run has saved a state, nor for the only one of a run that
+    /// has ended: the scenes show that already.
     pub fn ui(&mut self, ui: &mut egui::Ui, s: &mut Session) -> Asked {
         let mut out = Asked::default();
         self.pending = None;
@@ -155,6 +177,11 @@ impl TimeBar {
         }
         let here = self.here(s);
         let busy = self.loading.is_some();
+        let one = n == 1 && !self.history.running;
+        if one && s.opened.is_none() && !busy {
+            self.playing = false;
+            return out;
+        }
         let mut go: Option<usize> = self.pending.take();
         let mut live = false;
         // the position to step from: the state shown, else the latest
@@ -174,31 +201,31 @@ impl TimeBar {
         // wraps: a row wider than its pane would widen the view under it
         ui.horizontal_wrapped(|ui| {
             let tip = |t: &str| t.to_string();
-            if ui.add_enabled(at > 0, egui::Button::new("|<").small()).on_hover_text(tip("First saved state")).clicked() {
-                go = Some(0);
-                self.playing = false;
-            }
-            if ui.add_enabled(at > 0, egui::Button::new("<").small()).on_hover_text(tip("Step back one saved state")).clicked() {
-                go = Some(at - 1);
-                self.playing = false;
-            }
-            let label = if self.playing { "Pause" } else { "Play" };
-            if ui.add(egui::Button::new(label).small()).on_hover_text("Play the saved states one after the other: every field scene follows").clicked() {
-                self.playing = !self.playing;
-                if self.playing && at + 1 >= n && !self.looping {
-                    go = Some(0);
-                }
-            }
-            if ui.add_enabled(at + 1 < n, egui::Button::new(">").small()).on_hover_text(tip("Step forward one saved state")).clicked() {
-                go = Some(at + 1);
-                self.playing = false;
-            }
-            if ui.add_enabled(at + 1 < n, egui::Button::new(">|").small()).on_hover_text(tip("Last saved state")).clicked() {
-                go = Some(n - 1);
-                self.playing = false;
-            }
             let mut k = at + 1;
             if n > 1 {
+                if ui.add_enabled(at > 0, egui::Button::new("|<").small()).on_hover_text(tip("First saved state")).clicked() {
+                    go = Some(0);
+                    self.playing = false;
+                }
+                if ui.add_enabled(at > 0, egui::Button::new("<").small()).on_hover_text(tip("Step back one saved state")).clicked() {
+                    go = Some(at - 1);
+                    self.playing = false;
+                }
+                let label = if self.playing { "Pause" } else { "Play" };
+                if ui.add(egui::Button::new(label).small()).on_hover_text("Play the saved states one after the other: every field scene follows").clicked() {
+                    self.playing = !self.playing;
+                    if self.playing && at + 1 >= n && !self.looping {
+                        go = Some(0);
+                    }
+                }
+                if ui.add_enabled(at + 1 < n, egui::Button::new(">").small()).on_hover_text(tip("Step forward one saved state")).clicked() {
+                    go = Some(at + 1);
+                    self.playing = false;
+                }
+                if ui.add_enabled(at + 1 < n, egui::Button::new(">|").small()).on_hover_text(tip("Last saved state")).clicked() {
+                    go = Some(n - 1);
+                    self.playing = false;
+                }
                 ui.spacing_mut().slider_width = (ui.available_width() - 330.0).clamp(80.0, 600.0);
                 let r = ui.add(egui::Slider::new(&mut k, 1..=n).show_value(false)).on_hover_text("Drag over the saved states of the run");
                 if r.changed() {
@@ -206,14 +233,18 @@ impl TimeBar {
                     self.playing = false;
                 }
             }
-            ui.label(format!("State {} of {}", k, n));
-            ui.label(self.history.states[k - 1].moment());
-            ui.checkbox(&mut self.looping, "Loop").on_hover_text("Start again from the first state after the last");
-            ui.add(egui::DragValue::new(&mut self.speed).range(0.2..=60.0).speed(0.1).suffix(" states/s")).on_hover_text("How fast Play goes");
-            if here.is_some() {
-                if ui.small_button("Live").on_hover_text("Close the state shown and show the run's own fields again").clicked() {
-                    live = true;
-                }
+            if n > 1 {
+                ui.label(format!("State {} of {}", k, n));
+            }
+            // (one opened from another folder is not among them)
+            let other = s.opened.as_ref().filter(|_| here.is_none() && !busy);
+            ui.label(other.map_or(&self.history.states[k - 1], |o| &o.state).of_run());
+            if n > 1 {
+                ui.checkbox(&mut self.looping, "Loop").on_hover_text("Start again from the first state after the last");
+                ui.add(egui::DragValue::new(&mut self.speed).range(0.2..=60.0).speed(0.1).suffix(" states/s")).on_hover_text("How fast Play goes");
+            }
+            if s.opened.is_some() {
+                live = back(ui, s);
             } else {
                 ui.label(RichText::new("showing the run's own fields").weak());
             }
@@ -263,7 +294,7 @@ impl TimeBar {
         let end = track_end(step, total, self.history.states.iter().filter(|x| own(x)).filter_map(|x| x.step));
         ui.horizontal(|ui| {
             ui.label(RichText::new(format!("Run {run}")).strong());
-            if s.opened.is_some() && ui.small_button("Live").on_hover_text("Close the state shown and show the run's own fields again").clicked() {
+            if s.opened.is_some() && back(ui, s) {
                 s.opened = None;
                 out.closed = true;
                 self.playing = false;
@@ -303,6 +334,16 @@ impl TimeBar {
         });
         out
     }
+}
+
+/// The button that closes the saved state that is open. "Live" while the session's run goes.
+fn back(ui: &mut egui::Ui, s: &Session) -> bool {
+    let (word, tip) = if s.running() {
+        ("Live", "Close the state shown and show the run's own fields again")
+    } else {
+        ("Close", "Close the state shown and show what the case itself ended with again")
+    };
+    ui.small_button(word).on_hover_text(tip).clicked()
 }
 
 /// The step at the right end of the track: the run's last, else the furthest seen.
@@ -375,7 +416,9 @@ impl ExportWindow {
         self.open = true;
     }
 
-    pub fn show(&mut self, ctx: &egui::Context, case: &Case, output: &Path) -> Vec<(bool, String)> {
+    /// The window. `saved` gives the case's saved states ([`Session::saved_states`]), of which it
+    /// draws the run that is meant.
+    pub fn show(&mut self, ctx: &egui::Context, case: &Case, output: &Path, saved: &dyn Fn() -> Result<Listing, String>) -> Vec<(bool, String)> {
         let mut log = vec![];
         self.poll(&mut log);
         if !self.open {
@@ -389,7 +432,8 @@ impl ExportWindow {
             self.dir = output.join("animation").display().to_string();
         }
         let ffmpeg = self.ffmpeg.get_or_insert_with(animation::find_ffmpeg).clone();
-        let history = states::list(output).map(|l| animation::history(&l, None)).unwrap_or_default();
+        let listing = saved().ok();
+        let history = listing.as_ref().map(|l| animation::history(l, None)).unwrap_or_default();
         let first = history.first().and_then(|s| s.step);
         let last = history.last().and_then(|s| s.step);
         let count = animation::select(&history, self.from, self.to, self.every).len();
@@ -478,8 +522,9 @@ impl ExportWindow {
                 }
                 None => {
                     let can = !self.scene.is_empty() && count > 0;
-                    if ui.add_enabled(can, egui::Button::new(RichText::new("Export").strong())).on_hover_text("Draw the pictures and make the video").clicked() {
-                        self.start(ctx, case, output, count, ffmpeg.is_some());
+                    let export = ui.add_enabled(can, egui::Button::new(RichText::new("Export").strong())).on_hover_text("Draw the pictures and make the video").clicked();
+                    if let Some(l) = listing.clone().filter(|_| export) {
+                        self.start(ctx, case, l, count, ffmpeg.is_some());
                     }
                 }
             }
@@ -513,7 +558,7 @@ impl ExportWindow {
         log
     }
 
-    fn start(&mut self, ctx: &egui::Context, case: &Case, output: &Path, total: usize, ffmpeg: bool) {
+    fn start(&mut self, ctx: &egui::Context, case: &Case, l: Listing, total: usize, ffmpeg: bool) {
         let (w, h, _) = SIZES[self.size];
         let mut req = Request::new(&self.scene, PathBuf::from(self.dir.trim()));
         (req.from, req.to, req.every, req.fps, req.width, req.height, req.mp4) = (self.from, self.to, self.every.max(1), self.fps.max(1), w, h, self.mp4 && ffmpeg);
@@ -521,12 +566,11 @@ impl ExportWindow {
         let cancel = Arc::new(AtomicBool::new(false));
         let done = Arc::new(AtomicUsize::new(0));
         let (stop, count, repaint) = (cancel.clone(), done.clone(), ctx.clone());
-        let (case, output) = (case.clone(), output.to_path_buf());
+        let case = case.clone();
         std::thread::Builder::new()
             .name("export animation".into())
             .spawn(move || {
                 let r = guard::attempt(|| {
-                    let l = states::list(&output).map_err(|e| e.to_string())?;
                     animation::export(&case, &l, &req, &mut |a, b| {
                         count.store(a, Ordering::Relaxed);
                         let _ = tx.send(Msg::Progress(a, b));
@@ -578,6 +622,23 @@ mod tests {
         let mut states = vec![saved("/results/002/fields/50.fc"), saved("/results/002/fields/100.fc")];
         keep_own(&mut states, Path::new("/results/002"));
         assert_eq!(states.len(), 2);
+    }
+
+    #[test]
+    fn whether_a_run_goes_is_told_of_the_one_whose_states_are_shown() {
+        let entry = |run: u32, state: &str| states::RunEntry { run, folder: PathBuf::from("a"), state: state.into(), solver: "fv".into(), time: 1.0, steps: 10 };
+        let l = Listing {
+            folder: PathBuf::from("a"),
+            kind: states::FolderKind::Output,
+            runs: vec![entry(1, "finished"), entry(2, "running")],
+            states: vec![],
+            mesh: None,
+            meant: Default::default(),
+        };
+        // run 1 was opened while run 2 goes
+        assert!(!goes(&l, None, Some(1)) && goes(&l, None, Some(2)) && goes(&l, None, None));
+        // the session's own run has ended whatever a folder read before that says
+        assert!(!goes(&l, Some(false), Some(2)) && goes(&l, Some(true), Some(1)));
     }
 
     #[test]

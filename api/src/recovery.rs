@@ -11,11 +11,12 @@
 //! case as it is now can be compared field by field.
 
 use fluidcraft::case::Case;
+use fluidcraft_case::restart::move_into_place;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub fn now_ms() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
@@ -47,6 +48,9 @@ pub struct RecoveryInfo {
     /// The last change before the autosave, e.g. "boundary.set".
     pub last_change: String,
     pub fluidcraft_version: String,
+    /// The folders of the runs the case has made since it was made or opened.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub runs: Vec<PathBuf>,
 }
 
 /// A session's autosave: its folder, its id and the case it last wrote.
@@ -55,6 +59,8 @@ pub struct Autosave {
     pub dir: PathBuf,
     pub id: String,
     last: Option<Case>,
+    /// The runs it last wrote.
+    last_runs: Vec<PathBuf>,
     last_try_ms: u64,
     /// The newest write failed, and that was said ([`Autosave::told`]).
     failing: bool,
@@ -63,7 +69,7 @@ pub struct Autosave {
 impl Autosave {
     pub fn new(dir: PathBuf) -> Autosave {
         let id = format!("{}-{}", std::process::id(), now_ms());
-        Autosave { dir, id, last: None, last_try_ms: 0, failing: false }
+        Autosave { dir, id, last: None, last_runs: vec![], last_try_ms: 0, failing: false }
     }
 
     fn case_file(&self) -> PathBuf {
@@ -71,9 +77,9 @@ impl Autosave {
     }
 
     /// Write the case (when it differs from what was last written).
-    pub fn write(&mut self, case: &Case, case_path: Option<&Path>, last_change: &str) -> std::io::Result<bool> {
+    pub fn write(&mut self, case: &Case, case_path: Option<&Path>, runs: Vec<PathBuf>, last_change: &str) -> std::io::Result<bool> {
         self.last_try_ms = now_ms();
-        if self.last.as_ref() == Some(case) {
+        if self.last.as_ref() == Some(case) && self.last_runs == runs {
             return Ok(false);
         }
         std::fs::create_dir_all(&self.dir)?;
@@ -85,9 +91,10 @@ impl Autosave {
             saved_at_ms: now_ms(),
             last_change: last_change.to_string(),
             fluidcraft_version: env!("CARGO_PKG_VERSION").to_string(),
+            runs: runs.clone(),
         };
         atomic_write(&info_file(&self.dir, &self.id), serde_json::to_string_pretty(&info).unwrap_or_default().as_bytes())?;
-        self.last = Some(case.clone());
+        (self.last, self.last_runs) = (Some(case.clone()), runs);
         Ok(true)
     }
 
@@ -113,7 +120,7 @@ impl Autosave {
 
     /// Take over a recovered file as this session's own (so it is cleaned up with it).
     pub fn adopt(&mut self, other: &str) {
-        let _ = std::fs::rename(case_file(&self.dir, other), self.case_file());
+        let _ = move_into_place(&case_file(&self.dir, other), &self.case_file(), BRIEFLY);
         let _ = std::fs::remove_file(info_file(&self.dir, other));
         self.last = None;
     }
@@ -127,10 +134,17 @@ fn info_file(dir: &Path, id: &str) -> PathBuf {
     dir.join(format!("{id}.json"))
 }
 
+/// How long the copy of unsaved work waits for its place: the window stands still meanwhile, and the next change writes
+/// it again.
+const BRIEFLY: Duration = Duration::from_millis(200);
+
 fn atomic_write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let tmp = path.with_extension("tmp");
-    std::fs::write(&tmp, bytes)?;
-    std::fs::rename(&tmp, path)
+    let r = std::fs::write(&tmp, bytes).and_then(|()| move_into_place(&tmp, path, BRIEFLY));
+    if r.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    r
 }
 
 /// Whether a process with this id is running (on platforms where that cannot be told, a
@@ -415,12 +429,27 @@ pub fn diff_json(a: &Case, b: &Case) -> Value {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    /// Its place can be taken: by a folder of its name, or on Windows by a program that has the old copy open.
+    #[test]
+    fn a_copy_that_finds_no_place_leaves_nothing_beside_it() {
+        let dir = std::env::temp_dir().join(format!("fluidcraft-no-place-{}", std::process::id()));
+        let mut a = Autosave::new(dir.clone());
+        std::fs::create_dir_all(a.case_file().join("in the way")).unwrap();
+        assert!(a.write(&Case::default(), None, vec![], "case.set").is_err());
+        assert_eq!(std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().path()).collect::<Vec<_>>(), [a.case_file()]);
+        std::fs::remove_dir_all(a.case_file()).unwrap();
+        assert!(a.write(&Case::default(), None, vec![], "case.set").unwrap(), "the next change writes it");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     #[test]
     fn the_process_ids_are_read_from_a_tasklist_listing() {
         let csv = "\"System Idle Process\",\"0\",\"Services\",\"0\",\"8 K\"\r\n\"System\",\"4\",\"Services\",\"0\",\"59,672 K\"\r\n\"a, b.exe\",\"1234\",\"Console\",\"1\",\"12 345 K\"\r\n";
-        let mut pids: Vec<u32> = super::listed_pids(csv).into_iter().collect();
+        let mut pids: Vec<u32> = listed_pids(csv).into_iter().collect();
         pids.sort();
         assert_eq!(pids, [0, 4, 1234]);
-        assert!(super::listed_pids("INFO: No tasks are running which match the specified criteria.").is_empty());
+        assert!(listed_pids("INFO: No tasks are running which match the specified criteria.").is_empty());
     }
 }

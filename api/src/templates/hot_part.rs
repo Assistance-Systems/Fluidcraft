@@ -1,0 +1,49 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! The template for a part that makes heat in a stream of air or water: the part is a solid that
+//! conducts its heat, the flow takes it away from the surface, and the answer is how hot the part
+//! gets. The run goes on until that has settled ([`fluidcraft::case::Case::headline_report`]).
+
+use super::{import, picture, region, step};
+use crate::commands::{bad, within, ApiError};
+use crate::session::Session;
+use fluidcraft::case::Report;
+use fluidcraft::model::{HotPart, WindTunnel};
+use fluidcraft_case::solid::{library, library_material};
+use fluidcraft_case::units::{self, Dim};
+use serde_json::json;
+
+pub(super) fn set_up(s: &mut Session, h: &HotPart) -> Result<Vec<String>, ApiError> {
+    within("speed", h.speed, 1e-6, 1e4)?;
+    within("heat", h.heat, 1e-9, 1e12)?;
+    within("temperature", h.temperature, 1.0, 5000.0)?;
+    if let Some(f) = h.fluid.as_deref().filter(|f| WindTunnel::fluid_properties(f).is_none()) {
+        return Err(bad(format!("fluid \"{f}\" is not one of the template's: give \"Air\", \"Water\" or \"Sea water\"")));
+    }
+    let material = h.material.as_deref().unwrap_or(HotPart::MATERIAL);
+    let material = library_material(material).map(|m| m.name).ok_or_else(|| {
+        let all: Vec<String> = library().iter().map(|m| format!("\"{}\"", m.name)).collect();
+        bad(format!("material \"{material}\" is not one of the template's: give one of {}", all.join(", ")))
+    })?;
+    let (name, unit) = import(s, &h.part, h.scale, HotPart::LARGEST, 0.0)?;
+    super::part_box(s)?;
+
+    // the flow carries heat, and the part makes it
+    let of = region(s)?;
+    let physics = s.case.setup.regions.by_name(&of).map(|r| r.physics.clone()).ok_or_else(|| bad("the case has no region"))?;
+    step(s, "energy.set", json!({"physics": physics, "energy": {"initial_temperature": h.temperature.unwrap_or(HotPart::TEMPERATURE)}}))?;
+    let heat = json!({"type": "total", "value": h.heat.unwrap_or(HotPart::HEAT)});
+    step(s, "solid.add", json!({"solid": {"name": name, "shape": {"type": "part", "part": name}, "material": material, "heat_source": heat}}))?;
+
+    // how hot it gets, in the unit people read a temperature in unless they prefer another
+    let degrees = units::preferred_for(Dim::TEMPERATURE).is_none().then_some("°C");
+    let hottest = Report { display_unit: degrees.map(String::from), ..Report::highest_temperature(&name) };
+    let plot = json!({"type": "monitor", "name": "Temperature monitor", "reports": [hottest.name]});
+    step(s, "report.add", json!({ "report": hottest }))?;
+    // its plot stands first: whether the run is over is seen there
+    step(s, "plot.add", plot)?;
+    let before = s.case.monitors.len().saturating_sub(1);
+    step(s, "object.move", json!({"kind": "monitor", "name": "Temperature monitor", "by": -(before as i64)}))?;
+    picture(s, &name, "Temperature", "plasma", degrees)?;
+    step(s, "case.level", json!({"level": "standard"}))?;
+    Ok(unit.into_iter().collect())
+}

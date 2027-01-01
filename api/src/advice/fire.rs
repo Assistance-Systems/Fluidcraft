@@ -25,8 +25,8 @@ pub(super) fn fire_facts(case: &Case, p: Option<&Continuum>, region: Option<&Reg
     // the cell size an automated mesh makes at a point: its base size, or its finest
     // refinement zone there
     let cell_at = |x: Option<[f64; 3]>| match case.active_mesh().map(|m| &m.kind) {
-        Some(MeshKind::Polyhedral { source: PolySource::Automated { base_size, zones, .. } }) => {
-            let base = if *base_size > 0.0 { *base_size } else { 0.25 * part.map(|s| s[0].max(s[1]).max(s[2]))? };
+        Some(MeshKind::Polyhedral { source: PolySource::Automated { base_size, zones, controls, .. } }) => {
+            let base = if *base_size > 0.0 { *base_size } else { controls.level.base_size(part.map(|s| s[0].max(s[1]).max(s[2]))?) };
             match x {
                 Some(x) => Some(zones.iter().filter(|z| z.shape.contains(x)).map(|z| z.cell_size(base)).fold(base, f64::min)),
                 // a burner: the base size, when no zone refines anything

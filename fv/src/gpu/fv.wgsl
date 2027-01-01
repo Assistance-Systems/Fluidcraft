@@ -41,15 +41,15 @@ fn subv(a: V, b: V) -> V { return V(a.x - b.x, a.y - b.y, a.z - b.z); }
 fn scalev(a: V, s: real) -> V { return V(a.x * s, a.y * s, a.z * s); }
 fn negv(a: V) -> V { return V(-a.x, -a.y, -a.z); }
 
-fn sf_at(f: u32) -> V { return V(sf[f], sf[p.nf + f], sf[2u * p.nf + f]); }
-fn fc_at(f: u32) -> V { return V(fc[f], fc[p.nf + f], fc[2u * p.nf + f]); }
+fn sf_at(f: u32) -> V { return V(sf[f], sf1[f], sf2[f]); }
+fn fc_at(f: u32) -> V { return V(fc[f], fc1[f], fc2[f]); }
 // the centre of face f as cell c, one of its two cells, sees it: the neighbour of a periodic face sees it across the
 // period (`fcn` is the face centres themselves on a mesh without periodic faces)
 fn fcv_at(f: u32, c: u32) -> V {
     if (own[f] == c) { return fc_at(f); }
-    return V(fcn[f], fcn[p.nf + f], fcn[2u * p.nf + f]);
+    return V(fcn[f], fcn1[f], fcn2[f]);
 }
-fn dl_at(f: u32) -> V { return V(dlt[f], dlt[p.nf + f], dlt[2u * p.nf + f]); }
+fn dl_at(f: u32) -> V { return V(dlt[f], dlt1[f], dlt2[f]); }
 
 // d.S of a face for the diffusion terms and the forces that stand against the pressure's face difference
 // (ops::diffusion_ds): at least cos 88 deg |d| |S|, which only the faces of a folded cell come below.
@@ -306,6 +306,39 @@ fn k_grad_lsl(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgrou
     ls_apply(u32(ig[i]));
 }
 
+// the number of a cell or a face in a list (GpuList), of its two parts
+fn whole(thousands: real, ones: real) -> u32 { return u32(thousands) * 4096u + u32(ones); }
+
+// The gradient of the cells of crushed stacks, after the least-squares one of all cells: the sum of v dphi over the
+// cell's faces with the vectors v made on the host (grad::by_faces).  own, nbr, cst, cfc; ia phi, ib boundary values;
+// ig the list, p.i0 numbers for each cell: its number and the v of its faces in their order; oa gradient.
+@compute @workgroup_size(256)
+fn k_grad_by_faces(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+    let i = gid(g, nw);
+    if (i >= p.n) { return; }
+    var at = i * p.i0;
+    let c = whole(ig[at], ig[at + 1u]);
+    at = at + 2u;
+    let vc = ia[c];
+    var r = V(real(0), real(0), real(0));
+    for (var k = cst[c]; k < cst[c + 1u]; k = k + 1u) {
+        let f = cfc[k];
+        var x: real;
+        if (f >= p.ni) {
+            x = ib[f - p.ni] - vc;
+        } else if (own[f] == c) {
+            x = ia[nbr[f]] - vc;
+        } else {
+            x = ia[own[f]] - vc;
+        }
+        r = V(r.x + ig[at] * x, r.y + ig[at + 1u] * x, r.z + ig[at + 2u] * x);
+        at = at + 3u;
+    }
+    oa[c] = r.x;
+    oa[p.nc + c] = r.y;
+    oa[2u * p.nc + c] = r.z;
+}
+
 // Green-Gauss gradient (grad::green_gauss).  ia phi, ib boundary values, ic conditions; oa gradient.
 @compute @workgroup_size(256)
 fn k_grad_gg(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
@@ -443,6 +476,14 @@ fn k_flux_faces(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgr
     let f = gid(g, nw);
     if (f >= p.n) { return; }
     oa[f] = dotv(sf_at(f), V(ia[f], ia[p.nf + f], ia[2u * p.nf + f]));
+}
+
+// flux = S_f . u with u given on the faces as three arrays of nf.  ia, ib, ic the components; oa flux.
+@compute @workgroup_size(256)
+fn k_flux_face_planes(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+    let f = gid(g, nw);
+    if (f >= p.n) { return; }
+    oa[f] = dotv(sf_at(f), V(ia[f], ib[f], ic[f]));
 }
 
 // flux = S_f . u for the same u everywhere: sc[0..3].  oa flux.

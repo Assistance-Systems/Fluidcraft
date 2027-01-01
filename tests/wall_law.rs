@@ -686,8 +686,11 @@ mod gpu {
         for (precision, (cpu, forces)) in both.into_iter().zip(&mut cpu).filter(|(p, _)| asked(*p)) {
             let what = format!("{collision:?}, {precision:?}, {} levels, rough {rough:?}, moves {}", 1 + regions.len(), moves.is_some());
             let (mut gpu, theirs) = run(precision, true);
+            // (against the force at full speed: while the stream and the floor come up to it there is next to none, and rounding is as
+            // large there as later, `tests/moving_walls.rs`)
+            let size = forces.iter().flatten().fold(0.0f64, |s, f| s.max(f.abs()));
             for (a, b) in forces.iter().zip(&theirs) {
-                let (size, off) = (0..3).fold((0.0f64, 0.0f64), |(s, d), k| (s.max(a[k].abs()), d.max((a[k] - b[k]).abs())));
+                let off = (0..3).map(|k| (a[k] - b[k]).abs()).fold(0.0, f64::max);
                 println!("{what}: the forces are {:.1e} apart", off / size);
                 assert!(off < 5e-5 * size, "{what}: {a:?} and {b:?}");
             }

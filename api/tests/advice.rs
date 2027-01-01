@@ -213,9 +213,9 @@ fn a_run_in_time_stopped_in_its_first_flow_through_is_not_judged() {
 }
 
 #[test]
-fn a_ball_blocks_its_disc_not_its_bounding_box() {
+fn a_ball_fills_its_disc_of_the_tunnel_not_its_bounding_box() {
     // the lattice tunnel is 1.5 diameters to each side, so 4 D across: a ball's bounding box would
-    // block 1/16 = 6.25 % of it, its disc π/64 = 4.9 % (the projected area its drag coefficient
+    // fill 1/16 = 6.25 % of it, its disc π/64 = 4.9 % (the projected area its drag coefficient
     // divides by; an icosphere's polygon is a little smaller than the circle)
     let dir = std::env::temp_dir().join(format!("fluidcraft-advice-blockage-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -226,9 +226,9 @@ fn a_ball_blocks_its_disc_not_its_bounding_box() {
     execute(&mut s, "geometry.import", json!({"path": stl, "unit": "m"})).unwrap();
     execute(&mut s, "case.set", json!({"speed": 0.15, "out": dir.join("out")})).unwrap();
     let a = advice(&mut s);
-    let b = find(&a, "bp.domain.blockage").unwrap_or_else(|| panic!("blockage above 3 % flagged: {a}"));
+    let b = find(&a, "bp.domain.blockage").unwrap_or_else(|| panic!("a narrow tunnel is told: {a}"));
     let msg = b["message"].as_str().unwrap();
-    let pct: f64 = msg.split("blocks ").nth(1).and_then(|r| r.split(' ').next()).and_then(|n| n.parse().ok()).unwrap_or_else(|| panic!("a percentage in {msg}"));
+    let pct: f64 = msg.split("fills ").nth(1).and_then(|r| r.split(' ').next()).and_then(|n| n.parse().ok()).unwrap_or_else(|| panic!("a percentage in {msg}"));
     assert!((4.5..=4.95).contains(&pct), "the disc's share, not the box's 6.2 %: {msg}");
     let _ = std::fs::remove_dir_all(&dir);
 }

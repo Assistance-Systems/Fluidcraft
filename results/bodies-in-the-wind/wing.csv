@@ -1,0 +1,14 @@
+angle_deg,mesh,cells,iterations,lift,drag
+8.28,Draft,154908,277,0.6661,0.0489
+0,Standard,354434,188,0.0246,0.0134
+4.11,Standard,357218,175,0.3420,0.0196
+8.20,Standard,362293,181,0.6556,0.0367
+8.28,Standard,363756,185,0.6612,0.0361
+12.2,Standard,360439,342,0.8639,0.0731
+12.36,Standard,363408,180,0.9544,0.0682
+4.11,Standard with 9.4 mm within 15 mm of the tail,507769,173,0.3369,0.0184
+0,Standard with 9.4 mm within 60 mm of the tail,721478,148,-0.0163,0.0117
+4.11,Standard with 9.4 mm within 60 mm of the tail,738175,176,0.3381,0.0184
+0,half the base size,1012068,123,-0.0014,0.0104
+4.11,half the base size,1000047,178,0.3123,0.0149
+8.28,half the base size,1037743,200,0.6337,0.0336

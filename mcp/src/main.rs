@@ -388,7 +388,7 @@ fn describe_shape(name: &str, def: &Value) -> Option<String> {
 }
 
 /// The expected shape of what a parameter error is about, when it can be told cheaply from the
-/// tool's schema: the type the error names (`expected struct InitOpts`, `expected internally
+/// tool's schema: the type the error names (`expected struct StartSet`, `expected internally
 /// tagged enum SolverMethod`), or, for `missing field `type``, the one parameter that was given
 /// as an object without it and is a tagged enum with that tag.
 fn shape_hint(schema: &Value, params: &Value, rest: &str) -> Option<String> {
@@ -435,7 +435,7 @@ fn bad_params_of<'a>(c: &'static CommandSpec, params: &'a Value, message: &'a st
 }
 
 /// A command that rejects its parameters says so in serde's words (`case.set: invalid type: string
-/// "freestream", expected struct InitOpts`), which do not tell what the parameter should be. The
+/// "freestream", expected struct StartSet`), which do not tell what the parameter should be. The
 /// message then goes on with the expected shape, when that can be named, and always ends with
 /// where the full schema is (once: not when the message says so already). Other errors are left
 /// as they are.
@@ -1604,10 +1604,10 @@ mod tests {
         assert!(message.contains("SolverMethod is an object whose `method` is one of `lbm`, `fv_rans`, `fv_density`"), "{message}");
         assert!(message.ends_with("see tool_schema {tool: \"solver_set\"} for the full schema"), "{message}");
         // a struct: its fields
-        let mut e = bad_params("case.set", "invalid type: string \"freestream\", expected struct InitOpts");
+        let mut e = bad_params("case.set", "invalid type: string \"freestream\", expected struct StartSet");
         explain_bad_params(command("case.set"), &json!({"init": "freestream"}), &mut e);
         let message = e["message"].as_str().unwrap();
-        assert!(message.contains("InitOpts is an object with the fields `mode`, `precursor`"), "{message}");
+        assert!(message.contains("StartSet is an object with the fields `disturbance`, `mode`, `precursor`"), "{message}");
         // a missing tag: the parameter that was given without it
         let mut e = bad_params("report.add", "missing field `type`");
         explain_bad_params(command("report.add"), &json!({"report": {"name": "Lift"}}), &mut e);
@@ -1688,10 +1688,11 @@ mod tests {
     #[test]
     fn a_step_of_a_batch_that_has_bad_parameters_points_to_its_command() {
         let steps = json!({"commands": [{"command": "case.set", "params": {}}, {"command": "case_set", "params": {"init": "freestream"}}]});
-        let mut e = json!({"code": "bad_params", "message": "step 2 of 2 (case_set) failed, so nothing changed: case.set: invalid type: string \"freestream\", expected struct InitOpts"});
+        let mut e =
+            json!({"code": "bad_params", "message": "step 2 of 2 (case_set) failed, so nothing changed: case.set: invalid type: string \"freestream\", expected struct StartSet"});
         explain_bad_params(command("case.batch"), &steps, &mut e);
         let message = e["message"].as_str().unwrap();
-        assert!(message.contains("InitOpts is an object with the fields `mode`, `precursor`"), "{message}");
+        assert!(message.contains("StartSet is an object with the fields `disturbance`, `mode`, `precursor`"), "{message}");
         assert!(message.ends_with("see tool_schema {tool: \"case_set\"} for the full schema"), "{message}");
         // a step that fails in its own words, a number that is no step, and the batch's own errors
         for text in ["step 1 of 2 (case.set) failed, so nothing changed: case.set: cells must be between 8 and 1024, got 4", "step 9 of 9 (case.set) failed, so nothing changed: case.set: invalid type: string \"a\", expected f64", "case.batch: no command `x`"] {

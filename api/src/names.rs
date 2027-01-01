@@ -208,7 +208,7 @@ mod tests {
     fn a_name_is_looked_up_where_it_stands() {
         assert_eq!(says("case.set", json!({"speed": 12.0})), None);
         let e = says("case.set", json!({"spead": 12.0})).unwrap();
-        assert!(e.starts_with("unknown field `spead` (did you mean `speed`?), expected one of `cells`, "), "{e}");
+        assert!(e.starts_with("unknown field `spead` (did you mean `speed`?), expected one of `angle_of_attack`, `cells`, "), "{e}");
         assert_eq!(says("session.info", json!({"all": true})).unwrap(), "unknown field `all`, there are no fields");
         // inside an object, and inside one of a list
         let mesh = |controls: Value| json!({"mesh": {"name": "M", "type": "polyhedral", "source": "automated", "base_size": 0.1, "controls": controls}});

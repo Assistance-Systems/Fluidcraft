@@ -313,6 +313,36 @@ fn k_a_grad(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups
     oa[2u * p.nc + c] = r.z;
 }
 
+// That gradient in the cells of crushed stacks, after `k_a_grad` (see `k_grad_by_faces`).  own, nbr, cst, cfc;
+// p.i0 the sub-step.  ia alpha, ib boundary values, ig control, ih the list, p.i1 numbers for each cell; oa gradient.
+@compute @workgroup_size(256)
+fn k_a_grad_by_faces(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+    let i = gid(g, nw);
+    if (i >= p.n) { return; }
+    if (real(p.i0) >= ig[2]) { return; }
+    var at = i * p.i1;
+    let c = whole(ih[at], ih[at + 1u]);
+    at = at + 2u;
+    let vc = ia[c];
+    var r = V(real(0), real(0), real(0));
+    for (var k = cst[c]; k < cst[c + 1u]; k = k + 1u) {
+        let f = cfc[k];
+        var x: real;
+        if (f >= p.ni) {
+            x = ib[f - p.ni] - vc;
+        } else if (own[f] == c) {
+            x = ia[nbr[f]] - vc;
+        } else {
+            x = ia[own[f]] - vc;
+        }
+        r = V(r.x + ih[at] * x, r.y + ih[at + 1u] * x, r.z + ih[at + 2u] * x);
+        at = at + 3u;
+    }
+    oa[c] = r.x;
+    oa[p.nc + c] = r.y;
+    oa[2u * p.nc + c] = r.z;
+}
+
 // The low-order (upwind) flux and the antidiffusive correction of every face, positive out of the owner.
 // On an inner face the correction is flux (compressive face value - donor value); on a boundary face
 // the second array holds the value of alpha that flows in, clamped to [0, 1], or -1 where nothing

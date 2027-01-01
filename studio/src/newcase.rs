@@ -8,7 +8,7 @@ use crate::importdialog::Row;
 use crate::setupprops::{parse_in, show_in};
 use eframe::egui::{self, RichText};
 use fluidcraft::parts::{file_has_unit, LengthUnit};
-use fluidcraft_case::units::{parse_unit, Dim};
+use fluidcraft_case::units::{self, parse_unit, Dim};
 use serde_json::{json, Value};
 use std::path::Path;
 
@@ -29,7 +29,9 @@ pub struct Input {
     pub label: String,
     /// `file`, `number`, `vector`, `choice`, `bool` or `text`.
     pub kind: String,
-    /// The unit it is shown and typed in.
+    /// The template's unit for it.
+    pub own_unit: String,
+    /// The unit it is shown and typed in: the one you prefer for its kind, else its own.
     pub unit: String,
     /// In SI units.
     pub default: Value,
@@ -41,6 +43,9 @@ pub struct Input {
     pub empty: Option<String>,
     /// The file types a `file` may be, by extension.
     pub files: Vec<String>,
+    /// The largest size of an STL file that a guess takes to be in metres, when the template has one
+    /// of its own (a building is larger than most parts).
+    pub metres_up_to: Option<f64>,
 }
 
 impl Input {
@@ -78,6 +83,7 @@ pub fn forms(list: &Value) -> Vec<Form> {
                     name: s(&i["name"]),
                     label: s(&i["label"]),
                     kind: s(&i["kind"]),
+                    own_unit: s(&i["unit"]),
                     unit: s(&i["unit"]),
                     default: i["default"].clone(),
                     required: i["required"] == true,
@@ -85,6 +91,7 @@ pub fn forms(list: &Value) -> Vec<Form> {
                     choices: i["choices"].as_array().into_iter().flatten().map(|c| (s(&c["label"]), c["value"].clone())).collect(),
                     empty: i["empty"].as_str().map(str::to_string),
                     files: i["files"].as_array().into_iter().flatten().map(s).collect(),
+                    metres_up_to: i["metres_up_to"].as_f64(),
                 })
                 .collect(),
         })
@@ -135,6 +142,8 @@ fn inputs(form: &Form, entries: &[Entry]) -> Result<Value, String> {
     for (i, e) in form.inputs.iter().zip(entries) {
         let dim = unit_dim(&i.unit);
         let v = match e {
+            // (a number left as it came is the default itself, not the digits that are shown)
+            Entry::Text(_) | Entry::Three(_) if ["number", "vector"].contains(&i.kind.as_str()) && !i.default.is_null() && *e == entry(i) => i.default.clone(),
             Entry::Text(t) if t.trim().is_empty() => {
                 if i.required {
                     return Err(format!("{}: {}", i.label, if i.kind == "file" { "pick the file" } else { "give a value" }));
@@ -247,13 +256,20 @@ impl NewCaseDialog {
     /// Open the dialog with template `pick` picked (`None`: the empty case), its inputs at their
     /// defaults.
     pub fn open_at(&mut self, pick: Option<usize>) {
-        self.open = true;
+        (self.open, self.pick) = (true, None);
         self.select(pick.filter(|&k| k < self.forms.len()));
     }
 
+    /// Pick template `pick`, its inputs at their defaults. A part file already named goes with it.
     fn select(&mut self, pick: Option<usize>) {
+        let is_part = |i: &Input| i.kind == "file" && i.name == "part";
+        let named = self.pick.and_then(|k| self.forms[k].inputs.iter().zip(&self.entries).find(|(i, _)| is_part(i)).map(|(_, e)| e.clone()));
+        // (you may prefer other units than when the dialog was open last)
+        for i in self.forms.iter_mut().flat_map(|f| &mut f.inputs) {
+            i.unit = units::shown_in(&i.own_unit).to_string();
+        }
         self.pick = pick;
-        self.entries = pick.map(|k| self.forms[k].inputs.iter().map(entry).collect()).unwrap_or_default();
+        self.entries = pick.map(|k| self.forms[k].inputs.iter().map(|i| named.clone().filter(|_| is_part(i)).unwrap_or_else(|| entry(i))).collect()).unwrap_or_default();
         self.part = None;
         self.error = None;
     }
@@ -270,7 +286,15 @@ impl NewCaseDialog {
         };
         if self.part.as_ref().is_none_or(|(read, _)| *read != t) {
             let takes_maps = self.forms[k].inputs.iter().any(|i| i.files.iter().any(|f| f == "geojson"));
-            let read = if takes_maps && fluidcraft::buildings::is_map(Path::new(&t)) { Named::Map(of_map(Path::new(&t))) } else { Named::Part(Row::new(t.clone().into())) };
+            let read = if takes_maps && fluidcraft::buildings::is_map(Path::new(&t)) {
+                Named::Map(of_map(Path::new(&t)))
+            } else {
+                let mut row = Row::new(t.clone().into());
+                if let Some(metres) = self.forms[k].inputs.iter().find_map(|i| i.metres_up_to) {
+                    row.guess_beyond(metres);
+                }
+                Named::Part(row)
+            };
             self.part = Some((t, read));
             self.error = None;
         }
@@ -288,7 +312,7 @@ impl NewCaseDialog {
                 let unit = picked.and_then(LengthUnit::of_metres).filter(|_| row.unit.is_some());
                 let size = row.size_in(unit.or(row.unit));
                 Ok(match row.unit.filter(|_| unit.is_none()) {
-                    Some(guess) => format!("{size}, taken to be in {}", guess.label()),
+                    Some(guess) => format!("{size}, if the file is in {}", guess.label()),
                     None => size,
                 })
             }
@@ -313,7 +337,8 @@ impl NewCaseDialog {
         }
         let mut made = None;
         let mut cancel = false;
-        let m = crate::modal::new("new case dialog").show(ctx, |ui| {
+        let mut enter = false;
+        let m = crate::modal::new(ctx, "new case dialog").show(ctx, |ui| {
             ui.set_width(660.0);
             ui.label(RichText::new("New case").size(20.0).strong());
             ui.weak("A template makes the geometry, physics, regions, bodies and meshes for that kind of case, with values you can change later.");
@@ -333,18 +358,14 @@ impl NewCaseDialog {
                 self.select(p);
             }
             ui.add_space(4.0);
-            ui.label(
-                RichText::new("Ships, free surface, compressible flow and more: open a reference case from the examples folder. Step-by-step lessons are under Help > Tutorials.")
-                    .small()
-                    .weak(),
-            );
+            ui.weak("Ships, free surface, compressible flow and more: open a reference case from the examples folder. Step-by-step lessons are under Help > Tutorials.");
             ui.add_space(8.0);
             ui.separator();
             match self.pick {
                 None => {
                     ui.label("An empty case needs nothing more; Create makes it.");
                 }
-                Some(k) => self.form(ui, k),
+                Some(k) => enter = self.form(ui, k),
             }
             if let Some(e) = &self.error {
                 ui.add_space(4.0);
@@ -353,7 +374,7 @@ impl NewCaseDialog {
             ui.add_space(6.0);
             ui.separator();
             ui.horizontal(|ui| {
-                if ui.button(RichText::new("  Create  ").strong()).clicked() {
+                if ui.button(RichText::new("  Create  ").strong()).clicked() || enter {
                     match self.create() {
                         Ok(c) => made = Some(c),
                         Err(e) => self.error = Some(e),
@@ -370,8 +391,10 @@ impl NewCaseDialog {
         made
     }
 
-    /// The inputs of template `k`.
-    fn form(&mut self, ui: &mut egui::Ui, k: usize) {
+    /// The inputs of template `k`; true when Enter was pressed in one of its fields, which is as
+    /// good as Create.
+    fn form(&mut self, ui: &mut egui::Ui, k: usize) -> bool {
+        let mut enter = false;
         self.read_part(k);
         let form = self.forms[k].clone();
         // the unit picked for the file; one that carries its own has nothing to pick
@@ -403,7 +426,8 @@ impl NewCaseDialog {
                         } else {
                             170.0
                         };
-                        ui.add(egui::TextEdit::singleline(t).desired_width(w).hint_text(hint));
+                        let r = ui.add(egui::TextEdit::singleline(t).desired_width(w).hint_text(hint));
+                        enter |= entered(ui, &r);
                         if i.kind == "file" && ui.button("Browse…").clicked() {
                             if let Some(p) = i.browse() {
                                 *t = p.display().to_string();
@@ -418,7 +442,8 @@ impl NewCaseDialog {
                     Entry::Three(v) => {
                         ui.spacing_mut().item_spacing.x = 3.0;
                         for x in v.iter_mut() {
-                            ui.add(egui::TextEdit::singleline(x).desired_width(64.0));
+                            let r = ui.add(egui::TextEdit::singleline(x).desired_width(64.0));
+                            enter |= entered(ui, &r);
                         }
                         ui.weak(&i.unit);
                     }
@@ -439,17 +464,25 @@ impl NewCaseDialog {
                 });
                 ui.end_row();
                 // how large that makes the part: a wrong unit shows here, before the case is made
-                if let Some(size) = size.as_ref().filter(|_| i.name == "scale") {
+                // (the row is there from the start, or Create would move when the file is read)
+                if i.name == "scale" {
                     ui.label("Size");
-                    match size {
-                        Ok(s) => ui.label(s),
-                        Err(e) => ui.add(egui::Label::new(RichText::new(e).color(crate::preflight::error_text(ui))).wrap()),
+                    match &size {
+                        None => ui.weak("shown when you have chosen a part"),
+                        Some(Ok(s)) => ui.label(s),
+                        Some(Err(e)) => ui.add(egui::Label::new(RichText::new(e).color(crate::preflight::error_text(ui))).wrap()),
                     };
                     ui.end_row();
                 }
             }
         });
+        enter
     }
+}
+
+/// Whether Enter was pressed in the field `r`.
+fn entered(ui: &egui::Ui, r: &egui::Response) -> bool {
+    r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))
 }
 
 #[cfg(test)]
@@ -465,8 +498,13 @@ mod tests {
 
     /// A small closed box, as an STL file, for the templates' part inputs.
     fn box_stl(dir: &Path) -> std::path::PathBuf {
-        let p = dir.join("box.stl");
-        let v = |x: f64, y: f64, z: f64| [x * 8.0, y * 2.0, z * 2.0];
+        stl(dir, "box", [8.0, 2.0, 2.0])
+    }
+
+    /// A closed box of `size`, as `<name>.stl` in `dir`.
+    fn stl(dir: &Path, name: &str, size: [f64; 3]) -> std::path::PathBuf {
+        let p = dir.join(format!("{name}.stl"));
+        let v = |x: f64, y: f64, z: f64| [x * size[0], y * size[1], z * size[2]];
         let c = [v(0., 0., 0.), v(1., 0., 0.), v(1., 1., 0.), v(0., 1., 0.), v(0., 0., 1.), v(1., 0., 1.), v(1., 1., 1.), v(0., 1., 1.)];
         let f = [[0, 2, 1], [0, 3, 2], [4, 5, 6], [4, 6, 7], [0, 1, 5], [0, 5, 4], [2, 3, 7], [2, 7, 6], [1, 2, 6], [1, 6, 5], [0, 4, 7], [0, 7, 3]];
         let mut s = String::from("solid box\n");
@@ -530,7 +568,15 @@ mod tests {
                     assert!(!is_setup_case(&s.case) && s.case.wind_comfort.is_some());
                     assert_eq!(fluidcraft::preflight::level_of(&s.case), Some(fluidcraft::preflight::Level::Draft));
                 }
-                _ => {}
+                "wind_on_building" => {
+                    let ground = s.case.setup.regions.iter().flat_map(|r| r.boundaries.iter()).find(|b| b.name == "Ground");
+                    assert!(ground.is_some_and(|b| b.roughness.is_some()) && s.case.tunnel.speed == 10.0);
+                }
+                "hot_part" => {
+                    assert_eq!(s.case.setup.solids.len(), 1);
+                    assert_eq!(s.case.headline_report().map(|r| r.name.as_str()), Some("Highest temperature of box"));
+                }
+                _ => panic!("nothing is said of {} here", f.id),
             }
         }
         // the empty case
@@ -557,7 +603,7 @@ mod tests {
         };
         // an STL file: the guess is told, and a unit picked shows what it makes
         name(&mut d, &box_stl(&dir));
-        assert_eq!(d.part_size(None), Some(Ok("8 × 2 × 2 m, taken to be in m".into())));
+        assert_eq!(d.part_size(None), Some(Ok("8 × 2 × 2 m, if the file is in m".into())));
         assert_eq!(d.part_size(Some(0.001)), Some(Ok("0.008 × 0.002 × 0.002 m".into())));
         // a 3MF file carries its unit, whatever is picked
         let file = dir.join("ball.3mf");
@@ -566,6 +612,23 @@ mod tests {
         name(&mut d, &file);
         assert_eq!(d.part_size(Some(0.001)), Some(Ok("0.1 × 0.2 × 0.3 m".into())));
         assert!(d.create().is_ok());
+        // a building is larger than most parts, and the file goes with you to another card
+        let k = forms.iter().position(|f| f.id == "wind_on_building").unwrap();
+        name(&mut d, &stl(&dir, "house", [32.0, 8.0, 8.0]));
+        assert_eq!(d.part_size(None), Some(Ok("0.032 × 0.008 × 0.008 m, if the file is in mm".into())));
+        d.select(Some(k));
+        d.read_part(k);
+        assert_eq!(d.part_size(None), Some(Ok("32 × 8 × 8 m, if the file is in m".into())));
+        // and a heat sink is smaller
+        let k = forms.iter().position(|f| f.id == "hot_part").unwrap();
+        name(&mut d, &stl(&dir, "sink", [14.0, 14.0, 6.0]));
+        assert_eq!(d.part_size(None), Some(Ok("14 × 14 × 6 m, if the file is in m".into())));
+        d.select(Some(k));
+        d.read_part(k);
+        assert_eq!(d.part_size(None), Some(Ok("0.014 × 0.014 × 0.006 m, if the file is in mm".into())));
+        d.open_at(Some(k));
+        assert!(d.create().unwrap_err().contains("pick the file"), "a new case starts without a part");
+        d.open_at(Some(forms.iter().position(|f| f.id == "wind_tunnel").unwrap()));
         // a file that cannot be read says so here, and makes no case
         let file = dir.join("box.obj");
         std::fs::write(&file, "v 0 0 0\n").unwrap();
@@ -574,6 +637,53 @@ mod tests {
         assert!(e.contains("STL, 3MF and STEP files"), "{e}");
         assert_eq!(d.create(), Err(e));
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// What one pass of the dialog writes and where, after `events`, and the case it asks for.
+    fn pass(ctx: &egui::Context, d: &mut NewCaseDialog, events: Vec<egui::Event>) -> (Vec<(String, egui::Pos2)>, Option<Create>) {
+        fn walk(s: &egui::Shape, out: &mut Vec<(String, egui::Pos2)>) {
+            match s {
+                egui::Shape::Text(t) => out.push((t.galley.text().trim().to_string(), t.pos)),
+                egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),
+                _ => {}
+            }
+        }
+        let window = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 900.0));
+        let (mut texts, mut made) = (vec![], None);
+        let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(window), events, ..Default::default() }, |ui| made = d.show(ui.ctx()));
+        std::mem::take(&mut out.shapes).iter().for_each(|c| walk(&c.shape, &mut texts));
+        out.drop_without_applying_deltas();
+        (texts, made)
+    }
+
+    #[test]
+    fn create_stays_where_it_is_when_a_part_is_read_and_enter_is_as_good() {
+        let dir = std::env::temp_dir().join(format!("fluidcraft-newcase-enter-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = box_stl(&dir);
+        let forms = list();
+        let mut d = NewCaseDialog::new(forms.clone());
+        d.open_at(forms.iter().position(|f| f.id == "hot_part"));
+        let ctx = egui::Context::default();
+        let settled = |d: &mut NewCaseDialog| (0..6).map(|_| pass(&ctx, d, vec![]).0).last().unwrap();
+        let at = |texts: &[(String, egui::Pos2)], t: &str| texts.iter().find(|x| x.0 == t).unwrap_or_else(|| panic!("{t}: {texts:?}")).1;
+
+        let empty = settled(&mut d);
+        at(&empty, "shown when you have chosen a part");
+        let field = at(&empty, "Part") + egui::vec2(180.0, 6.0);
+        let press = |pressed| egui::Event::PointerButton { pos: field, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+        pass(&ctx, &mut d, vec![egui::Event::PointerMoved(field), press(true)]);
+        pass(&ctx, &mut d, vec![press(false)]);
+        assert_eq!(pass(&ctx, &mut d, vec![egui::Event::Text(file.display().to_string())]).1, None, "typing makes nothing");
+        let read = settled(&mut d);
+        assert!(read.iter().any(|t| t.0.starts_with("0.008 × 0.002 × 0.002 m")), "{read:?}");
+        assert_eq!(at(&read, "Create"), at(&empty, "Create"));
+
+        let enter = egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() };
+        let Some(Create::Template(j)) = pass(&ctx, &mut d, vec![enter]).1 else { panic!("Enter makes the case") };
+        assert_eq!((j["template"].as_str(), j["part"].as_str()), (Some("hot_part"), file.to_str()), "{j}");
+        assert!(!d.open);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// A map says how many buildings it has and how large they are, and has no unit to pick.
@@ -598,10 +708,14 @@ mod tests {
         d.entries[0] = Entry::Text(map("town.geojson", json!([building(10.0, 18.0), building(10.001, 9.0)])));
         d.read_part(k);
         assert_eq!(d.part_size(Some(1.0)), Some(Ok("2 buildings on 78 × 22 m, the tallest 18 m".into())));
-        let past = crate::app::past_the_window(660.0, |ui| d.form(ui, k));
+        let past = crate::app::past_the_window(660.0, |ui| {
+            d.form(ui, k);
+        });
         assert!(past.is_empty(), "{past:?}");
-        let texts = crate::app::texts_on(660.0, |ui| d.form(ui, k));
-        for t in ["Buildings", "Land round them", "Fidelity", "Weather file", "Size", "2 buildings on 78 × 22 m, the tallest 18 m"] {
+        let texts = crate::app::texts_on(660.0, |ui| {
+            d.form(ui, k);
+        });
+        for t in ["Buildings", "Terrain", "Fidelity", "Weather file", "Size", "2 buildings on 78 × 22 m, the tallest 18 m"] {
             assert!(texts.iter().any(|x| x.0 == t), "no {t:?}: {texts:?}");
         }
         let Ok(Create::Template(inputs)) = d.create() else { panic!("{:?}", d.create()) };
@@ -621,7 +735,10 @@ mod tests {
         let all = list();
         assert!(all.iter().any(|f| f.id == "free_fall_lifeboat"), "the template itself stays");
         let shown = offered(all);
-        assert_eq!(shown.iter().map(|f| f.title.as_str()).collect::<Vec<_>>(), ["Wind tunnel", "Flow inside a part", "Wind comfort round buildings"]);
+        assert_eq!(
+            shown.iter().map(|f| f.title.as_str()).collect::<Vec<_>>(),
+            ["Wind tunnel", "Flow inside a part", "Wind on a building", "Wind comfort round buildings", "Cooling a hot part"]
+        );
     }
 
     #[test]
@@ -642,6 +759,24 @@ mod tests {
         assert!(j.get("hull_length").is_none(), "left empty: read from the hull file");
         d.entries[at("mass")] = Entry::Text("12 m".into());
         assert!(d.create().unwrap_err().starts_with("Mass"));
+        // in the units you prefer, and the default itself where nothing else was typed
+        use fluidcraft_case::units::{preferring, Preferred};
+        let b = forms.iter().position(|f| f.id == "wind_on_building").unwrap();
+        let speed = forms[b].inputs.iter().position(|i| i.name == "speed").unwrap();
+        d.open_at(Some(b));
+        let default = forms[b].inputs[speed].default.clone();
+        assert_eq!((&d.entries[speed], &default), (&Entry::Text("10".into()), &json!(10.0)));
+        for (preset, shown, typed) in [("SI (mm, km/h, °C, kN)", "36", 10.0 / 3.6), ("US (ft, kn, °F, lbf, psi)", "19.4384", 10.0 * 1852.0 / 3600.0)] {
+            preferring(Preferred::preset(preset).unwrap(), || {
+                d.open_at(Some(b));
+                assert_eq!(d.entries[speed], Entry::Text(shown.into()), "{preset}");
+                let sent = |d: &NewCaseDialog| inputs(&d.forms[b], &d.entries).map(|j| j["speed"].as_f64().unwrap());
+                d.entries[0] = Entry::Text(std::env::current_exe().unwrap().display().to_string());
+                assert_eq!(sent(&d), Ok(10.0), "{preset}");
+                d.entries[speed] = Entry::Text("10".into());
+                assert!((sent(&d).unwrap() - typed).abs() < 1e-9, "{preset}");
+            });
+        }
         // the wind tunnel's units may be left to a guess
         let w = forms.iter().position(|f| f.id == "wind_tunnel").unwrap();
         d.open_at(Some(w));

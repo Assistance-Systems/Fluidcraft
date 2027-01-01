@@ -29,6 +29,7 @@
 use crate::data::{next_revision, Field, FieldKind, FieldSet, Reference, Zone, ZoneMesh};
 use fluidcraft_case::field::CellType;
 use fluidcraft_case::motion::Transform;
+use fluidcraft_case::restart::{move_into_place, PATIENCE};
 use fluidcraft_mesh::{Patch, PatchKind, PolyMesh, Zone as ItemZone};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -481,15 +482,13 @@ fn write_atomically(path: &Path, f: impl FnOnce(&mut Out) -> std::io::Result<()>
     let tmp = PathBuf::from(tmp);
     let r = Out::create(&tmp).and_then(|mut out| {
         f(&mut out)?;
-        out.finish()
+        out.finish()?;
+        move_into_place(&tmp, path, PATIENCE)
     });
-    match r {
-        Ok(()) => std::fs::rename(&tmp, path),
-        Err(e) => {
-            let _ = std::fs::remove_file(&tmp);
-            Err(e)
-        }
+    if r.is_err() {
+        let _ = std::fs::remove_file(&tmp);
     }
+    r
 }
 
 /// A 64-bit hash of a stream of bytes or numbers: names mesh files after their content and finds
@@ -927,6 +926,17 @@ mod tests {
         assert!(read(&p).unwrap_err().contains(".fcpm"));
         assert!(read(&dir.join("missing.fcpf")).is_err());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Its place can be taken: by a folder of its name, or on Windows by a program that has the old file open.
+    #[test]
+    fn a_file_that_finds_no_place_leaves_nothing_beside_it() {
+        let d = tmp("no-place");
+        let path = d.join("flow.fcpost");
+        std::fs::create_dir_all(path.join("in the way")).unwrap();
+        assert!(write_atomically(&path, |_| Ok(())).is_err());
+        assert_eq!(std::fs::read_dir(&d).unwrap().map(|e| e.unwrap().file_name()).collect::<Vec<_>>(), ["flow.fcpost"]);
+        std::fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]

@@ -212,7 +212,7 @@ fn mesh_number(case: &Case, mesh: &str, key: &str) -> String {
     use fluidcraft::case::{MeshKind, MeshLength, PolySource};
     match key {
         "base_size" | "prism_layers" => key.to_string(),
-        "surface_size" | "wake_size" | "total_thickness" => {
+        "surface_size" | "wake_size" | "min_surface_size" | "total_thickness" => {
             let c = case.meshes.by_name(mesh).and_then(|m| match &m.kind {
                 MeshKind::Polyhedral { source: PolySource::Automated { controls, .. } } => Some(controls),
                 _ => None,
@@ -220,6 +220,7 @@ fn mesh_number(case: &Case, mesh: &str, key: &str) -> String {
             let now = c.and_then(|c| match key {
                 "surface_size" => c.surface_size,
                 "wake_size" => c.wake_size,
+                "min_surface_size" => c.min_surface_size,
                 _ => c.total_thickness,
             });
             let share = matches!(now, Some(MeshLength::PercentOfBase(_)));
