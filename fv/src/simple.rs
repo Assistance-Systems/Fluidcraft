@@ -224,6 +224,9 @@ pub struct Simple {
     pub radiation: Option<Box<crate::radiation::Coupled>>,
     /// Melting and solidification of the fluid, if switched on ([`crate::phase_change`]).
     pub phase_change: Option<Box<crate::phase_change::Coupled>>,
+    /// The solids whose temperatures are solved with the fluid's in this iteration
+    /// ([`crate::cht::joined`]): they are the run's, lent for it.
+    pub(crate) solids: Option<Box<crate::cht::Cht>>,
     /// Mesh motion, once [`Simple::move_mesh`] has been called.
     pub motion: Option<MeshMotionState>,
     /// Patches of kind [`FlowBc::MovingWall`].
@@ -476,6 +479,7 @@ impl Simple {
             turbulence_reference_viscosity: false,
             radiation: None,
             phase_change: None,
+            solids: None,
             wall_spin: None,
             density: None,
             mixture: None,

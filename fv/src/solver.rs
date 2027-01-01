@@ -2547,7 +2547,18 @@ impl Solver for FvSolver {
         let on_device: Option<crate::simple::Residuals> = None;
         let r = match on_device {
             Some(r) => r,
-            None => self.flow.iterate(),
+            None => {
+                // the solids are solved with the fluid's temperature where they can be
+                let joins = self.cht.as_ref().is_some_and(|c| c.joins(&self.flow));
+                if joins {
+                    self.flow.solids = self.cht.take().map(Box::new);
+                }
+                let r = self.flow.iterate();
+                if joins {
+                    self.cht = self.flow.solids.take().map(|c| *c);
+                }
+                r
+            }
         };
         if let Some(rx) = self.reactions.as_mut() {
             rx.after_iteration(&self.flow);

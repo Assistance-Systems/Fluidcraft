@@ -184,6 +184,7 @@ From one answer to a choice: runs side by side, studies of any number in the cas
 - A finite-volume run that fails before its first step, for instance while its mesh is made, is listed with its own solver by `results.get` and `results.list`. It was said to be a lattice run (`lbm`).
 - **A report lights up what it is taken on.** Select *Flow through Opening 2* in the tree, and the geometry shows that opening; for the pressure drop it shows the openings the pressure is taken between, and for a mean of another report what that one is taken on. The whole part lit up, which does not tell which opening is number 2.
 - **A command in the help window is shown as it is written.** The window took a bracket in a command for a link's and left it out, as in `study.start {"parameters": [{…}]}` of tutorial 2, and the command failed when copied from there. The same went for two commands in the user guide.
+- **The temperature of a part that makes heat no longer lags behind the flow.** A steady run solved the fluid and the solids in turns, so a part came only a little closer to its temperature in each iteration, least of all where the cells at its walls are thin. The processor in a box of electronics read 79 °C when its Draft ended, on its way to more than 100 °C. Solved as one system it follows the flow from the first iteration. What had settled before is the same: the chip on the start page still gives 49 °C at Draft.
 
 ## [0.14.0] – 2026-12-29
 

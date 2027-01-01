@@ -233,7 +233,13 @@ the cells of the one and of the other, and solved together. A steady run whose s
 that cannot get out, through the fluid, a surface or the outside of any of them, is refused
 before it starts.
 
-**The coupling.** In every outer iteration the fluid is solved first, with the interface
+**The coupling.** A steady run solves the fluid's temperature and the solids' as one system in
+every outer iteration: the heat balances of the fluid's cells and of the solids', with the pairs
+of faces as the links between them. Where the temperature moves the flow (buoyancy, the density of a
+gas that expands) the solids go a twentieth of the way to their temperature in an iteration, so that the
+flow has time to follow.
+
+In a run in time they take turns. In every outer iteration the fluid is solved first, with the interface
 temperatures on its walls; then each solid, with the fluid as its convective surroundings
 (the conductance U and the fluid's wall cell temperature, implicit in the solid's own
 temperature); then each fluid face's wall temperature is set from the heat its pairs carry.

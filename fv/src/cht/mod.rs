@@ -25,10 +25,13 @@
 //! *Numerical Heat Transfer and Fluid Flow*, §4.2-3), which makes a piecewise-linear profile
 //! through two materials exact.
 //!
-//! Inside every outer iteration the fluid is solved first, with the interface temperatures on
-//! its walls; then each solid, with the fluid as a convective environment (the conductance U
-//! and the temperature T_f of the fluid's wall cells, implicit in the solid's own temperature);
-//! then the wall temperature each fluid face sees is set from the heat its pairs carry,
+//! In a steady run the fluid's temperature and the solids' are solved as one system ([`joined`]).
+//!
+//! In a run in time they take turns. Inside every outer iteration the fluid is solved first, with
+//! the interface temperatures on its walls; then each solid, with the fluid as a convective
+//! environment (the conductance U and the temperature T_f of the fluid's wall cells, implicit in
+//! the solid's own temperature); then the wall temperature each fluid face sees is set from the
+//! heat its pairs carry,
 //! T_w,i = T_f,i + Σ_j Q_ij / (h_f,i A_i). Both sides thus see the other through a Robin
 //! (mixed) condition with the physical conductance, which is the stable choice of the
 //! partitioned schemes analysed by Giles (1997, Int. J. Numer. Meth. Fluids 25, 421–436) and
@@ -45,6 +48,7 @@
 
 pub mod case;
 pub mod contact;
+pub(crate) mod joined;
 pub mod mapping;
 pub mod solid;
 
@@ -53,7 +57,7 @@ pub use solid::{SolidBc, SolidRegion};
 
 use crate::ops::{ddt_coefficients, TimeScheme};
 use crate::simple::Simple;
-use crate::{grad, FvMesh, V3};
+use crate::{field::ScalarField, grad, FvMesh, V3};
 use fluidcraft_case::checkpoint::{CheckpointError, Reader, Writer};
 use fluidcraft_mesh::geom::{dot, norm, scale, sub};
 use mapping::{Overlap, Polygon, Reach, Side};
@@ -181,6 +185,12 @@ pub struct Cht {
     /// not reach, and ends ([`Cht::connect`]).
     pub fluid_inside: bool,
     time: Option<(f64, TimeScheme)>,
+    joined: Option<joined::Joined>,
+    /// Whether the last solve of the fluid's temperature has found the solids' too.
+    found: bool,
+    /// The temperatures that the solids were on their way to, where the last solve went only a share of it ([`joined`]):
+    /// the fluid's cells, then those of each solid.
+    aim: Vec<f64>,
 }
 
 /// What [`Cht::connect`] found.
@@ -237,6 +247,9 @@ impl Cht {
             scalar,
             fluid_inside: false,
             time: None,
+            joined: None,
+            found: false,
+            aim: vec![],
         }
     }
 
@@ -436,15 +449,7 @@ impl Cht {
     /// Wall cell temperature (K) and conductance (W/(m²·K)) of the fluid at each of `faces`,
     /// from the temperature gradient `g` and the face diffusivities `gamma` the fluid's energy
     /// equation uses (on walls, the thermal wall law's).
-    fn fluid_side(
-        &self,
-        flow: &Simple,
-        g: &[V3],
-        gamma: &[f64],
-        faces: &[usize],
-    ) -> (Vec<f64>, Vec<f64>) {
-        let m = &flow.m;
-        let field = &flow.scalars[self.scalar].field;
+    fn fluid_side(&self, m: &FvMesh, field: &ScalarField, g: &[V3], gamma: &[f64], faces: &[usize]) -> (Vec<f64>, Vec<f64>) {
         let own = m.mesh.owner();
         let mut t = Vec::with_capacity(faces.len());
         let mut h = Vec::with_capacity(faces.len());
@@ -459,15 +464,16 @@ impl Cht {
 
     /// Read the fluid's side of every interface and thin wall.
     fn read_fluid(&mut self, flow: &Simple) {
-        let g = grad::least_squares(&flow.m, &flow.scalars[self.scalar].field);
+        let (m, field) = (&flow.m, &flow.scalars[self.scalar].field);
+        let g = grad::least_squares(m, field);
         let gamma = flow.scalar_face_diffusivity(self.scalar);
         for k in 0..self.interfaces.len() {
-            let (t, h) = self.fluid_side(flow, &g, &gamma, &self.interfaces[k].fluid_faces);
+            let (t, h) = self.fluid_side(m, field, &g, &gamma, &self.interfaces[k].fluid_faces);
             self.interfaces[k].fluid_t = t;
             self.interfaces[k].fluid_h = h;
         }
         for k in 0..self.thin_walls.len() {
-            let (t, h) = self.fluid_side(flow, &g, &gamma, &self.thin_walls[k].faces);
+            let (t, h) = self.fluid_side(m, field, &g, &gamma, &self.thin_walls[k].faces);
             self.thin_walls[k].fluid_t = t;
             self.thin_walls[k].fluid_h = h;
         }
@@ -513,17 +519,23 @@ impl Cht {
                 e.1 += ua * it.fluid_t[i];
             }
         }
+        // what was solved with the fluid only needs its surfaces brought up to date
+        let found = std::mem::take(&mut self.found);
         let mut worst: f64 = 0.0;
         for (k, (s, sum)) in self.solids.iter_mut().zip(sums).enumerate() {
             for (f, (c, ct)) in sum {
                 s.set_coupling(f, c, ct);
             }
             if !self.groups.iter().any(|g| g.solids.contains(&k)) {
-                worst = worst.max(s.solve(2));
+                worst = worst.max(if found { s.settle() } else { s.solve(2) });
             }
         }
         for g in &self.groups {
-            worst = worst.max(g.solve(&mut self.solids, &self.contacts, 2));
+            if found {
+                g.refresh(&mut self.solids, &self.contacts);
+            } else {
+                worst = worst.max(g.solve(&mut self.solids, &self.contacts, 2));
+            }
         }
         self.update_flows();
         self.solve_thin_walls();
@@ -711,11 +723,11 @@ impl Cht {
     /// the interface's [`Interface::heat_flow`] once the coupling has converged.
     pub fn fluid_heat_in(&self, flow: &Simple, k: usize) -> f64 {
         let it = &self.interfaces[k];
-        let g = grad::least_squares(&flow.m, &flow.scalars[self.scalar].field);
-        let gamma = flow.scalar_face_diffusivity(self.scalar);
-        let (t, h) = self.fluid_side(flow, &g, &gamma, &it.fluid_faces);
-        let ni = flow.m.n_internal();
         let field = &flow.scalars[self.scalar].field;
+        let g = grad::least_squares(&flow.m, field);
+        let gamma = flow.scalar_face_diffusivity(self.scalar);
+        let (t, h) = self.fluid_side(&flow.m, field, &g, &gamma, &it.fluid_faces);
+        let ni = flow.m.n_internal();
         it.fluid_faces
             .iter()
             .enumerate()
@@ -836,6 +848,9 @@ impl Cht {
         for s in &self.solids {
             w.f64s(&format!("solid.{}.boundary", s.name), &s.t.boundary);
         }
+        if !self.aim.is_empty() {
+            w.f64s("solids.aim", &self.aim);
+        }
     }
 
     /// Read what [`Cht::save`] wrote. A solid or thin wall the checkpoint does not have keeps
@@ -876,6 +891,7 @@ impl Cht {
             tw.old = get(r, &format!("{name}.old"), n)?;
             tw.old_old = get(r, &format!("{name}.old_old"), n)?;
         }
+        self.aim = if r.has("solids.aim") { r.f64s("solids.aim")? } else { vec![] };
         Ok(())
     }
 }

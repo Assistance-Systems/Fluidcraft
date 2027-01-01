@@ -664,6 +664,10 @@ impl Simple {
             let g = grad::least_squares(m, &s.field);
             let gl = grad::cell_limited(m, &s.field, &g);
             let mut a = ops::transport_bounded(m, flux, &gamma, &s.field, &g, &gl, self.transient.is_none());
+            let mut solids = if self.solids.as_ref().is_some_and(|c| c.scalar == i) { self.solids.take() } else { None };
+            if let Some(c) = solids.as_mut() {
+                c.join(&mut a, m, &gamma, &s.field, &g);
+            }
             let scheme = |t: &crate::simple::Transient| if s.first_order_time { ops::TimeScheme::Euler } else { t.scheme };
             if let Some(t) = &self.transient {
                 match &self.motion {
@@ -728,10 +732,14 @@ impl Simple {
             }
             let ctl = self.linear.scalar;
             // a melting and solidifying fluid iterates its latent heat with the temperature
-            let info = match self.phase_change.as_deref_mut().filter(|p| p.scalar == i) {
-                Some(p) => p.solve(&a, m, &s.field, self.transient.as_ref(), &mut x, &ctl),
-                None => solve::bicgstab(&a, m, &mut x, &ctl),
+            let info = match (self.phase_change.as_deref_mut().filter(|p| p.scalar == i), solids.as_mut()) {
+                (Some(p), _) => p.solve(&a, m, &s.field, self.transient.as_ref(), &mut x, &ctl),
+                (None, Some(c)) => c.solve_joined(&mut a, m, &mut x, &ctl, self.buoyancy.is_some() || self.density.is_some()),
+                (None, None) => solve::bicgstab(&a, m, &mut x, &ctl),
             };
+            if solids.is_some() {
+                self.solids = solids;
+            }
             let s = &mut self.scalars[i];
             if let Some((lo, hi)) = s.spec.bounds {
                 x.iter_mut().for_each(|v| *v = v.max(lo).min(hi));
