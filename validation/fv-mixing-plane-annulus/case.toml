@@ -36,6 +36,13 @@ test = "mixing_plane"
 filter = "a_non_uniform_inflow_leaves_the_plane_uniform_round_the_circumference"
 
 [[harness.run]]
+grid = "rings-24x4-20x4-jet"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "mixing_plane"
+filter = "flow_that_comes_back_through_the_plane_has_taken_its_speed_from_the_pressure_behind_it"
+
+[[harness.run]]
 grid = "stage-24x4-20x4"
 tier = "quick"
 package = "fluidcraft-fv"

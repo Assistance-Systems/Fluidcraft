@@ -2,9 +2,10 @@
 //! Mixing planes (fluidcraft_fv::mixing): an annulus about z cut across at z = LEN into two
 //! blocks that are not joined, the upstream one ending in `rotor_out`, the downstream one
 //! starting at `stator_in`. The exchange passes an axisymmetric swirling flow unchanged, conserves
-//! the mass of every band to round-off (also between rows of different pitch), and makes a
-//! non-uniform inflow uniform round the circumference with the same band fluxes; the case runs
-//! end to end; a glued interface is the old one, bit for bit.
+//! the mass of every band to round-off (also between rows of different pitch), makes a
+//! non-uniform inflow uniform round the circumference with the same band fluxes, and lets no flow
+//! come back with a speed that the pressure behind the plane has not given it; the case runs end
+//! to end; a glued interface is the old one, bit for bit.
 use fluidcraft_case::mixing::{InterfaceSide, MixingAveraging};
 use fluidcraft_case::setup::Setup;
 use fluidcraft_case::solver::{step_coupled, Solver};
@@ -15,6 +16,7 @@ use fluidcraft_fv::solver::FvSolver;
 use fluidcraft_fv::{FvMesh, V3};
 use fluidcraft_mesh::block::hex_faces;
 use fluidcraft_mesh::build::{build, PatchSpec};
+use fluidcraft_mesh::geom::norm;
 use fluidcraft_mesh::{PatchKind, PolyMesh};
 use serde_json::json;
 use std::f64::consts::TAU;
@@ -25,7 +27,9 @@ const LEN: f64 = 0.5;
 const NAMES: [&str; 8] = ["inlet", "rotor_out", "stator_in", "outlet", "rotor_hub", "stator_hub", "casing", "sides"];
 
 /// One block of the annulus: `nt` cells round over `sector` radians from angle `t0` (a whole
-/// ring when `sector` is 2π), `nr` across from R1 to R2, `nz` along z.
+/// ring when `sector` is 2π), `nr` across from R1 to R2, `nz` along z. The casing is turned by `lean`
+/// (radians) against the hub, as the sides between twisted blades are, and every other corner on it lies
+/// the share `dent` of its radius further in, as on a casing of coarse facets.
 #[derive(Clone, Copy)]
 struct Block {
     nt: usize,
@@ -33,10 +37,12 @@ struct Block {
     nz: usize,
     t0: f64,
     sector: f64,
+    lean: f64,
+    dent: f64,
 }
 
 fn ring(nt: usize, nr: usize, t0: f64) -> Block {
-    Block { nt, nr, nz: 3, t0, sector: TAU }
+    Block { nt, nr, nz: 3, t0, sector: TAU, lean: 0.0, dent: 0.0 }
 }
 
 /// The two blocks, the upstream one from z = 0 to LEN and the downstream one from LEN to 2 LEN.
@@ -55,7 +61,9 @@ fn stage(blocks: [Block; 2]) -> PolyMesh {
         for z in 0..=b.nz {
             for j in 0..columns {
                 for i in 0..=b.nr {
-                    let (r, t) = (R1 + (R2 - R1) * i as f64 / b.nr as f64, b.t0 + b.sector * j as f64 / b.nt as f64);
+                    let share = i as f64 / b.nr as f64;
+                    let casing = if j % 2 == 1 { R2 * (1.0 - b.dent) } else { R2 };
+                    let (r, t) = (R1 + (casing - R1) * share, b.t0 + b.sector * j as f64 / b.nt as f64 + b.lean * share);
                     points.push([r * t.cos(), r * t.sin(), LEN * (k as f64 + z as f64 / b.nz as f64)]);
                 }
             }
@@ -91,13 +99,17 @@ fn stage(blocks: [Block; 2]) -> PolyMesh {
     .unwrap()
 }
 
-/// The flow on `mesh` with the plane's sides as the solver gives them: an outlet upstream, an
-/// inlet downstream; k-ω SST and a passive scalar.
-fn flow_on(mesh: PolyMesh) -> Simple {
-    let mut bcs: Vec<(&str, FlowBc)> =
-        vec![("inlet", FlowBc::inlet(|_| [0.0, 0.0, 1.0])), ("rotor_out", FlowBc::Outlet(0.0)), ("stator_in", FlowBc::inlet(|_| [0.0; 3])), ("outlet", FlowBc::Outlet(0.0))];
+/// The boundaries of a stage that `inlet` flows into, the plane's sides as the solver gives them:
+/// an outlet upstream, an inlet downstream.
+fn boundaries(inlet: FlowBc) -> Vec<(&'static str, FlowBc)> {
+    let mut bcs = vec![("inlet", inlet), ("rotor_out", FlowBc::Outlet(0.0)), ("stator_in", FlowBc::inlet(|_| [0.0; 3])), ("outlet", FlowBc::Outlet(0.0))];
     bcs.extend(["rotor_hub", "stator_hub", "casing", "sides"].map(|n| (n, FlowBc::Wall([0.0; 3]))));
-    let mut flow = Simple::new(FvMesh::new(mesh), &bcs, Settings::default()).unwrap();
+    bcs
+}
+
+/// The flow on `mesh`, with k-ω SST and a passive scalar.
+fn flow_on(mesh: PolyMesh) -> Simple {
+    let mut flow = Simple::new(FvMesh::new(mesh), &boundaries(FlowBc::inlet(|_| [0.0, 0.0, 1.0])), Settings::default()).unwrap();
     flow.enable_sst(0.01, 10.0);
     flow.add_scalar(ScalarSpec::passive("dye", 1e-9, 0.0)).unwrap();
     flow
@@ -242,19 +254,26 @@ fn every_band_keeps_its_mass_to_round_off_also_between_rows_of_different_pitch()
     }
     assert!(mp.summary(&flow, 1.0).imbalance < 1e-10);
     // one passage of five upstream, of seven downstream: the downstream band takes 5/7 of the
-    // upstream band's flow, and the same flow over the whole circumference
-    let pitch = |nt: usize, n: usize| Block { nt, nr: 3, nz: 2, t0: 0.3, sector: TAU / n as f64 };
-    let mut flow = flow_on(stage([pitch(8, 5), pitch(6, 7)]));
-    uneven(&mut flow);
-    let mut mp = plane(&flow, MixingAveraging::Mass);
-    assert!((mp.upstream.coverage - 0.2).abs() < 1e-12 && (mp.downstream.coverage - 1.0 / 7.0).abs() < 1e-12);
-    mp.update(&mut flow);
-    let (up, down) = band_sums(&flow, &mp);
-    for b in 0..mp.bands {
-        assert!((down[b] - up[b] * 5.0 / 7.0).abs() < 1e-12 * up[b], "band {b}: {} in, {} out", down[b], up[b]);
+    // upstream band's flow, and the same flow over the whole circumference; so it does when the
+    // passages' sides lean, one way upstream and the other downstream
+    for lean in [0.0, 0.4] {
+        let pitch = |nt: usize, n: usize, lean: f64| Block { nt, nr: 3, nz: 2, t0: 0.3, sector: TAU / n as f64, lean, dent: 0.0 };
+        let mut flow = flow_on(stage([pitch(8, 5, 0.5 * lean), pitch(6, 7, -lean)]));
+        uneven(&mut flow);
+        let mut mp = plane(&flow, MixingAveraging::Mass);
+        assert!((mp.upstream.coverage - 0.2).abs() < 1e-12 && (mp.downstream.coverage - 1.0 / 7.0).abs() < 1e-12, "{} and {}", mp.upstream.coverage, mp.downstream.coverage);
+        mp.update(&mut flow);
+        let (up, down) = band_sums(&flow, &mp);
+        for b in 0..mp.bands {
+            assert!((down[b] - up[b] * 5.0 / 7.0).abs() < 1e-12 * up[b], "band {b}: {} in, {} out", down[b], up[b]);
+        }
+        let s = mp.summary(&flow, 1.0);
+        assert!(s.imbalance < 1e-9 && (s.mass_flow[0] - 5.0 * up.iter().sum::<f64>()).abs() < 1e-12, "{s:?}");
     }
-    let s = mp.summary(&flow, 1.0);
-    assert!(s.imbalance < 1e-9 && (s.mass_flow[0] - 5.0 * up.iter().sum::<f64>()).abs() < 1e-12, "{s:?}");
+    // a whole ring is a whole ring, however uneven its casing is
+    let flow = flow_on(stage([Block { dent: 0.03, ..ring(24, 4, 0.0) }, ring(20, 4, 0.05)]));
+    let mp = plane(&flow, MixingAveraging::Mass);
+    assert_eq!((mp.upstream.coverage, mp.downstream.coverage), (1.0, 1.0));
 }
 
 #[test]
@@ -308,6 +327,36 @@ fn a_non_uniform_inflow_leaves_the_plane_uniform_round_the_circumference() {
     let s = mp.summary(&flow, 1000.0);
     // mixing the wakes out loses total pressure: the mixed-out value lies below the mass average
     assert!(s.mixed_out_up < s.total_pressure_up, "{s:?}");
+}
+
+#[test]
+fn flow_that_comes_back_through_the_plane_has_taken_its_speed_from_the_pressure_behind_it() {
+    // a jet through a part of the inlet draws along the fluid beside it, and more comes in through the plane
+    let jet = FlowBc::inlet(|x| [0.0, 0.0, if x[0] > 0.8 { 3.0 } else { 0.02 }]);
+    let mut flow = Simple::new(FvMesh::new(stage([ring(24, 4, 0.0), ring(20, 4, 0.05)])), &boundaries(jet), Settings { nu: 0.01, ..Settings::default() }).unwrap();
+    let mut mp = plane(&flow, MixingAveraging::Mass);
+    for _ in 0..200 {
+        mp.update(&mut flow);
+        flow.iterate();
+    }
+    mp.update(&mut flow);
+    let ni = flow.m.n_internal();
+    let area = |f: usize| norm(flow.m.mesh.face_areas()[f]);
+    let mut behind = vec![[0.0; 2]; mp.bands];
+    for (&f, &b) in mp.downstream.faces.iter().zip(&mp.downstream.band) {
+        behind[b][0] += area(f) * flow.p.boundary[f - ni];
+        behind[b][1] += area(f);
+    }
+    let mut fastest = 0.0f64;
+    for (&f, &b) in mp.upstream.faces.iter().zip(&mp.upstream.band) {
+        let back = (-flow.flux[f] / area(f)).max(0.0);
+        let left = behind[b][0] / behind[b][1] - 0.5 * back * back;
+        let p = flow.p.boundary[f - ni];
+        assert!((p - left).abs() < 1e-5, "face {f}: {p} where {left} is left at {back} back through the plane");
+        fastest = fastest.max(back);
+    }
+    println!("it comes back at up to {fastest:.3}");
+    assert!(fastest > 0.1, "{fastest}");
 }
 
 /// A stage case: the rotor (zone "Rotor", turning about z at 30 rpm, its hub with it) upstream,

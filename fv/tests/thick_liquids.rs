@@ -4,8 +4,9 @@
 //! had its front at 125 mm after 0.15 s where 155 mm is right (132 mm in this test, whose steps are cut to end at the
 //! times it looks at), and one a hundred times as thick stood still. See `fv/src/vof/inter/friction.rs`.
 //!
-//! The right numbers are this solver's own with steps of 0.02 to 0.2 ms, too short to leave out any friction. The code
-//! from before the correction gives the same with them.
+//! The right numbers are this solver's own with steps of 0.01 to 0.1 ms, too short to leave out any friction. The code
+//! from before the correction gave the same with them. (Since the cells beside walls take their speed across the wall from the
+//! fluxes, `fv/src/vof/inter/walls.rs`, they are up to 0.3 mm others, and taken again.)
 
 #[path = "common/thick.rs"]
 mod thick;
@@ -27,7 +28,7 @@ fn spreads(name: &str, block: Block, right: [f64; 3], within: f64, fastest: f64)
         top = top.max(run(&mut s, t, LONGEST));
         front(&s)
     });
-    println!("{name}: front at {fronts:.2?} mm, right {right:.2?}, at most {top:.3} m/s");
+    println!("{name}: front at {fronts:.3?} mm, right {right:.3?}, at most {top:.3} m/s");
     for (f, r) in fronts.iter().zip(right) {
         assert!(((f - 100.0) / (r - 100.0) - 1.0).abs() < within, "{name}: {f} mm where {r} is right");
     }
@@ -37,15 +38,15 @@ fn spreads(name: &str, block: Block, right: [f64; 3], within: f64, fastest: f64)
 
 #[test]
 fn honey_spreads_as_fast_as_it_should() {
-    spreads("honey", Block::of(10.0), [108.35, 131.11, 155.05], 0.08, 1.153);
+    spreads("honey", Block::of(10.0), [108.32, 130.86, 154.72], 0.08, 1.069);
 }
 
 #[test]
 fn a_liquid_ten_times_as_thick_spreads_as_fast_as_it_should() {
-    let right = [101.80, 104.73, 108.47];
-    let flat = spreads("ten times honey", Block::of(100.0), right, 0.1, 0.35);
+    let right = [101.81, 104.74, 108.44];
+    let flat = spreads("ten times honey", Block::of(100.0), right, 0.1, 0.338);
     // a thin slice between two planes without friction is the same flow
-    let slice = spreads("ten times honey in a slice", Block { deep: 5e-4, ..Block::of(100.0) }, right, 0.1, 0.35);
+    let slice = spreads("ten times honey in a slice", Block { deep: 5e-4, ..Block::of(100.0) }, right, 0.1, 0.338);
     for (a, b) in flat.iter().zip(slice) {
         assert!((a - b).abs() < 1e-3, "{flat:?} and {slice:?} mm");
     }
@@ -53,21 +54,21 @@ fn a_liquid_ten_times_as_thick_spreads_as_fast_as_it_should() {
 
 #[test]
 fn a_liquid_a_hundred_times_as_thick_spreads_as_fast_as_it_should() {
-    spreads("a hundred times honey", Block::of(1000.0), [100.21, 100.44, 100.66], 0.08, 0.038);
+    spreads("a hundred times honey", Block::of(1000.0), [100.220, 100.448, 100.681], 0.08, 0.038);
     // cells on the floor 0.1 mm thin
-    spreads("on thin cells", Block { grade: 200.0, ..Block::of(1000.0) }, [100.19, 100.40, 100.61], 0.12, 0.031);
+    spreads("on thin cells", Block { grade: 200.0, ..Block::of(1000.0) }, [100.197, 100.409, 100.631], 0.13, 0.031);
 }
 
 #[test]
 fn a_thick_liquid_slides_on_a_floor_without_friction() {
-    spreads("on a slippery floor", Block { slippery: true, ..Block::of(100.0) }, [108.94, 123.46, 138.67], 0.08, 0.404);
-    spreads("on thin cells there", Block { grade: 20.0, slippery: true, ..Block::of(1000.0) }, [101.38, 102.83, 104.31], 0.08, 0.048);
+    spreads("on a slippery floor", Block { slippery: true, ..Block::of(100.0) }, [108.98, 123.59, 138.91], 0.08, 0.409);
+    spreads("on thin cells there", Block { grade: 20.0, slippery: true, ..Block::of(1000.0) }, [101.39, 102.83, 104.30], 0.08, 0.047);
 }
 
 /// The pressure on the floor carries the liquid, with long steps as with short ones.
 #[test]
 fn the_floor_carries_a_thick_liquid() {
-    for (mu, at, right) in [(10.0, [0.05, 0.1, 0.15], [0.7933, 1.0353, 1.0125]), (100.0, [0.025, 0.05, 0.075], [0.7949, 0.8458, 0.8588])] {
+    for (mu, at, right) in [(10.0, [0.05, 0.1, 0.15], [0.7940, 1.0348, 1.0124]), (100.0, [0.025, 0.05, 0.075], [0.7951, 0.8435, 0.8582])] {
         let mut s = Block::of(mu).start();
         for (t, right) in at.into_iter().zip(right) {
             run(&mut s, t, LONGEST);

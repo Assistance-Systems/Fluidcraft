@@ -9,7 +9,7 @@
 mod common;
 
 use common::*;
-use fluidcraft_fv::turbulence::{Model, WallTreatment};
+use fluidcraft_fv::turbulence::{curvature, Model, WallTreatment};
 use fluidcraft_fv::vof::inter::{Phases, Settings};
 use fluidcraft_fv::vof::{FreeSurfaceBc, TwoPhase};
 use fluidcraft_fv::FvMesh;
@@ -104,28 +104,40 @@ fn wall_law_on_a_coarse_plate_in_the_two_phase_solver() {
 /// The turbulence goes back with the rest: k, ω and ν_t (and the wall state the momentum
 /// equation takes its wall viscosity from) are where they were, and the redone step gives them
 /// bit for bit as the first try did. Without it the model advanced once per outer iteration.
+/// So does the curvature correction, whose factor holds how the strain changed since the step before.
 #[test]
 fn a_step_redone_from_a_snapshot_advances_the_turbulence_once() {
     let bits = |v: &[f64]| v.iter().map(|x| x.to_bits()).collect::<Vec<u64>>();
     let state = |s: &TwoPhase| {
         let t = s.turbulence.as_ref().unwrap();
-        (bits(t.k().unwrap()), bits(&t.omega().unwrap()), bits(t.nut()), bits(&s.u[0].cells))
+        let factor = t.curvature.as_ref().map(|c| bits(&c.factor));
+        (bits(t.k().unwrap()), bits(&t.omega().unwrap()), bits(t.nut()), bits(&s.u[0].cells), factor)
     };
-    let mut s = run(WallTreatment::AllYPlus, tmr_mesh(16, 60, 30, 40.0), 25, 0.02);
-    let start = state(&s);
-    let snap = s.snapshot();
-    s.step(0.02);
-    let first = state(&s);
-    assert_ne!(first.0, start.0, "the step must change k, or the test shows nothing");
-    // back to the start of the step, in the turbulence too
-    s.restore(&snap);
-    let back = state(&s);
-    assert_eq!((&back.0, &back.1, &back.2), (&start.0, &start.1, &start.2), "restore must put k, ω and ν_t back");
-    // and the step again: the same turbulence bit for bit (it used to advance twice)
-    s.step(0.02);
-    let second = state(&s);
-    assert_eq!(second.0, first.0, "k differs after the redone step");
-    assert_eq!(second.1, first.1, "ω differs after the redone step");
-    assert_eq!(second.2, first.2, "ν_t differs after the redone step");
-    assert_eq!(second.3, first.3, "the velocity differs after the redone step");
+    for corrected in [false, true] {
+        let mut s = run(WallTreatment::AllYPlus, tmr_mesh(16, 60, 30, 40.0), 25, 0.02);
+        if corrected {
+            let n = s.m.n_cells();
+            curvature::switch_on(s.turbulence.as_mut().unwrap(), n, Some(&Default::default()), std::iter::empty());
+            s.step(0.02);
+            s.step(0.02);
+        }
+        let start = state(&s);
+        let snap = s.snapshot();
+        s.step(0.02);
+        let first = state(&s);
+        assert_ne!(first.0, start.0, "the step must change k, or the test shows nothing");
+        assert_eq!(first.4 != start.4, corrected, "and the correction's factor");
+        // back to the start of the step, in the turbulence too
+        s.restore(&snap);
+        let back = state(&s);
+        assert_eq!((&back.0, &back.1, &back.2, &back.4), (&start.0, &start.1, &start.2, &start.4), "restore must put k, ω, ν_t and the factor back");
+        // and the step again: the same turbulence bit for bit (it used to advance twice)
+        s.step(0.02);
+        let second = state(&s);
+        assert_eq!(second.0, first.0, "k differs after the redone step");
+        assert_eq!(second.1, first.1, "ω differs after the redone step");
+        assert_eq!(second.2, first.2, "ν_t differs after the redone step");
+        assert_eq!(second.3, first.3, "the velocity differs after the redone step");
+        assert_eq!(second.4, first.4, "the correction's factor differs after the redone step");
+    }
 }

@@ -5,8 +5,8 @@
 //! sector of blade passages or a swirler) and the physics runs one of those models without it.
 //! The facts come from the setup alone, so a strongly curved duct or a cyclone with a tangential
 //! inlet does not show in them; the user page says when to switch the correction on for those.
-//! A correction that the run would not apply (another model, the free-surface or the
-//! density-based solver) is the case check's (`physics.curvature_correction_unused`).
+//! A correction that the run would not apply (another model, the density-based solver) is the
+//! case check's (`physics.curvature_correction_unused`).
 
 use crate::{Facts, SolverKind};
 use fluidcraft_case::curvature::applies;
@@ -26,7 +26,6 @@ pub struct CurvatureFacts {
     pub turbulence: Turbulence,
     /// The correction is on.
     pub on: bool,
-    pub free_surface: bool,
     /// What turns the flow, in words ("the rotating zone \"Rotor\""): rotating zones, walls that
     /// turn, propeller disks with a torque (their swirl), rotational periodic pairs.
     pub turning: Vec<String>,
@@ -59,7 +58,6 @@ impl CurvatureFacts {
             physics: p.name.clone(),
             turbulence: p.turbulence,
             on: p.curvature_correction.is_some(),
-            free_surface: p.free_surface(),
             turning,
         })
     }
@@ -74,7 +72,6 @@ pub(crate) fn rules(f: &Facts, v: &mut Vec<Issue>) {
         || c.turning.is_empty()
         || !applies(c.turbulence)
         || f.solver == SolverKind::Lbm
-        || c.free_surface
         || density_based
     {
         return;
@@ -232,9 +229,6 @@ mod tests {
             constant_viscosity: None,
             laminar_flux: None,
         });
-        assert!(mine(&f).is_none());
-        let mut f = facts(&s, SolverKind::Fv);
-        f.curvature.as_mut().unwrap().free_surface = true;
         assert!(mine(&f).is_none());
     }
 }

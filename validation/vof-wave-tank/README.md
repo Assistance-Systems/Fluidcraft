@@ -12,11 +12,11 @@ the middle of the working section.
 
 | Cells per λ / per H | Courant | Time | Gravity term | Wave height | Reflection | RMS of η − η_exact |
 |---|---|---|---|---|---|---|
-| **50 / 8** (test) | 0.5 | BDF2 | level potential | **−6.5 %** | 2.3 % | 3.5 % of H |
-| 50 / 8 | 0.15 | BDF2 | level potential | −4.4 % | 2.5 % | 2.4 % |
-| 80 / 12 | 0.5 | BDF2 | level potential | −3.3 % | 1.8 % | 1.7 % |
-| 50 / 8 | 0.5 | Euler | level potential | −7.3 % | 2.4 % | 3.4 % |
-| 50 / 8 | 0.5 | BDF2 | face mixture | −5.9 % | 3.2 % | 6.9 % |
+| **50 / 8** (test) | 0.5 | BDF2 | level potential | **−6.2 %** | 2.2 % | 3.4 % of H |
+| 50 / 8 | 0.15 | BDF2 | level potential | −4.6 % | 2.5 % | 2.5 % |
+| 80 / 12 | 0.5 | BDF2 | level potential | −2.8 % | 1.6 % | 1.6 % |
+| 50 / 8 | 0.5 | Euler | level potential | −6.9 % | 2.6 % | 3.4 % |
+| 50 / 8 | 0.5 | BDF2 | face mixture | −5.8 % | 3.1 % | 6.8 % |
 | 50 / 8 | 0.5 | Euler | level potential, side neighbours in the local level (before the fix) | −12.1 % | 4.1 % | 5.0 % |
 
 The height loss falls with smaller cells and time steps, as numerical damping should; what is

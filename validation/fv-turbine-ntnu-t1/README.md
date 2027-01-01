@@ -26,34 +26,34 @@ tunnel's blockage of 14 % is in the runs. First cells at y+ about 1, 0.35 R of f
 sides of the rotor, k-ω SST without transition.
 
 ## Results
-FluidCraft 0.13.0, k-ω SST, 155 756 cells:
+With FluidCraft 0.14.0, k-ω SST, 155 756 cells:
 
 | Tip speed ratio | C_P | measured | | C_T | measured | |
 |---|---|---|---|---|---|---|
-| 4.5 | 0.421 | 0.445 | −5 % | 0.634 | 0.698 | −9 % |
-| 6 | 0.463 | 0.462 | 0 % | 0.783 | 0.811 | −3 % |
-| 8 | 0.378 | 0.397 | −5 % | 0.890 | 0.923 | −4 % |
-| 10 | 0.144 | 0.195 | −26 % | 0.918 | 0.963 | −5 % |
+| 4.5 | 0.422 | 0.445 | −5 % | 0.633 | 0.698 | −9 % |
+| 6 | 0.464 | 0.462 | 0 % | 0.783 | 0.811 | −3 % |
+| 8 | 0.387 | 0.397 | −3 % | 0.894 | 0.923 | −3 % |
+| 10 | 0.154 | 0.195 | −21 % | 0.921 | 0.963 | −4 % |
 
 The design point on finer and finer grids:
 
 | Cells at tip speed ratio 6 | C_P | C_T |
 |---|---|---|
-| 19 288 | 0.392 | 0.759 |
-| 69 648 | 0.430 | 0.762 |
-| 155 756 | 0.463 | 0.783 |
-| 304 896 | 0.466 | 0.783 |
+| 19 288 | 0.372 | 0.734 |
+| 69 648 | 0.433 | 0.760 |
+| 155 756 | 0.464 | 0.783 |
+| 304 896 | 0.467 | 0.782 |
 | Measured | 0.462 ± 3 % | 0.811 ± 2 % |
 
 There the power is within 1 % of the measurement and the thrust 3 % under it. Away from the design
 point the runs are −5 % in power and −9 % in thrust at the ratio 4.5, where the blades begin to
-stall, −5 % and −4 % at 8, and −26 % and −5 % at 10. There the curve falls so steeply that the 0.051
-missing in C_P is 0.4 in the ratio.
+stall, −3 % and −3 % at 8, and −21 % and −4 % at 10. There the curve falls so steeply that the 0.041
+missing in C_P is 0.3 in the ratio.
 
-On the coarsest grid 5 % of the power comes from what 0.13.0 did not turn between the periodic
-sides: all three blades on the same cells, without such sides, give 0.372 and 0.740. With 69 648 cells
-a blade they give 0.428 and 0.759, and the sector 0.5 and 0.3 % more. That is corrected since: on the
-coarsest grid the sector now gives 0.372 and 0.734, and the three blades 0.371 and 0.734.
+0.13.0 gives 0.392 and 0.759 on the coarsest grid. 5 % of that power comes from what it does not
+turn between the periodic sides: all three blades on the same cells, without such sides, give 0.372
+and 0.740 with it. That is corrected since: the sector now gives 0.372 and 0.734, and the three
+blades 0.371 and 0.734. With 69 648 cells a blade it was 0.5 and 0.3 %.
 
 [The write-up](../../VALIDATION.md#rotating-parts-a-model-wind-turbine-with-its-blades-in-the-grid-ntnu-t1)
 compares these with other programs' runs of the same test.
@@ -71,9 +71,11 @@ See tolerances.toml (the tests assert them).
   only near the blades.
 
 ## How to run
-`cargo xtask validate fv-turbine-ntnu-t1` (about half a minute of processor time), `--tier standard`
-(four tip speed ratios on 155 756 cells, about an hour and a half of processor time), `--tier full`
-(the design point on a finer grid, the same).
+`cargo xtask validate fv-turbine-ntnu-t1` (about a minute of processor time), `--tier standard` (four
+tip speed ratios on 155 756 cells, and the design point with the curvature correction on 69 648, about
+three quarters of an hour on four processors), `--tier full` (the design point on four grids, and two
+ratios with the correction on 155 756 cells, about an hour and a half on four processors). A single run:
+`cargo xtask validate fv-turbine-ntnu-t1:blade-four-grids`; `case.toml` has the names.
 
 ## Sources (clean-room)
 * J. Bartl and L. Sætran, "Blind test comparison of the performance and wake flow between two

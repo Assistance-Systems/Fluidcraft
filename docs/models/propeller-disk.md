@@ -125,10 +125,23 @@ at Ω r along **e_m**. With the CFD's velocity **u** there it sees V_x = **u**·
 2002; Troldborg 2008, eqs. 2.2–2.3). Its angle of attack is α = σ(φ − θ), θ = twist + pitch,
 σ = +1 for a turbine and −1 for a propeller, so a polar is read at the angles it was measured
 at. The force of one blade per unit span on the fluid is the reaction to its lift and drag,
-f = −½ ρ W² c F [C_L σ (cos φ **a** + sin φ **e_m**) + C_D (sin φ **a** − cos φ **e_m**)], with F
-the tip and hub loss: Prandtl's F = (2/π) acos(exp(−B(R − r)/(2r |sin φ|))), or Shen's, which
-multiplies the exponent by g = exp(−0.125(Bλ − 21)) + 0.1 and takes the force to zero at the
-tip (Shen et al. 2005).
+f = −½ ρ W² c [C_L σ (cos φ **a** + sin φ **e_m**) + C_D (sin φ **a** − cos φ **e_m**)].
+
+**The tips.** The disk's velocity is the mean round the turn. Near a tip the blade itself meets
+more of what its lift induces: round the turn that is F times what it is at the blade, with
+Prandtl's F = (2/π) acos(exp(−B(R − r)/(2r |sin φ|))) (Glauert 1935). The mean follows from the
+lift and the annulus' momentum, so the blade's angle of attack is lower than the disk's by an
+angle δ, sin δ / cos² δ = (1/F − 1) B c C_L(α − δ) / (8π r |sin φ|), and the relative velocity W
+is W cos δ. (For |sin φ| no less is taken than ½ cos δ √(B c |C_L| / (2π r)), which a rotor that
+hovers has, so a propeller starts in still air.) The lift falls to zero at the tip and turns with
+the flow that the blade meets, and the drag stays. The hub loss works the same way. Shen's factor,
+which has g = exp(−0.125(Bλ − 21)) + 0.1 in the exponent, multiplies the whole force instead, as it
+was derived for (Shen et al. 2005).
+
+Up to 0.14.0 Prandtl's factor multiplied the force too. That keeps the disk's direction of the
+force and loses the drag at the tips, so a turbine takes too much power (Pirrung & van der Laan
+2018): on the NTNU turbine 8 % too much at its design point and 43 % at a tip speed ratio of 10,
+where it is 5 and 27 % now.
 
 **The velocity at the disk** holds the rotor's own induction, which the CFD computes: there are
 no induction factors and no momentum balance as in blade-element momentum theory. It is the
@@ -160,17 +173,19 @@ hub, the rotation and Prandtl's tip loss of:
 * **NTNU Blind test 1** (`ntnu_blind_test_1`): the NTNU model turbine of the "Blind test"
   workshop (Krogstad, Eriksen & Melheim 2011, Table 3; Krogstad & Eriksen 2013), R = 0.447 m,
   NREL S826 aerofoil, design tip speed ratio 6 at 10 m/s (1282 rpm). Its S826 polar at the
-  rotor's Reynolds number (about 10⁵) and the root cylinder's drag are not tabulated there:
-  type them from a measurement or a computation at that Reynolds number (Somers 2005 gives the
-  S826 at full-scale Reynolds numbers).
+  rotor's Reynolds number (about 10⁵) and the root cylinder's drag are not tabulated there. The
+  S826's lift and drag measured at chord Reynolds numbers from 40 000 to 400 000 (Sarlak et al.
+  2018) are in the validation case, `validation/fv-blade-ntnu-bt1/s826-lift.csv` and
+  `s826-drag.csv`: type in the rows nearest the rotor's (Somers 2005 gives the S826 at full-scale
+  Reynolds numbers).
 
 **What the run shows.** The field "Propeller force"; in the output window the thrust, torque
 and power with J, KT, KQ and the open-water efficiency η₀ = J KT/(2π KQ) for a propeller, or
 the tip speed ratio λ = ΩR/U, C_T = T/(½ρU²πR²) and C_P = P/(½ρU³πR²) for a turbine; at the end
 a table of the loading along the radius (dT/dr, dQ/dr, α, φ, the loss factor, C_L, C_D) averaged
-around the disk. Warnings: the cell checks of any propeller disk, the angle of attack beyond the
-polars (where along the blade), the thin-aerofoil default, Shen's correction without a
-free-stream speed, a blade table that starts well outside the hub.
+around the disk, with the angles that the blades meet. Warnings: the cell checks of any propeller
+disk, the angle of attack beyond the polars (where along the blade), the thin-aerofoil default,
+Shen's correction without a free-stream speed, a blade table that starts well outside the hub.
 
 **Turning rotors in time.** To follow each blade as it turns (blade passing, tip vortices,
 blade–tower interaction) use an [actuator line](actuator-line.md) instead, in a transient run.
@@ -252,8 +267,8 @@ changes is which fluid it pushes:
 * At the start the run warns of a disk or fan that the still water level cuts, and the advisor
   says it before the run (`bp.free_surface.zone_crossing`).
 
-Rotating zones (frozen rotor) are refused in free-surface runs: model a propeller under the
-free surface as a propeller disk. Porous zones and nets act in free-surface runs too
+A [rotating zone](free-surface-rotation.md) with the propeller's blades in the grid works in a
+free-surface run as well. Porous zones and nets act in free-surface runs too
 ([porous media and nets](porous-and-nets.md#in-a-free-surface-run)).
 
 ## Limitations
@@ -262,7 +277,8 @@ free surface as a propeller disk. Porous zones and nets act in free-surface runs
   beyond the mean slipstream (an [actuator line](actuator-line.md) has them). In
   blade-element mode the thrust and torque come from the sections, averaged over a revolution.
 * Blade elements: rigid, straight blades in the rotor plane (no sweep, cone, tilt or yaw
-  correction), polars without Reynolds-number dependence or rotational augmentation, no stall
+  correction), polars without Reynolds-number dependence (give the sections polars of their own
+  where the chord's Reynolds number changes much along the blade) or rotational augmentation, no stall
   model beyond the polars' rows, no dynamic stall. The published rotors' polars that their
   reports do not tabulate are left to type in.
 * The advance speed at the disk is an estimate (above). Run reports and monitors of the disk's
@@ -286,15 +302,24 @@ free surface as a propeller disk. Porous zones and nets act in free-surface runs
   propeller (Tokyo 2015; Hino et al. 2021, to be digitised).
 * Free-surface smoke tests (`cargo test -p fluidcraft-fv --test vof_zones`, a few seconds): a
   disk under calm water pushes the water with its thrust, a disk cut by the surface gives the
-  thrust of its part under water and warns, a rotating zone is refused with a fix.
+  thrust of its part under water and warns.
 
-Blade elements: `fv-blade-ntnu-bt1` (the NTNU Blind test 1 turbine, Krogstad & Eriksen 2013, to
-be digitised) and `fv-blade-nrel-5mw` (code-to-code against published BEM results for the NREL
-5-MW); the smoke test `fv/tests/blade_element.rs` runs one in seconds.
+Blade elements:
+
+* `fv-blade-ntnu-bt1`: a model wind turbine (D 0.944 m) in NTNU's wind tunnel (Bartl & Sætran
+  2017), with the section's measured lift and drag (Sarlak et al. 2018). On 181 000 cells the power
+  is +5 % and the thrust +1 % off at the design point, +3 and −4 % at a tip speed ratio of 4.5,
+  +6 and +3 % at 8, and +27 and +13 % at 10; in the open it agrees within 4 % with the
+  theory of rotors ([VALIDATION.md](../../VALIDATION.md#rotating-parts-the-same-wind-turbine-without-its-blades-in-the-grid)).
+* `fv-blade-nrel-5mw`: code-to-code against published BEM results for the NREL 5-MW, not run yet.
+* The smoke test `fv/tests/blade_element.rs` runs one in seconds.
 
 ## References
 
 * Abbott, I. H. & von Doenhoff, A. E. (1959), Theory of Wing Sections, Dover.
+* Bartl, J. & Sætran, L. (2017), Blind test comparison of the performance and wake flow between two
+  in-line wind turbines exposed to different turbulent inflow conditions, Wind Energy Science 2,
+  55–76, doi:10.5194/wes-2-55-2017.
 * Burton, T., Jenkins, N., Sharpe, D. & Bossanyi, E. (2011), Wind Energy Handbook, 2nd ed.,
   Wiley, ch. 3.
 * Carlton, J. (2019), Marine Propellers and Propulsion, 4th ed., Butterworth-Heinemann.
@@ -330,6 +355,12 @@ be digitised) and `fv-blade-nrel-5mw` (code-to-code against published BEM result
 * Mikkelsen, R. (2003), Actuator disc methods applied to wind turbines, PhD thesis,
   MEK-FM-PHD 2003-02, Technical University of Denmark.
 * Moriarty, P. J. & Hansen, A. C. (2005), AeroDyn theory manual, NREL/TP-500-36881.
+* Pirrung, G. R. & van der Laan, M. P. (2018), A simple improvement of a tip loss model for
+  actuator disc and actuator line simulations, Wind Energy Science Discussions,
+  doi:10.5194/wes-2018-59 (later in Wind Energy 23(4), 1154–1163, 2020).
+* Sarlak, H., Frère, A., Mikkelsen, R. & Sørensen, J. N. (2018), Experimental investigation of
+  static stall hysteresis and 3-dimensional flow structures for an NREL S826 wing section of finite
+  span, Energies 11(6), 1418, doi:10.3390/en11061418.
 * Shang, H., Zhan, C. & Liu, Z. (2021), Numerical simulation of ship maneuvers through
   self-propulsion, Journal of Marine Science and Engineering 9(9), 1017.
 * Shen, W. Z., Mikkelsen, R., Sørensen, J. N. & Bak, C. (2005), Tip loss corrections for wind

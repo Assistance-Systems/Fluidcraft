@@ -29,11 +29,14 @@ impl TwoPhase {
     ///   face, as [`TwoPhase::move_mesh`] does; a new piece gets the interpolated velocities'
     ///   flux; the wall faces carry the walls' velocities. So do the fluxes of the earlier time
     ///   level (BDF2).
-    /// * Both are then made divergence free in every cell ([`TwoPhase::correct_flux`], weight
-    ///   1/ρ): the α step of the time step carries the fraction through the interface's pieces
+    /// * On faces that have turned, or are new, those fluxes no longer add up to nothing in every cell. The step makes the
+    ///   flux that carries α divergence free first ([`TwoPhase::projection`], weight 1/ρ): the
+    ///   fraction then goes through the interface's pieces
     ///   of this step with a flux that conserves every cell's volume, which keeps α bounded,
     ///   while each piece's flux leaves one cell and enters the other in full, which conserves
-    ///   the mass of every fluid to round-off (Rai 1986).
+    ///   the mass of every fluid to round-off (Rai 1986). The momentum equations start from the fluxes as they are: water that
+    ///   turns with the zone goes straight on until something turns it, and what those fluxes are off is what the pressure
+    ///   has to push it inwards for (see [`TwoPhase::step`]).
     /// * The wall state and the wall distance of a turbulence model and the point lists of
     ///   surface tension are built again on the new mesh.
     pub fn replace_mesh(&mut self, m: FvMesh, from: &[Option<usize>], swept: &[f64], walls: &[(usize, V3)], dt: f64) {
@@ -69,10 +72,9 @@ impl TwoPhase {
         if let (Some(mut p), Some(b)) = (previous, before_previous) {
             let a = self.face_flux(&p.u);
             p.flux = follow(&p.flux, &b, &a);
-            self.projection(super::Found::new()).apply(self, &mut p.flux);
             self.previous = Some(p);
         }
-        self.correct_flux();
+        self.turned = true;
         if let Some(st) = self.surface_tension.as_mut() {
             let mut fresh = crate::vof::surface_tension::SurfaceTension::new(st.sigma, &self.m);
             fresh.smoothing = st.smoothing;

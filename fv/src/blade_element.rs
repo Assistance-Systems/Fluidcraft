@@ -37,8 +37,9 @@
 //! the swirl), which the CFD computes: there are no induction factors and no momentum balance,
 //! unlike blade-element momentum theory. Averaged through the disk's thickness, the swirl is
 //! taken about halfway through its growth across the rotor, where blade-element theory takes it
-//! (Glauert 1935). The force is explicit and updated every outer iteration from the velocities
-//! at its start ([`MomentumSource::prepare`]).
+//! (Glauert 1935). It is the mean round the turn; what the blades meet near their tips follows
+//! from it ([`Blades::load_on_a_disk`]). The force is explicit and updated every outer iteration
+//! from the velocities at its start ([`MomentumSource::prepare`]).
 //!
 //! # Report
 //!
@@ -216,7 +217,7 @@ pub fn span_load(blades: &Blades, size: &RotorSize, omega: f64, rho: f64, r0: f6
     let rows = (0..SPAN_POINTS).map(|k| {
         let r = r0 + (k as f64 + 0.5) * dr;
         let st = blades.station(r / size.tip);
-        let l = blades.load(&st, &SectionFlow { r, omega, axial, tangential, rho }, size);
+        let l = blades.load_on_a_disk(&st, &SectionFlow { r, omega, axial, tangential, rho }, size);
         let row = SpanRow {
             r,
             dr: r1 - r0,

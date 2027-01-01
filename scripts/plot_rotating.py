@@ -124,7 +124,7 @@ panel(ax, "Wind turbine NTNU T1: power and thrust coefficients", "tip speed rati
 
 handles = [
     plt.Line2D([], [], color=MUTED, lw=1.2, marker="o", ms=4.5, mfc="white", mec=MUTED, mew=1.2, label="Measured"),
-    plt.Line2D([], [], color=SERIES, lw=0, marker="o", ms=7, mec="white", mew=1.4, label="FluidCraft 0.13.0, k-ω SST"),
+    plt.Line2D([], [], color=SERIES, lw=0, marker="o", ms=7, mec="white", mew=1.4, label="FluidCraft, k-ω SST"),
     plt.Line2D([], [], color=SERIES, lw=0, marker="D", ms=6, mfc="white", mec=SERIES, mew=1.5, label="The same on a finer grid"),
 ]
 fig.legend(handles=handles, loc="upper left", ncol=3, frameon=False, fontsize=9.5, labelcolor=TEXT, bbox_to_anchor=(0.045, 1.0))

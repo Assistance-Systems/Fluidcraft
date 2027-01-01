@@ -411,14 +411,19 @@ pub fn attach(
     frames: &[crate::mrf::Frame],
 ) {
     let n = flow.m.n_cells();
-    let (Some(cc), Some(t)) = (settings, flow.turbulence.as_mut()) else {
+    if let Some(t) = flow.turbulence.as_mut() {
+        switch_on(t, n, settings, frames.iter().map(|f| (f.spin.vector(), &f.cells[..])));
+    }
+}
+
+/// Switch the case's correction on in the turbulence model `t` of a run on `n` cells: nothing without `settings`, or for a model that has no
+/// such correction. `frames` are the angular velocities (rad/s) of the rotating frames and the cells solved in each.
+pub fn switch_on<'a>(t: &mut super::Turbulence, n: usize, settings: Option<&fluidcraft_case::curvature::CurvatureCorrection>, frames: impl Iterator<Item = (V3, &'a [usize])>) {
+    let Some(mut c) = settings.and_then(|cc| Curvature::new(t.model.model(), n, cc.scale())) else {
         return;
     };
-    let Some(mut c) = Curvature::new(t.model.model(), n, cc.scale()) else {
-        return;
-    };
-    for f in frames {
-        c.add_frame(f.spin.vector(), &f.cells);
+    for (omega, cells) in frames {
+        c.add_frame(omega, cells);
     }
     t.curvature = Some(c);
 }

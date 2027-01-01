@@ -62,7 +62,7 @@ depend on has changed since. The full history is `results/validation_runs.jsonl`
 | fv-backstep | backstep | finite volume | partial | STALE | PASS | quick | 0.14.0 | 2026-12-31 01:28:11 | ef40888+ | vm |
 | fv-bingham-channel | bingham-channel | finite volume | verified | STALE | PASS | quick | 0.14.0 | 2026-12-31 01:29:35 | ef40888+ | vm |
 | fv-blade-nrel-5mw | blade-nrel-5mw | finite volume | not validated | STALE | PASS | quick | 0.14.0 | 2026-12-31 01:31:00 | ef40888+ | vm |
-| fv-blade-ntnu-bt1 | blade-ntnu-bt1 | finite volume | not validated | STALE | PASS | quick | 0.14.0 | 2026-12-31 01:31:01 | ef40888+ | vm |
+| fv-blade-ntnu-bt1 | blade-ntnu-bt1 | finite volume | partial | STALE | PASS | quick | 0.14.0 | 2026-12-31 01:31:01 | ef40888+ | vm |
 | fv-boundary-functions | boundary-functions | finite volume | verified | STALE | PASS | quick | 0.14.0 | 2026-12-31 01:32:40 | ef40888+ | vm |
 | fv-buoyant-plume | buoyant-plume | finite volume | partial | STALE | PASS | quick | 0.14.0 | 2026-12-31 01:39:58 | ef40888+ | vm |
 | fv-cavity-re100 | cavity-re100 | finite volume | validated | STALE | PASS | quick | 0.14.0 | 2026-12-31 01:47:30 | 6fd0c68 | vm |
@@ -113,7 +113,7 @@ depend on has changed since. The full history is `results/validation_runs.jsonl`
 | fv-les-channel-retau395 | les-channel-retau395 | finite volume | partial | STALE | PASS | quick | 0.14.0 | 2026-12-31 02:28:12 | cde5c14+ | vm |
 | fv-les-cylinder-re3900 | les-cylinder-re3900 | finite volume | not validated | STALE | PASS | quick | 0.14.0 | 2026-12-31 02:28:12 | cde5c14+ | vm |
 | fv-les-decaying-isotropic | les-decaying-isotropic | finite volume | partial | STALE | PASS | quick | 0.14.0 | 2026-12-31 02:30:36 | cde5c14+ | vm |
-| fv-line-ntnu-bt1 | line-ntnu-bt1 | finite volume | not validated | STALE | PASS | quick | 0.14.0 | 2026-12-31 02:30:36 | cde5c14+ | vm |
+| fv-line-ntnu-bt1 | line-ntnu-bt1 | finite volume | partial | STALE | PASS | quick | 0.14.0 | 2026-12-31 02:30:36 | cde5c14+ | vm |
 | fv-mixing-plane-annulus | mixing-plane-annulus | finite volume | verified | STALE | PASS | quick | 0.14.0 | 2026-12-31 02:30:37 | cde5c14+ | vm |
 | fv-mixture-batch-settling | mixture-batch-settling | finite volume | verified | STALE | PASS | quick | 0.14.0 | 2026-12-31 02:32:18 | cde5c14+ | vm |
 | fv-mixture-bubble-column | mixture-bubble-column | finite volume | not validated | STALE | PASS | quick | 0.14.0 | 2026-12-31 02:32:18 | cde5c14+ | vm |
@@ -166,7 +166,7 @@ depend on has changed since. The full history is `results/validation_runs.jsonl`
 | fv-transition-plate | transition-plate | finite volume | partial | STALE | PASS | quick | 0.14.0 | 2026-12-31 03:03:19 | 08de20d+ | vm |
 | fv-turbine-ntnu-t1 | turbine-ntnu-t1 | finite volume | partial | STALE | PASS | quick | 0.14.0 | 2026-12-31 03:04:59 | 08de20d+ | vm |
 | fv-u-bend | u-bend | finite volume | not validated | STALE | PASS | quick | 0.14.0 | 2026-12-31 03:05:01 | 08de20d+ | vm |
-| fv-utrc-turbine-stage | utrc-turbine-stage | finite volume | not validated | STALE | PASS | quick | 0.14.0 | 2026-12-31 03:05:02 | 08de20d+ | vm |
+| fv-utrc-turbine-stage | utrc-turbine-stage | finite volume | partial | STALE | PASS | quick | 0.14.0 | 2026-12-31 03:05:02 | 08de20d+ | vm |
 | fv-vegetation-canopy | vegetation-canopy | finite volume | verified | STALE | PASS | quick | 0.14.0 | 2026-12-31 03:06:47 | 08de20d+ | vm |
 | fv-ventilation-annex20 | ventilation-annex20 | finite volume | not validated | STALE | PASS | quick | 0.14.0 | 2026-12-31 03:08:30 | 08de20d+ | vm |
 | fv-ventilation-displacement-office | ventilation-displacement-office | finite volume | not validated | STALE | PASS | quick | 0.14.0 | 2026-12-31 03:08:30 | 08de20d+ | vm |
@@ -249,7 +249,7 @@ depend on has changed since. The full history is `results/validation_runs.jsonl`
 | vof-rotating-tank-paraboloid | rotating-tank-paraboloid | finite volume, free surface (VOF) | verified | STALE | PASS | quick | 0.14.0 | 2027-01-01 12:06:05 | b12eeb2+ | vm |
 | vof-standing-wave-viscous-decay | standing-wave-viscous-decay | finite volume, free surface (VOF) | partial | STALE | PASS | quick | 0.14.0 | 2027-01-01 12:07:04 | b12eeb2+ | vm |
 | vof-stefan-evaporation | vof-stefan-evaporation | finite volume | verified | STALE | PASS | quick | 0.14.0 | 2027-01-01 12:07:05 | b12eeb2+ | vm |
-| vof-stirred-tank-vortex | stirred-tank-vortex | finite volume, free surface (VOF) | not validated | STALE | PASS | quick | 0.14.0 | 2027-01-01 12:07:05 | b12eeb2+ | vm |
+| vof-stirred-tank-vortex | stirred-tank-vortex | finite volume, free surface (VOF) | partial | STALE | PASS | quick | 0.14.0 | 2027-01-01 12:07:05 | b12eeb2+ | vm |
 | vof-sucking-interface | vof-sucking-interface | finite volume | not validated | STALE | PASS | quick | 0.14.0 | 2027-01-01 12:07:06 | b12eeb2+ | vm |
 | vof-taltech-wedge | taltech-wedge | finite volume, free surface (VOF) | partial | STALE | PASS | quick | 0.14.0 | 2027-01-01 12:08:06 | b12eeb2+ | vm |
 | vof-three-layer-column | three-layer-column | finite volume, free surface (VOF) | verified | STALE | PASS | quick | 0.14.0 | 2027-01-01 12:09:33 | b12eeb2+ | vm |

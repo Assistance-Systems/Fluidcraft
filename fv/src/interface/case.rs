@@ -166,6 +166,15 @@ fn normal_share(mesh: &PolyMesh, faces: impl Iterator<Item = usize>, spin: &Spin
     }
 }
 
+/// Whether both sides of the interface `spec` follow a surface of revolution about the axis of `spin`: the cylinder, disc or cone
+/// round a rotor that was meshed apart.
+pub(crate) fn goes_round(mesh: &PolyMesh, spec: &InterfaceSpec, spin: &Spin) -> bool {
+    [&spec.side_a, &spec.side_b].into_iter().all(|side| {
+        let faces = side.iter().filter_map(|n| mesh.patch(n)).flat_map(|p| p.faces());
+        normal_share(mesh, faces, spin) < INTERFACE_OF_REVOLUTION
+    })
+}
+
 /// A rotating zone of a case that turns as a sliding mesh in a transient run (see the module
 /// documentation).
 pub struct SlidingZone {

@@ -54,6 +54,12 @@ author's PC; its numbers are in the table, its history file (2 226 rows) is not 
 
 ## Result (status: partial)
 
+**With the correction at walls.** All the numbers below are from the solver of 0.14.0. After it, the cells beside a wall
+get the whole of the push from the wall (VALIDATION.md, "Beside walls, and where faces turn"). The test's run
+(80 mm, no-slip walls, to 0.7 s) then gives, with 0.14.0's in brackets and the measurement last: water at H2 at 0.400 s
+(0.417), 0.406; H4 below 0.40 m at 0.584 s (0.584), 0.585; P1 7.0 kPa (6.8), 9.9; P2 5.7 (5.8), 7.6; P3 4.9 (5.0), 6.3; P4
+4.4 (4.5), 6.9. The other runs have not been made again.
+
 **Walls.** The tables below are with free-slip tank walls. The example now defaults to no-slip walls
 (the tank walls have friction in the experiment; `--slip` gives the old setting), which raises the
 peaks on the box in the cases run: peaks in kPa, slip to no-slip, measured in brackets, 20 ms mean.

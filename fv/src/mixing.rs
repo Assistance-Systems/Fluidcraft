@@ -13,10 +13,10 @@
 //!
 //! * **mass**: the downstream faces of a band take, together, the band's net flow through the
 //!   upstream side, scaled by the ratio of the two sides' shares of the circumference when the
-//!   rows are meshed as sectors of different pitch. The through-flow velocity is uniform over the
-//!   band, and solved for so that the band's inflow is that flow exactly: mass is conserved
-//!   across the plane at every iteration, to round-off (a mass-flow inlet, as Fluent's mixing
-//!   plane offers);
+//!   rows are meshed as sectors of different pitch (whose sides may lean and bend with the
+//!   blades). The through-flow velocity is uniform over the band, and solved for so that the
+//!   band's inflow is that flow exactly: mass is conserved across the plane at every iteration,
+//!   to round-off (a mass-flow inlet, as Fluent's mixing plane offers);
 //! * **flow direction and swirl**: the band's velocity along the plane (radial on a disc, axial
 //!   on a cylinder) and its angular momentum r u_θ, averaged by mass flow, so the band's flux of
 //!   angular momentum crosses unchanged; each downstream face turns at u_θ = (r u_θ)/r at its own
@@ -25,7 +25,12 @@
 //! * **turbulence, temperature and scalars**: averaged by mass flow, so their fluxes cross
 //!   unchanged too;
 //! * **pressure**: the downstream band's static pressure, averaged by area, is the upstream
-//!   band's outlet pressure, under-relaxed by [`PRESSURE_RELAXATION`].
+//!   band's outlet pressure, under-relaxed by [`PRESSURE_RELAXATION`]. Flow that comes back
+//!   through the upstream side has taken its speed u_n from that pressure, so its faces have
+//!   what is left, p − ½ u_n² (the directional do-nothing condition of Bruneau and Fabrie 1994;
+//!   relaxed as at a total-pressure inlet, [`TOTAL_PRESSURE_RELAX`]). Up to 0.13.0 they had the
+//!   whole pressure: nothing held such flow back, and behind the tips of a turbine's rotor it
+//!   grew without end.
 //!
 //! With [`MixingAveraging::Area`] everything but the mass flow is the plain mean over the band's
 //! faces. The mass averages weigh each face by its outflow only, so faces where the flow comes
@@ -58,14 +63,16 @@
 //! turbomachines", ASME Journal of Turbomachinery 114(1), 18–26, 1992. J. D. Denton, "Loss
 //! mechanisms in turbomachines", ASME Journal of Turbomachinery 115(4), 621–656, 1993.
 //! N. A. Cumpsty and J. H. Horlock, "Averaging nonuniform flow for a purpose", ASME Journal of
-//! Turbomachinery 128(1), 120–129, 2006. ANSYS Fluent 12.0 Theory Guide, section 2.3.2, "The
-//! Mixing Plane Model", ANSYS Inc., 2009. Ansys Fluent User's Guide, Release 2024 R2, section
-//! 14.3, "Blade Row Interaction Modeling".
+//! Turbomachinery 128(1), 120–129, 2006. C.-H. Bruneau and P. Fabrie, "Effective downstream
+//! boundary conditions for incompressible Navier–Stokes equations", International Journal for
+//! Numerical Methods in Fluids 19(8), 693–705, 1994. ANSYS Fluent 12.0 Theory Guide, section
+//! 2.3.2, "The Mixing Plane Model", ANSYS Inc., 2009. Ansys Fluent User's Guide, Release 2024
+//! R2, section 14.3, "Blade Row Interaction Modeling".
 #![allow(clippy::needless_range_loop)]
 
 pub mod case;
 
-use crate::simple::Simple;
+use crate::simple::{Simple, TOTAL_PRESSURE_RELAX};
 use crate::{FvMesh, V3};
 use fluidcraft_case::mixing::{MixingAveraging, MAX_BANDS, MIN_BANDS};
 use fluidcraft_mesh::geom::{add, cross, dot, norm, scale, sub};
@@ -399,7 +406,7 @@ impl MixingPlane {
                 tangential.push(et);
                 area.push(ar);
             }
-            let coverage = coverage(m, &faces, &axis);
+            let coverage = coverage(m, &faces, &axis, along);
             Side { patches: names.to_vec(), faces, band, radius, radial, tangential, area, band_area, coverage }
         };
         let upstream = side(up, &ru, spec.upstream);
@@ -473,20 +480,25 @@ impl MixingPlane {
                 }
             }
         }
-        // the pressure of the downstream bands, and the upstream bands' as they stand
-        let band_mean = |side: &Side, values: &[f64]| {
+        // the pressure of the downstream bands goes to the upstream ones, less what the flow that
+        // comes back through a face has taken of it there
+        let taken: Vec<f64> = self.upstream.faces.iter().zip(&self.upstream.area).map(|(&f, area)| 0.5 * (flow.flux[f] / area).min(0.0).powi(2)).collect();
+        let band_mean = |side: &Side, value: &dyn Fn(usize) -> f64| {
             let mut v = vec![0.0; nb];
-            for (i, &f) in side.faces.iter().enumerate() {
-                v[side.band[i]] += values[f - ni] * side.area[i];
+            for (i, area) in side.area.iter().enumerate() {
+                v[side.band[i]] += value(i) * area;
             }
             v.iter().zip(&side.band_area).map(|(s, ar)| s / ar.max(1e-300)).collect::<Vec<f64>>()
         };
-        let p_down = band_mean(&self.downstream, &flow.p.boundary);
-        let p_up = band_mean(&self.upstream, &flow.p.boundary);
-        let alpha = if self.updates == 0 { 1.0 } else { self.relaxation };
+        let p_down = band_mean(&self.downstream, &|i| flow.p.boundary[self.downstream.faces[i] - ni]);
+        let p_up = band_mean(&self.upstream, &|i| flow.p.boundary[self.upstream.faces[i] - ni] + taken[i]);
+        let relax = |by: f64| if self.updates == 0 { 1.0 } else { by };
+        let (of_band, of_face) = (relax(self.relaxation), relax(TOTAL_PRESSURE_RELAX));
         for (i, &f) in self.upstream.faces.iter().enumerate() {
             let b = self.upstream.band[i];
-            flow.p.boundary[f - ni] = p_up[b] + alpha * (p_down[b] - p_up[b]);
+            let p = &mut flow.p.boundary[f - ni];
+            let had = p_up[b] - *p;
+            *p = p_up[b] + of_band * (p_down[b] - p_up[b]) - (had + of_face * (taken[i] - had));
         }
         // the downstream bands' inflow: the velocity along the plane and the swirl from the
         // averages, the through-flow velocity so that the band's inflow is its share of the flow
@@ -634,60 +646,58 @@ impl MixingPlane {
     }
 }
 
-/// The share of the full circumference about `axis` that faces `faces` of mesh `m` cover: the
-/// union of the angles their corners span, over 2π (1 for a whole ring).
-fn coverage(m: &FvMesh, faces: &[usize], axis: &Axis) -> f64 {
+/// The share of the full circumference about `axis` that faces `faces` of mesh `m` cover (1 for a whole ring): the angle they cover on
+/// circles about the axis, the median of nine between their first and last corner along the plane's line, over 2π. On every circle the
+/// sides between two sectors cut off the pitch, also where they lean or bend from the hub to the casing, as those between blades do.
+/// What an uneven edge leaves open at the hub or at the casing does not count.
+fn coverage(m: &FvMesh, faces: &[usize], axis: &Axis, along: impl Fn(V3) -> f64) -> f64 {
+    const CIRCLES: usize = 9;
     let a = axis.direction;
     let pick = if a[0].abs() < 0.9 { [1.0, 0.0, 0.0] } else { [0.0, 1.0, 0.0] };
     let e1 = sub(pick, scale(a, dot(pick, a)));
     let e1 = scale(e1, 1.0 / norm(e1));
     let e2 = cross(a, e1);
-    let angle = |x: V3| {
-        let d = sub(x, axis.origin);
+    let pts = m.mesh.points();
+    // a corner's place along the line, and its angle, which a corner on the axis has not
+    let place = |p: usize| {
+        let d = sub(pts[p], axis.origin);
         let (x1, x2) = (dot(d, e1), dot(d, e2));
-        (x1.hypot(x2) > 1e-12 * (1.0 + norm(d))).then(|| x2.atan2(x1))
+        (along(pts[p]), (x1.hypot(x2) > 1e-12 * (1.0 + norm(d))).then(|| x2.atan2(x1)))
     };
-    let (pts, fc) = (m.mesh.points(), m.mesh.face_centres());
-    let mut spans: Vec<(f64, f64)> = vec![];
-    for &f in faces {
-        let Some(c) = angle(fc[f]) else { continue };
-        let (mut lo, mut hi) = (0.0f64, 0.0f64);
-        for &p in m.mesh.face(f) {
-            if let Some(t) = angle(pts[p]) {
-                let d = (t - c + PI).rem_euclid(TAU) - PI;
-                lo = lo.min(d);
-                hi = hi.max(d);
+    let corners: Vec<Vec<(f64, Option<f64>)>> = faces.iter().map(|&f| m.mesh.face(f).iter().map(|&p| place(p)).collect()).collect();
+    let (lo, hi) = corners.iter().flatten().fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), c| (lo.min(c.0), hi.max(c.0)));
+    let mut covered: Vec<f64> = (0..CIRCLES)
+        .map(|k| {
+            let circle = lo + (hi - lo) * (k as f64 + 0.5) / CIRCLES as f64;
+            // a face covers the angle that its outline turns through beyond the circle; what two faces share cancels
+            let beyond = |s: f64, t: f64| {
+                let (low, high) = (s.min(t), s.max(t));
+                if high > low {
+                    ((high - circle) / (high - low)).clamp(0.0, 1.0)
+                } else if low >= circle {
+                    1.0
+                } else {
+                    0.0
+                }
+            };
+            let mut angle = 0.0;
+            for c in &corners {
+                for (i, (s, t)) in c.iter().enumerate() {
+                    let (next, to) = c[(i + 1) % c.len()];
+                    // (an edge that ends on the axis runs straight out from it)
+                    if let (Some(t), Some(to)) = (t, to) {
+                        angle += ((to - t + PI).rem_euclid(TAU) - PI) * beyond(*s, next);
+                    }
+                }
             }
-        }
-        let start = (c + lo).rem_euclid(TAU);
-        let end = start + (hi - lo);
-        if end > TAU {
-            spans.push((start, TAU));
-            spans.push((0.0, end - TAU));
-        } else {
-            spans.push((start, end));
-        }
-    }
-    spans.sort_by(|x, y| x.0.total_cmp(&y.0));
-    let mut covered = 0.0;
-    let mut current: Option<(f64, f64)> = None;
-    for (s, e) in spans {
-        current = match current {
-            Some((cs, ce)) if s <= ce + 1e-9 => Some((cs, ce.max(e))),
-            Some((cs, ce)) => {
-                covered += ce - cs;
-                Some((s, e))
-            }
-            None => Some((s, e)),
-        };
-    }
-    if let Some((cs, ce)) = current {
-        covered += ce - cs;
-    }
-    let share = covered / TAU;
+            angle.abs()
+        })
+        .collect();
+    covered.sort_by(f64::total_cmp);
+    let share = covered[CIRCLES / 2] / TAU;
     if share > 1.0 - 1e-6 {
         1.0
     } else {
-        share.max(1e-12)
+        share
     }
 }

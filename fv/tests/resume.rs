@@ -480,6 +480,7 @@ fn free_surface_kinds() -> Vec<(&'static str, Extra)> {
         // turbulence
         ("k-ω SST", phys(json!({"turbulence": "k_omega_sst"}))),
         ("k-ω SST, damped at the surface", phys(json!({"turbulence": "k_omega_sst", "free_surface_turbulence": {"interface_damping": {}}}))),
+        ("k-ω SST, curvature", phys(json!({"turbulence": "k_omega_sst", "curvature_correction": {}}))),
         ("k-ω SST, a rough floor", Extra { floor: json!({"roughness": {"type": "sand_grain", "height": 2e-3}}), ..phys(json!({"turbulence": "k_omega_sst"})) }),
         ("Spalart-Allmaras", phys(json!({"turbulence": "spalart_allmaras"}))),
         ("realizable k-ε", phys(json!({"turbulence": "realizable_k_epsilon"}))),
@@ -532,7 +533,11 @@ fn free_surface_kinds() -> Vec<(&'static str, Extra)> {
                 json!({"type": "actuator_disk", "mode": "open_water", "rpm": 300.0, "open_water": [{"j": 0.0, "kt": 0.4, "kq": 0.05}, {"j": 1.2, "kt": 0.0, "kq": 0.01}]}),
             ),
         ),
-        ("a frozen rotor", zone(duct, json!({"type": "rotating", "rpm": 30.0}))),
+        ("a frozen rotor", zone(duct.clone(), json!({"type": "rotating", "rpm": 30.0}))),
+        (
+            "a frozen rotor, curvature",
+            Extra { physics: json!({"turbulence": "spalart_allmaras", "curvature_correction": {}}), ..zone(duct, json!({"type": "rotating", "rpm": 30.0})) },
+        ),
     ]
 }
 

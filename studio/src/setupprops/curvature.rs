@@ -20,9 +20,7 @@ const ON: &str = "The production of turbulence is multiplied by a factor from 0 
 
 /// Why the correction cannot be switched on for physics `c`, if it cannot.
 fn why_not(c: &Continuum) -> Option<String> {
-    if c.free_surface() {
-        Some("the free-surface solver has no curvature correction yet".into())
-    } else if c.eulerian.is_some() {
+    if c.eulerian.is_some() {
         Some("the two-fluid (Eulerian) solver does not apply it".into())
     } else if !c.equation_of_state.is_constant_density() {
         Some("a run of a compressible gas does not apply it yet".into())

@@ -50,24 +50,28 @@ Peak pressure, computed over measured (mean of both bottoms):
 
 | Cells along the bottom | P1 | P2 | P3 | P4 | P5 | P6 | P7 | P8 |
 |---|---|---|---|---|---|---|---|---|
-| 40 | 0.84 | 1.26 | 1.90 | 3.2 | 1.08 | 1.48 | 2.60 | 3.4 |
-| 60 | 0.96 | 1.37 | 2.37 | 3.4 | 1.01 | 1.63 | 3.00 | 4.5 |
-| 80 | 1.04 | 1.45 | 2.61 | 4.3 | 1.11 | 1.80 | 3.36 | 5.5 |
+| 40 | 0.81 | 1.17 | 1.75 | 2.8 | 0.97 | 1.51 | 2.28 | 3.2 |
+| 60 | 0.88 | 1.27 | 2.07 | 3.2 | 0.97 | 1.52 | 2.64 | 4.4 |
+| 80 | 0.96 | 1.33 | 2.19 | 4.6 | 1.05 | 1.62 | 3.10 | 5.3 |
 | Measured (kPa) | 57.1 | 30.6 | 10.4 | 4.2 | 66.8 | 35.6 | 13.5 | 6.2 |
 
-- **Next to the keel** (P1, P5) the 2D section gives the measured peak within 11 % on the
-  finer grids. The interval between the peaks at P1 and P2 (P5 and P6) is 7.3 ms (5.9 ms) on 80 cells
-  computed against 7.9 ms (6.9 ms) measured, so the wetted width grows at the right rate.
-- **Farther out** the 2D section is too high, increasingly so: 1.3–1.8 × at 167 mm, up to 5 ×
+- **Next to the keel** (P1, P5) the 2D section gives the measured peak within 12 % on the
+  finer grids. The interval between the peaks at P1 and P2 (P5 and P6) is 7.3 ms (5.5 ms) on 80 cells
+  computed against 7.9 ms (6.9 ms) measured, so the wetted width grows at about the right rate.
+- **Farther out** the 2D section is too high, increasingly so: 1.2 to 1.6 × at 167 mm, up to 5 ×
   at 333 mm, and the computed peaks keep rising with the grid. The measured pressure falls off
   much faster than any 2D flow can make it: the water also escapes along the 1.5 m length and
   round the ends, which a section cannot do.
-- **Total force**: the 2D strips give 16.6 kN at 9 ms; the drop's IMU gives m (a + g) = 6.6 kN
+- **Total force**: the 2D strips (60 cells) give 16.3 kN at 12 ms, or 14.9 kN at 9.5 ms with a mean over 1 ms instead of
+  0.25; the drop's IMU gives m (a + g) = 6.6 kN
   at 17 ms. The 3D relief is a factor of about 2.5 on the whole wedge.
 
 ## 3D free fall (`fv/examples/taltech_wedge.rs`)
 
 ![TalTech wedge in 3D against the drop test](../../results/taltech-wedge/3d/taltech_wedge_3d.png)
+
+These runs are from a version before 0.13.0 and have not been made again; the sections in the table below are from the same
+version, so that the two can be compared.
 
 The whole wedge on an octree mesh (half model, centre plane as symmetry), 12.5 mm cells on the
 bottom and in the spray region (365 000 cells), moving down with the wedge into water at rest,

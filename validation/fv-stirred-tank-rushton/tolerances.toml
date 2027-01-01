@@ -1,11 +1,17 @@
 # Runs as `cargo test --release -p fluidcraft-fv --test stirred_tank`; the tests assert themselves (fv/tests/stirred_tank.rs).
 # Power number of the turbine against Rutherford and others' fit N_P = 6.405 − 55.673 t/D (t the blades' thickness):
-#   quick:     t/D 0.0337, 32 236 cells, 200 iterations:     < 12 %                 (gives −7.5 %);
+#   quick:     t/D 0.0337, 32 236 cells, 200 iterations:     < 12 %   (gives −7 %);
 #              tank and baffles take up the turbine's torque within 12 %; no cell faster than twice the blades' tips
-#   standard:  t/D 0.0337, 0.0204 and 0.0082, 92 000 cells:  < 20 %                (gives +3 %, −5 %, −15 %);
+#   standard:  t/D 0.0337, 0.0204 and 0.0082, 92 000 cells:  < 20 %   (gives +3, −4 and −15 %);
 #              tank and baffles take up the turbine's torque within 10 %
-#              t/D 0.0082, the curvature correction on:  < 16 %                 (gives −13 %)
-#   full:      the same on 390 000 cells:                    < 20 %                (gives +3 %, −5 %, −7 %)
+#              t/D 0.0082, the curvature correction on:      < 16 %   (gives −13 %)
+#   full:      the three on 390 000 to 440 000 cells:        < 20 %   (gives +2, −6 and −7 %), and the thinner the more
+#              t/D 0.0337 and 0.0204, the correction on:     < 10 %   (gives +4 and −4 %)
+#              the whole tank, t/D 0.0204, five turns past the baffles on a sliding mesh, 51 128 and 146 900 cells:
+#                  the frozen rotor and the fifth turn:      < 20 %   (gives −17 % steady, −14 % in time and −13 % turning; −5 % steady, −3 % in time and −2 % turning);
+#                  turning against frozen, both in time:     < 5 %;  from turn to turn: < 2 %
+#                  the stream's largest speed at six radii against Kysela and others' measurements:
+#                                                            < 30 %   (gives −18 to +6 %; −13 to +19 %)
 # The quick tier also runs `--test rotating a_rotating_frame_around_the_cylinder_gives_the_same_flow`, which holds the rotating
 # frame's velocity to 3 % of the wall's speed and its torque to 2 % of exact circular Couette flow, and `--test sliding_case
 # couette_flow_stays_exact_while_the_rotor_zone_slides_and_its_torque_is_reported`.
