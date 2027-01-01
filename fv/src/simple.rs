@@ -28,7 +28,6 @@ use crate::grad::jumps::{less_steep, slopes_of_pressure, Jumps};
 use crate::grad::walls::{leaning_cells, LeaningCells, Side};
 use crate::matrix::LduMatrix;
 use crate::ops::{self, Convection};
-use crate::periodic::For;
 use crate::solve::{self, Controls};
 use crate::turbulence::{Inflow, Model, TurbBc, Turbulence, WallTreatment};
 use crate::CellConstraint;
@@ -912,7 +911,7 @@ impl Simple {
     /// many of its thicknesses: what the pressure changes across the layers makes slopes along them, one way in one iteration and the
     /// other way in the next. Two narrow cells at the front edge of a wing swapped their shares of what the wide cell beside them
     /// sends out, by 6 m/s in every iteration, for as long as the run went on. All slopes are made along the layer in these cells, and through
-    /// their sides the way goes along it too. Not so in the cells at a sharp edge, where the stream leaves the wall.
+    /// their sides the way goes along it too. Where such a layer goes over a sharp edge each cell sends out and takes in by its own velocity (`grad::edges`).
     ///
     /// A velocity (no `hbya`) has its own slopes everywhere. On those faces they are held, as those of the parts are, in cells that overreach beside a much
     /// thinner one ([`FvMesh::kept_slopes`]).
@@ -952,13 +951,13 @@ impl Simple {
         let apart = m.has_few_sided_cells() || m.bent_layers().is_some();
         let mut held = (apart && (parts.is_some() || m.kept_slopes().is_some())).then(|| {
             let mut g = grads.clone();
-            crate::periodic::slopes_to_faces(m, &comps, &mut g, self.dims, For::HeldFaces);
+            crate::periodic::slopes_to_faces(m, &comps, &mut g, self.dims, true);
             match parts {
                 Some(p) => p.slopes(g, self.dims),
                 None => g,
             }
         });
-        crate::periodic::slopes_to_faces(m, &comps, &mut grads, self.dims, For::Faces);
+        crate::periodic::slopes_to_faces(m, &comps, &mut grads, self.dims, false);
         if let Some(steepness) = self.jumps().and_then(|j| j.steepness(m)) {
             grads.iter_mut().chain(held.iter_mut().flatten()).for_each(|g| *g = less_steep(g, &steepness));
         }
@@ -978,7 +977,7 @@ impl Simple {
             v.iter().enumerate().map(|(i, v)| v.iter().enumerate().map(|(c, v)| less(*v, c, i)).collect()).collect()
         });
         let v = rest.as_deref().unwrap_or(v);
-        let no_flux = &self.no_flux;
+        let (no_flux, edges) = (&self.no_flux, m.edges());
         let (u0, dims) = (&self.u[0], self.dims);
         // (the flow through a side that takes a share of it all goes out as the velocity there says: no pressure pushes it through)
         let split: Vec<bool> = (0..m.mesh.patches().len()).map(|k| self.outlets.outflows.iter().any(|s| s.patch == k)).collect();
@@ -995,12 +994,15 @@ impl Simple {
                     // the face as it sees it, turned into the owner's frame
                     return dot(crate::periodic::face_vector(m, f, v, grads, dims), sf[f]);
                 }
-                let (xp, xn) = (m.way_of_hbya(f, p, sub(fc[f], cc[p])), m.way_of_hbya(f, n, sub(fc[f], cc[n])));
-                let mut vf = [0.0; 3];
+                let (xp, xn) = (m.way(f, p, sub(fc[f], cc[p])), m.way(f, n, sub(fc[f], cc[n])));
+                let (mut vp, mut vn) = ([0.0; 3], [0.0; 3]);
                 for i in 0..dims {
-                    vf[i] = w * (v[i][p] + dot(grads[i][p], xp)) + (1.0 - w) * (v[i][n] + dot(grads[i][n], xn));
+                    (vp[i], vn[i]) = (v[i][p] + dot(grads[i][p], xp), v[i][n] + dot(grads[i][n], xn));
                 }
-                vf
+                if edges.is_some_and(|e| e.goes_over(f)) {
+                    return dot(vp, sf[f]).max(0.0) + dot(vn, sf[f]).min(0.0);
+                }
+                std::array::from_fn(|i| w * vp[i] + (1.0 - w) * vn[i])
             } else {
                 if no_flux[f - ni] {
                     return 0.0;
@@ -1277,7 +1279,7 @@ impl Simple {
                 }
                 None => gus.clone(),
             };
-            crate::periodic::slopes_to_faces(m, &self.u, &mut g, self.dims, For::HeldFaces);
+            crate::periodic::slopes_to_faces(m, &self.u, &mut g, self.dims, true);
             g
         });
         // a scheme that weighs the slopes against the change from cell to cell weighs the whole velocity, not each component by itself
@@ -1290,9 +1292,11 @@ impl Simple {
             // (none of them held back first: the scheme never goes beyond the value half way to the next cell, and holds the slopes back itself. Held back twice, 40 to
             // 80 cells of a mesh round a turned cross went up and down by more than 0.5 m/s in every iteration, in a wind of 30 m/s)
             let mut g = turned.as_ref().or(to_faces.as_ref()).unwrap_or(&gus).clone();
-            crate::periodic::slopes_to_faces(m, &self.u, &mut g, self.dims, For::Scheme);
+            crate::periodic::slopes_to_faces(m, &self.u, &mut g, self.dims, false);
             ops::velocity_shares(m, &conv_flux, &self.u, &g[..self.dims], st.convection)
         });
+        // what comes over a sharp edge and passes the corner of the cells behind it
+        let passing = m.edges().map(|e| (e, e.passing(m, &conv_flux, &self.u)));
         for i in 0..3 {
             let gu = if turns { crate::periodic::velocity_gradient(m, &self.u, i) } else { std::mem::take(&mut gus[i]) };
             if turns && !leaning.is_empty() {
@@ -1310,14 +1314,23 @@ impl Simple {
             }
             // the convected face values use a cell-limited gradient: no new extrema on skewed
             // or stretched cells (prism layers); diffusion keeps the full gradient
-            let gl = || crate::periodic::convected_gradient(m, &self.u, i, gf, st.convection, self.limit_convection);
             // detached-eddy simulation blends central and upwind with the model's weights
             let blend = self.turbulence.as_ref().and_then(|t| t.model.convection_blend()).filter(|_| st.convection == Convection::Hybrid);
+            let gl = (blend.is_some() || shares.is_none()).then(|| crate::periodic::convected_gradient(m, &self.u, i, gf, st.convection, self.limit_convection));
+            let gl = gl.as_deref().unwrap_or(&[]);
             let mut a = match (blend, &shares) {
-                (Some(sigma), _) => ops::convection_hybrid(m, &conv_flux, &self.u[i], &gl(), sigma),
+                (Some(sigma), _) => ops::convection_hybrid(m, &conv_flux, &self.u[i], gl, sigma),
                 (None, Some(shares)) => ops::convection_by_shares(m, &conv_flux, &self.u[i], shares),
-                (None, None) => ops::convection(m, &conv_flux, &self.u[i], st.convection, Some(&gl())),
+                (None, None) => ops::convection(m, &conv_flux, &self.u[i], st.convection, Some(gl)),
             };
+            if let Some((edges, passing)) = &passing {
+                let beyond = |f: usize, up: usize| match (blend, &shares) {
+                    (Some(sigma), _) => ops::beyond_upwind_hybrid(m, &self.u[i], gl, sigma, f, up),
+                    (None, Some(shares)) => shares[f] * ops::linear_less_upwind(m, &self.u[i], f, up),
+                    (None, None) => ops::beyond_upwind(m, &conv_flux, &self.u[i], st.convection, Some(gl), f, up),
+                };
+                edges.let_pass(m, &conv_flux, &self.u[i], i, passing, beyond, &mut a.source);
+            }
             let mut rubs = ops::laplacian(m, &nu_f, &self.u[i], Some(&gu));
             a.add(&rubs);
             if turns {
@@ -1455,7 +1468,7 @@ impl Simple {
         let inertia = self.inertia();
         let held = resistance.as_ref().map(|r| r.held(m, &most, keeps, inertia.as_deref()));
         let parts = latest.map(|latest| {
-            crate::periodic::slopes_to_faces(m, &self.u, &mut gs, self.dims, For::HeldFaces);
+            crate::periodic::slopes_to_faces(m, &self.u, &mut gs, self.dims, true);
             // what comes in from outside brings its own velocity, as what comes from the neighbours does
             let mut brought = h1.clone();
             for f in m.n_internal()..m.mesh.n_faces() {

@@ -287,9 +287,9 @@ fn spread(d: f64, n: usize, grow: f64, most: f64, end: f64) -> Vec<f64> {
     x
 }
 
-/// A stream 6 m high at a Reynolds number of a million that goes up a ramp of `angle` degrees, 1 m high, or `down` one, with eight thin layers on the floor and
-/// eight cells in the height of the ramp: the ramp's drag by pressure over ρ U²/2 after `n` iterations.
-fn drag_of_a_ramp(angle: f64, down: bool, n: usize) -> f64 {
+/// A stream 6 m high at a Reynolds number of a million that goes up a ramp of `angle` degrees, 1 m high, or `down` one, with `many` thin layers on the floor, the
+/// first of them `first` high, and eight cells in the height of the ramp: the ramp's drag by pressure over ρ U²/2 after `n` iterations.
+fn drag_of_a_ramp(angle: f64, down: bool, (first, many): (f64, usize), n: usize) -> f64 {
     let (d, top, long) = (0.125, 6.0, 1.0 / angle.to_radians().tan());
     let floor = |x: f64| (x / long).clamp(0.0, 1.0);
     // from where the stream comes up, or to where it goes down; the roof is on the other side
@@ -299,10 +299,10 @@ fn drag_of_a_ramp(angle: f64, down: bool, n: usize) -> f64 {
     xs.extend(spread(d, 24, grow, 8.0 * d, high).iter().map(|x| long + x));
     // the layers, and the cells over them, as shares of the way from the last layer to the top
     let mut layers = vec![0.0];
-    (0..8).for_each(|j| layers.push(layers[j] + 0.0025 * 1.3f64.powi(j as i32)));
-    let last = layers[8];
+    (0..many).for_each(|j| layers.push(layers[j] + first * 1.3f64.powi(j as i32)));
+    let last = layers[many];
     let mut up = vec![last];
-    let mut h = 0.0025 * 1.3f64.powi(7);
+    let mut h = last - layers[many - 1];
     while up[up.len() - 1] < top {
         h = if up[up.len() - 1] < 2.0 { (1.5 * h).min(d) } else { (1.2 * h).min(6.0 * d) };
         up.push(up[up.len() - 1] + h);
@@ -318,16 +318,16 @@ fn drag_of_a_ramp(angle: f64, down: bool, n: usize) -> f64 {
         let (a, b) = (square(i.max(1) - 1), square(i.min(xs.len() - 2)));
         [0, 1].map(|k| (a[k] + b[k]) / (1.0 + a[0] * b[0] + a[1] * b[1]))
     };
-    let (nx, ny) = (xs.len() - 1, 8 + up.len() - 1);
+    let (nx, ny) = (xs.len() - 1, many + up.len() - 1);
     let names = [(0, "left", PatchKind::Patch), (1, "right", PatchKind::Patch), (2, "floor", PatchKind::Wall), (3, "top", PatchKind::Symmetry)];
     let mut mesh = names.iter().fold(BlockMesh::new_2d(nx, ny, [0.0; 2], [1.0; 2], 0.1), |b, (k, name, kind)| b.side(*k, name, *kind)).build().unwrap();
     let points = mesh.points().iter().map(|p| {
         let (i, j) = ((p[0] * nx as f64).round() as usize, (p[1] * ny as f64).round() as usize);
         let from = |h: f64| [xs[i] + out(i)[0] * h, floor(xs[i]) + out(i)[1] * h];
-        let [x, y] = if j <= 8 {
+        let [x, y] = if j <= many {
             from(layers[j])
         } else {
-            let (low, share) = (from(last), (up[j - 8] - last) / (top - last));
+            let (low, share) = (from(last), (up[j - many] - last) / (top - last));
             [low[0] + share * (xs[i] - low[0]), low[1] + share * (top - low[1])]
         };
         [x, y, p[2]]
@@ -344,20 +344,27 @@ fn drag_of_a_ramp(angle: f64, down: bool, n: usize) -> f64 {
     s.patch_face_force_split(&["floor"]).iter().flat_map(|(_, faces)| faces).map(|(_, _, pressure)| way * pressure[0]).sum::<f64>() / 0.05
 }
 
+/// Eight layers of 2.5 mm and more.
+const LAYERS: (f64, usize) = (0.0025, 8);
+
 /// With cells so fine that they resolve the friction layer where it leaves the ramp the drag is 0.74 to 0.75, on two meshes of which one is twice as fine.
 /// On these coarse ones 0.14.0 gave 0.47: the stream was held on to the roof.
 #[test]
 fn a_stream_leaves_a_ramp_at_its_upper_edge() {
-    let drag = drag_of_a_ramp(45.0, false, 600);
+    let drag = drag_of_a_ramp(45.0, false, LAYERS, 600);
     println!("drag of the ramp by pressure: {drag:.4}");
     assert!((0.6..0.78).contains(&drag), "a drag of {drag:.4}");
 }
 
-/// Down a step of 80° the stream leaves the wall for good at the edge. With cells that resolve the friction layer there the drag is 0.31. On these it was 0.40 while
-/// the two layers at the edge counted as one: too little went straight on, and the pressure behind the step was too low.
+/// Down a step of 80° the stream leaves the wall for good at the edge. With cells that resolve the friction layer there the drag is 0.32. On these it was 0.40 while
+/// the two layers at the edge counted as one: what came over the edge was mixed with the slow fluid behind it, and the pressure there was too low.
+///
+/// With layers an eighth as thick the cells at the edge are 400 times as long as thick. A rule that gave the step 0.33 on the thick ones lost the flow there.
 #[test]
 fn a_stream_leaves_a_steep_step_at_its_edge() {
-    let drag = drag_of_a_ramp(80.0, true, 300);
-    println!("drag of the step by pressure: {drag:.4}");
-    assert!((0.27..0.35).contains(&drag), "a drag of {drag:.4}");
+    for layers in [LAYERS, (0.0003, 16)] {
+        let drag = drag_of_a_ramp(80.0, true, layers, 300);
+        println!("drag of the step by pressure: {drag:.4} with {} layers", layers.1);
+        assert!((0.3..0.39).contains(&drag), "a drag of {drag:.4} with {} layers", layers.1);
+    }
 }

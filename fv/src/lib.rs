@@ -516,9 +516,9 @@ impl FvMesh {
     }
 
     /// Whether HbyA goes from the cell `c` to its face `f` by its parts (`simple::parts`): in cells with fewer than six faces, and through the sides of the
-    /// thin cells in a layer that bends, but not beside a sharp edge.
+    /// thin cells in a layer that bends.
     pub(crate) fn goes_by_parts(&self, f: usize, c: usize) -> bool {
-        self.mesh.cell_faces(c).len() < 6 || self.bent_layers().is_some_and(|l| l.leads(c) && l.has_side(self, f, c))
+        self.mesh.cell_faces(c).len() < 6 || self.bent_layers().is_some_and(|l| l.has_side(self, f, c))
     }
 
     /// Whether cell `c` is a thin cell of a layer that bends (`grad::layers`).
@@ -537,14 +537,9 @@ impl FvMesh {
         }
     }
 
-    /// The way that HbyA goes from the cell `c` to its inner face `f`, where `v` is the straight one: that of [`FvMesh::way`], but the straight one
-    /// in the cells at a sharp edge (`grad::layers`).
-    #[inline]
-    pub(crate) fn way_of_hbya(&self, f: usize, c: usize, v: V3) -> V3 {
-        match self.bent_layers() {
-            Some(l) if l.leads(c) => l.way(self, f, c, v),
-            _ => v,
-        }
+    /// The sharp edges of the walls under the thin cells of layers that bend (`grad::edges`), `None` on a mesh without any.
+    pub(crate) fn edges(&self) -> Option<&grad::edges::Edges> {
+        self.bent_layers().and_then(|l| l.edges())
     }
 
     /// How badly the pressure gradient of every cell answers its divergence (`grad::mismatch`): 0 on an even, straight mesh, up to

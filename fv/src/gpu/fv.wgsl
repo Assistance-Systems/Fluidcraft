@@ -1023,8 +1023,8 @@ fn conducts(f: u32) -> real {
     return id[f] * (dotv(s, s) / diffusion_ds(dl_at(f), s));
 }
 
-// inner face f, with the way from the upwind cell to the other as the limited gradient goes it
-fn bound_face(f: u32, way: V) {
+// inner face f, with the way from the upwind cell to the other as the limited gradient goes it, or nothing of the scheme beyond upwind
+fn bound_face(f: u32, way: V, scheme: bool) {
     let s = sf_at(f);
     let d = dl_at(f);
     let ss = dotv(s, s);
@@ -1043,7 +1043,8 @@ fn bound_face(f: u32, way: V) {
     var up = q;
     if (fl >= real(0)) { up = po; }
     let gl = V(ig[up], ig[p.nc + up], ig[2u * p.nc + up]);
-    oa[f] = slant - fl * limited_linear(gl, way, ia[po], ia[q], wt[f], fl >= real(0));
+    oa[f] = slant;
+    if (scheme) { oa[f] = slant - fl * limited_linear(gl, way, ia[po], ia[q], wt[f], fl >= real(0)); }
 }
 
 @compute @workgroup_size(256)
@@ -1056,7 +1057,7 @@ fn k_bound_face(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgr
     }
     var way = dl_at(f);
     if (!(ih[f] >= real(0))) { way = negv(way); }
-    bound_face(f, way);
+    bound_face(f, way, true);
 }
 
 // Inner face f as cell c, one of its two, sees it: the cell on the other side, the implicit parts' coefficient, what comes in

@@ -109,7 +109,8 @@ pub fn as_thin_as_paper(name: &str) -> bool {
     thin_and_wide::NAMES.contains(&name)
 }
 
-/// Five thin layers and a thick one on a wall that turns away from them by 80 degrees halfway along: in the thin cells on both sides of the edge HbyA goes along no layer.
+/// Five thin layers and a thick one on a wall that turns away from them by 80 degrees halfway along: what comes over the edge passes the cells behind it
+/// ([`crate::grad::edges`]).
 fn over_an_edge(shape: CellShape) -> FvMesh {
     let mut mesh = BlockMesh::new([8, 4, 6], [0.0; 3], [1.0; 3]).shape(shape).build().unwrap();
     let half = 40f64.to_radians();
@@ -123,7 +124,7 @@ fn over_an_edge(shape: CellShape) -> FvMesh {
     let points = points.collect();
     mesh.set_points(points);
     let m = FvMesh::new(mesh);
-    assert!(m.bent_layers().is_some_and(|l| (0..m.n_cells()).any(|c| l.holds(c) && !l.leads(c))), "no cell of {shape:?} lies at the edge");
+    assert!(m.edges().is_some_and(|e| (0..m.n_internal()).any(|f| e.goes_over(f))), "no layer of {shape:?} goes over the edge");
     m
 }
 

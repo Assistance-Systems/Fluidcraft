@@ -161,24 +161,33 @@ fn k_given_sides(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workg
 // ---- HbyA by its parts ---------------------------------------------------------------------------
 //
 // These put a flux together component by component. p.i0 is the component and p.i4 = 1 says that the mesh has layers that bend. The two cells of a face
-// count by their shares of the way (simple/coefficient.rs).
+// count by their shares of the way (simple/coefficient.rs). Where a layer goes over a sharp edge (grad::edges) each of them has its whole flux instead, in an array of
+// its own of two planes, and k_parts_over_edges puts out what goes out by the one and comes in by the other.
 
 // whether a velocity goes to inner face f with the slopes that are held in the cells that overreach, and HbyA by its parts
 fn by_parts(f: u32) -> bool {
     let a = own[f];
     let b = nbr[f];
     if (((mrk[a] | mrk[b]) & FEW_SIDES) != 0u) { return true; }
-    return p.i4 == 1u && ((leads(a) && is_side(f, a)) || (leads(b) && is_side(f, b)));
+    return p.i4 == 1u && (is_side(f, a) || is_side(f, b));
+}
+
+// whether a layer goes over a sharp edge through inner face f
+fn parts_over_edge(f: u32) -> bool {
+    if (p.i4 != 1u) { return false; }
+    return over_edge(f);
 }
 
 // What the slopes ie add to the flux through these faces, from the owner and from the neighbour, times the plane p.i1 of the cells' shares ia (p.i3 = 1:
-// all of it).  p.i2 = 0: added to oa; 1: put in the first and the second plane of oa (of inner faces); 2: added there.  One thread per inner face.
+// all of it).  p.i2 = 0: added to oa, or over an edge to ob; 1: put in the first and the second plane of oa (of inner faces); 2: added there.  One thread per
+// inner face.
 @compute @workgroup_size(256)
 fn k_parts_slopes(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
     let f = gid(g, nw);
     if (f >= p.n) { return; }
     var mine = real(0);
     var theirs = real(0);
+    let apart = parts_over_edge(f);
     if (by_parts(f)) {
         let a = own[f];
         let b = nbr[f];
@@ -186,19 +195,28 @@ fn k_parts_slopes(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_work
         var x = subv(fc_at(f), cc_at(a));
         var y = subv(fcv_at(f, b), cc_at(b));
         if (p.i4 == 1u) {
-            x = way_of_hbya(f, a, x);
-            y = way_of_hbya(f, b, y);
+            x = way_at(f, a, x);
+            y = way_at(f, b, y);
         }
         let s = sf_part(f, p.i0);
-        mine = s * w * dotv(gr_at(a), x);
-        theirs = s * (real(1) - w) * dotv(gr_at(b), y);
+        mine = s * dotv(gr_at(a), x);
+        theirs = s * dotv(gr_at(b), y);
+        if (!apart) {
+            mine = w * mine;
+            theirs = (real(1) - w) * theirs;
+        }
         if (p.i3 == 0u) {
             mine = mine * ia[p.i1 * p.nc + a];
             theirs = theirs * ia[p.i1 * p.nc + b];
         }
     }
     if (p.i2 == 0u) {
-        oa[f] = oa[f] + (mine + theirs);
+        if (apart) {
+            ob[f] = ob[f] + mine;
+            ob[p.ni + f] = ob[p.ni + f] + theirs;
+        } else {
+            oa[f] = oa[f] + (mine + theirs);
+        }
         return;
     }
     if (p.i2 == 2u) {
@@ -209,7 +227,7 @@ fn k_parts_slopes(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_work
     oa[p.ni + f] = theirs;
 }
 
-// The values ia of the cells, and on the other inner faces their slopes ie, in the flux oa. One thread per inner face.
+// The values ia of the cells, and on the other inner faces their slopes ie, in the flux oa, or over an edge in ob. One thread per inner face.
 @compute @workgroup_size(256)
 fn k_parts_values(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
     let f = gid(g, nw);
@@ -223,7 +241,21 @@ fn k_parts_values(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_work
         mine = mine + dotv(gr_at(a), subv(fc_at(f), cc_at(a)));
         theirs = theirs + dotv(gr_at(b), subv(fcv_at(f, b), cc_at(b)));
     }
-    oa[f] = oa[f] + sf_part(f, p.i0) * (w * mine + (real(1) - w) * theirs);
+    if (parts_over_edge(f)) {
+        ob[f] = ob[f] + sf_part(f, p.i0) * mine;
+        ob[p.ni + f] = ob[p.ni + f] + sf_part(f, p.i0) * theirs;
+    } else {
+        oa[f] = oa[f] + sf_part(f, p.i0) * (w * mine + (real(1) - w) * theirs);
+    }
+}
+
+// The flux oa where a layer goes over a sharp edge: out as the owner's velocity says and in as the neighbour's does.  ia what k_parts_values and
+// k_parts_slopes have put in ob. One thread per inner face.
+@compute @workgroup_size(256)
+fn k_parts_over_edges(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+    let f = gid(g, nw);
+    if (f >= p.n) { return; }
+    if (over_edge(f)) { oa[f] = max(ia[f], real(0)) + min(ia[p.ni + f], real(0)); }
 }
 
 // The boundary faces' share of the flux oa.  fpat, sf; ia the boundary values, ic the conditions, id 1 on the closed faces. One thread per boundary face.
@@ -237,14 +269,21 @@ fn k_parts_sides(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workg
 }
 
 // The flux that the slopes of the latest velocity make of what the equations keep of it: ib the planes of k_parts_slopes, made with what was
-// kept, ia the diagonal; oa. Nothing on the boundary. One thread per face.
+// kept, ia the diagonal; oa, and over an edge ob. Nothing on the boundary. One thread per face.
 @compute @workgroup_size(256)
 fn k_parts_first(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
     let f = gid(g, nw);
     if (f >= p.n) { return; }
-    var v = real(0);
-    if (f < p.ni) { v = ib[f] / ia[own[f]] + ib[p.ni + f] / ia[nbr[f]]; }
-    oa[f] = v;
+    oa[f] = real(0);
+    if (f >= p.ni) { return; }
+    let mine = ib[f] / ia[own[f]];
+    let theirs = ib[p.ni + f] / ia[nbr[f]];
+    if (parts_over_edge(f)) {
+        ob[f] = mine;
+        ob[p.ni + f] = theirs;
+    } else {
+        oa[f] = mine + theirs;
+    }
 }
 
 // What the fluid brings into a cell from the cells beside it and from outside, and what a step in time has of the velocity before it, as parts of the

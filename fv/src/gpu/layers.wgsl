@@ -1,15 +1,18 @@
 // The cells that need care: thin ones in layers that bend, those that overreach, and those with few sides or faces that are not flat.
 //
 // The marks of a cell (`mrk`: OVERREACHES, LAYER, GIVES_WAY, THIN_BOX, FEW_SIDES, BY_FACES) are made by fvk.rs from geom.rs. `acr` has the normal that the
-// thin cells of layers that bend lie across (3 planes of nc) and the least area that a lid of them has, seen along it (one more), with a minus in the
-// cells at a sharp edge, and zero in the others.
+// thin cells of layers that bend lie across (3 planes of nc) and the least area that a lid of them has, seen along it (one more), and zero in the others. After
+// that it has a bit for every inner face, OVER_EDGES in a number: whether a layer goes over a sharp edge of the wall through it (grad::edges).
 
 fn across_at(c: u32) -> V { return V(acr[c], acr[p.nc + c], acr[2u * p.nc + c]); }
+
+// whether a layer goes over a sharp edge of the wall through inner face f (Edges::goes_over). Only on a mesh with layers that bend
+fn over_edge(f: u32) -> bool { return ((u32(acr[4u * p.nc + f / OVER_EDGES]) >> (f % OVER_EDGES)) & 1u) != 0u; }
 
 // whether inner face f is a side of the layer that cell c lies in, where the layer goes on (BentLayers::has_side); not in the cells that are in
 // no such layer
 fn is_side(f: u32, c: u32) -> bool {
-    let lid = abs(acr[3u * p.nc + c]);
+    let lid = acr[3u * p.nc + c];
     if (lid == real(0)) { return false; }
     let s = sf_at(f);
     let over = abs(dotv(s, across_at(c)));
@@ -21,15 +24,6 @@ fn way_at(f: u32, c: u32, v: V) -> V {
     if (!is_side(f, c)) { return v; }
     let n = across_at(c);
     return subv(v, scalev(n, dotv(v, n)));
-}
-
-// whether HbyA goes along the layer in cell c (BentLayers::leads): in the cells of such layers, but not at a sharp edge
-fn leads(c: u32) -> bool { return acr[3u * p.nc + c] > real(0); }
-
-// the way v from the centre of cell c to its inner face f as HbyA goes it (FvMesh::way_of_hbya)
-fn way_of_hbya(f: u32, c: u32, v: V) -> V {
-    if (!leads(c)) { return v; }
-    return way_at(f, c, v);
 }
 
 // ---- slopes for the convection (grad::for_convection) ---------------------------------------------
@@ -58,13 +52,13 @@ fn k_kept_slopes(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workg
 }
 
 // In the thin cells of layers that bend: the slope along the layer from the values on the faces, and across it that of the least squares, which
-// stands in oa (BentLayers::slope).  ia phi, ib boundary values, ic conditions; oa.  p.i0 = 1: not at a sharp edge.
+// stands in oa (BentLayers::slope).  ia phi, ib boundary values, ic conditions; oa.
 @compute @workgroup_size(256)
 fn k_layer_slope(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
     let c = gid(g, nw);
     if (c >= p.n) { return; }
     let n = across_at(c);
-    if ((n.x == real(0) && n.y == real(0) && n.z == real(0)) || (p.i0 == 1u && !leads(c))) { return; }
+    if (n.x == real(0) && n.y == real(0) && n.z == real(0)) { return; }
     let vc = ia[c];
     var s = V(real(0), real(0), real(0));
     for (var k = cst[c]; k < cst[c + 1u]; k = k + 1u) {
@@ -74,6 +68,9 @@ fn k_layer_slope(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workg
         if (f >= p.ni) {
             if (bc_kind(f) == K_EMPTY) { continue; }
             over = ib[f - p.ni] - vc;
+        } else if (over_edge(f)) {
+            // (no side of a sharp edge sees the other)
+            continue;
         } else if (own[f] == c) {
             over = (real(1) - wt[f]) * (ia[nbr[f]] - vc);
         } else {
@@ -94,7 +91,8 @@ fn k_layer_slope(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workg
 
 // ---- convection along such layers ------------------------------------------------------------------
 //
-// The kernels of fv.wgsl with the ways of `way_at`. They fill the source scratch `oe` only and run after `k_conv_up`, which fills the rest.
+// The kernels of fv.wgsl with the ways of `way_at`. They fill the source scratch `oe` only and run after `k_conv_up`, which fills the rest. Over a sharp edge every
+// scheme is upwind.
 
 // The correction of a scheme that carries the upwind cell's value to the face with its gradient: 1 linear upwind, 5 the hybrid blend with the
 // weight s of linear upwind.  ia phi (5).
@@ -133,10 +131,14 @@ fn k_ways_lu(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroup
     let fl = id[f];
     var up = nbr[f];
     if (fl >= real(0)) { up = own[f]; }
-    oe[f] = -fl * reach_corr(f, up, gr_at(up));
+    if (over_edge(f)) {
+        oe[f] = real(0);
+    } else {
+        oe[f] = -fl * reach_corr(f, up, gr_at(up));
+    }
 }
 
-// inner faces, the scheme p.i0 (3 bounded central, 4 limited linear).  ia phi, id flux, ie gradient; oe.
+// inner faces, the scheme p.i0 (2 central, 3 bounded central, 4 limited linear).  ia phi, id flux, ie gradient; oe.
 @compute @workgroup_size(256)
 fn k_ways_blend(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
     let f = gid(g, nw);
@@ -144,7 +146,11 @@ fn k_ways_blend(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgr
     let fl = id[f];
     var up = nbr[f];
     if (fl >= real(0)) { up = own[f]; }
-    oe[f] = -fl * blend_corr(p.i0, f, fl >= real(0), gr_at(up));
+    if (over_edge(f)) {
+        oe[f] = real(0);
+    } else {
+        oe[f] = -fl * blend_corr(p.i0, f, fl >= real(0), gr_at(up));
+    }
 }
 
 // inner faces, what a component of the velocity adds to what the scheme weighs (`k_conv_change`).  ia the component p.i0, id flux, ie its
@@ -153,7 +159,11 @@ fn k_ways_blend(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgr
 fn k_ways_change(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
     let f = gid(g, nw);
     if (f >= p.n) { return; }
-    if (id[f] >= real(0)) {
+    if (over_edge(f)) {
+        // (a change that goes back as the scheme looks on: nothing beyond upwind)
+        oa[f] = real(1);
+        oa[p.n + f] = real(-1);
+    } else if (id[f] >= real(0)) {
         weigh_change(f, own[f], nbr[f], way_at(f, own[f], dl_at(f)));
     } else {
         weigh_change(f, nbr[f], own[f], way_at(f, nbr[f], negv(dl_at(f))));
@@ -169,7 +179,86 @@ fn k_ways_hybrid(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workg
     var up = nbr[f];
     if (fl >= real(0)) { up = own[f]; }
     let s = clamp(max(ig[own[f]], ig[nbr[f]]), real(0), real(1));
-    oe[f] = -fl * ((real(1) - s) * central_corr(f, up) + s * reach_corr(f, up, gr_at(up)));
+    if (over_edge(f)) {
+        oe[f] = real(0);
+    } else {
+        oe[f] = -fl * ((real(1) - s) * central_corr(f, up) + s * reach_corr(f, up, gr_at(up)));
+    }
+}
+
+// What passes the corners of the cells behind the sharp edges (Edges::passing). One thread goes through a stack of cells that hang together, from the wall out.
+// lst the stacks (Edges::stacks), ia, ib and ic the velocity, id the flux that carries it, p.i0 the number of lids; oa for every lid the share of what goes through it
+// and the velocity that this has, 4 planes.
+@compute @workgroup_size(256)
+fn k_passing(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+    let s = gid(g, nw);
+    if (s >= p.n) { return; }
+    var at = lst[s];
+    let end = lst[s + 1u];
+    while (at < end) {
+        let over = lst[at];
+        let below = lst[at + 1u];
+        let lids = lst[at + 2u];
+        let first = lst[at + 3u];
+        at = at + 4u;
+        // what comes over the edge, and what has passed the cells below
+        var much = real(0);
+        var brings = V(real(0), real(0), real(0));
+        for (var k = 0u; k < over; k = k + 1u) {
+            let comes = -leaves(lst[at]);
+            let o = lst[at + 1u];
+            if (comes > real(0)) {
+                much = much + comes;
+                brings = V(brings.x + comes * ia[o], brings.y + comes * ib[o], brings.z + comes * ic[o]);
+            }
+            at = at + 2u;
+        }
+        for (var k = 0u; k < below; k = k + 1u) {
+            let lid = lst[at + 1u];
+            let comes = oa[lid] * abs(id[lst[at] >> 1u]);
+            much = much + comes;
+            brings = V(brings.x + comes * oa[p.i0 + lid], brings.y + comes * oa[2u * p.i0 + lid], brings.z + comes * oa[3u * p.i0 + lid]);
+            at = at + 2u;
+        }
+        var goes = real(0);
+        for (var k = 0u; k < lids; k = k + 1u) { goes = goes + max(leaves(lst[at + k]), real(0)); }
+        var share = real(0);
+        if (much > real(0) && goes > real(0)) {
+            share = min(much / goes, real(1));
+            brings = V(brings.x / much, brings.y / much, brings.z / much);
+        }
+        for (var k = 0u; k < lids; k = k + 1u) {
+            let lid = first + k;
+            oa[lid] = real(0);
+            if (leaves(lst[at + k]) > real(0)) { oa[lid] = share; }
+            oa[p.i0 + lid] = brings.x;
+            oa[2u * p.i0 + lid] = brings.y;
+            oa[3u * p.i0 + lid] = brings.z;
+        }
+        at = at + lids;
+    }
+}
+
+// how much of the flux id leaves the cell through its side, a face of the stacks
+fn leaves(side: u32) -> real {
+    let fl = id[side >> 1u];
+    if ((side & 1u) == 1u) { return fl; }
+    return -fl;
+}
+
+// What passes goes with its own velocity, in what a scheme has put in the source scratch for component p.i0 of it (Edges::let_pass).
+// own, nbr; lst the lids, ia the component, ib what k_passing gives, id the flux; oe. One thread for every lid.
+@compute @workgroup_size(256)
+fn k_let_pass(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+    let k = gid(g, nw);
+    if (k >= p.n) { return; }
+    let share = ib[k];
+    if (!(share > real(0))) { return; }
+    let f = lst[k];
+    let fl = id[f];
+    var up = nbr[f];
+    if (fl >= real(0)) { up = own[f]; }
+    oe[f] = (real(1) - share) * oe[f] - fl * share * (ib[(p.i0 + 1u) * p.n + k] - ia[up]);
 }
 
 // The momentum convection of a scale-resolving free-surface run (`k_conv_split` in fv.wgsl) in two steps, for the faces of cells that the surface
@@ -210,10 +299,10 @@ fn k_ways_bound(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgr
         ob[f] = conducts(f);
         return;
     }
-    let owner_up = ih[f] >= real(0);
-    if (owner_up) {
-        bound_face(f, way_at(f, own[f], dl_at(f)));
+    let scheme = !over_edge(f);
+    if (ih[f] >= real(0)) {
+        bound_face(f, way_at(f, own[f], dl_at(f)), scheme);
     } else {
-        bound_face(f, way_at(f, nbr[f], negv(dl_at(f))));
+        bound_face(f, way_at(f, nbr[f], negv(dl_at(f))), scheme);
     }
 }

@@ -294,7 +294,8 @@ impl FvKernels {
             ("LOST_IN_ROUNDING", crate::simple::walls::ROUNDING * if prec == Precision::F64 { f64::EPSILON } else { f64::from(f32::EPSILON) }),
         ];
         let limit: String = limits.iter().map(|(name, v)| format!("const {name}: real = {v:?};\n")).collect();
-        let marks: String = super::geom::mark::ALL.iter().map(|(name, bit)| format!("const {name}: u32 = {bit}u;\n")).collect();
+        let numbers = super::geom::mark::ALL.iter().copied().chain([("OVER_EDGES", super::geom::OVER_EDGES as u32)]);
+        let marks: String = numbers.map(|(name, bit)| format!("const {name}: u32 = {bit}u;\n")).collect();
         let mut src = format!("{}{limit}{marks}{}{}{}{}", head(prec), super::turb::prelude(prec), include_str!("fv.wgsl"), include_str!("simple.wgsl"), include_str!("turb.wgsl"));
         src.push_str(include_str!("layers.wgsl"));
         src.push_str(include_str!("force.wgsl"));

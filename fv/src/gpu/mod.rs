@@ -1617,6 +1617,7 @@ mod amg;
 mod amgdev;
 mod amgmixed;
 mod context;
+mod edges;
 mod eulerian;
 mod field;
 mod fvk;

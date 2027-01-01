@@ -132,7 +132,6 @@ use super::viscosity::GpuViscosity;
 use super::Precision;
 use crate::amg::AmgSettings;
 use crate::ops::{ddt_coefficients, Convection, TimeScheme};
-use crate::periodic::For;
 use crate::simple::{LinearControls, Residuals, Settings, Simple, StepReport, Transient};
 use crate::solve::SolveInfo;
 #[allow(unused_imports)]
@@ -373,6 +372,7 @@ impl GpuSimple {
         }
         dev.attach_topology(&s.m);
         dev.attach_leaning(&s.leaning())?;
+        dev.attach_edges(&s.m)?;
         let (n, nf) = (dev.n_cells(), dev.n_faces());
         Self::build(dev, s, n, nf, s.dims)
     }
@@ -513,6 +513,7 @@ impl GpuSimple {
                 g.momentum_prepare(&dev, plan, &u, &flux, &nu)?;
             }
             dev.look_beside_walls(plan, [&u[0], &u[1], &u[2]], dims, &gtmp)?;
+            dev.look_over_edges(plan, &u, &conv_flux)?;
             for i in 0..3 {
                 // (a gas has the velocity gradients of the whole iteration's start, made above)
                 let gu = match &gas {
@@ -537,7 +538,7 @@ impl GpuSimple {
                 match &change {
                     // (a scheme that weighs them holds the slopes back itself)
                     Some(change) if i < dims => {
-                        let slopes = dev.to_faces(plan, &u[i], &gu, For::Scheme, &gl)?;
+                        let slopes = dev.to_faces(plan, &u[i], &gu, false, &gl)?;
                         dev.weigh_change(plan, i, &conv_flux, &u[i], slopes, change)?;
                     }
                     Some(_) => {}
@@ -555,10 +556,10 @@ impl GpuSimple {
                 }
                 // detached-eddy simulation blends central and upwind with the model's weights of the last update
                 match (turb.as_ref().and_then(|t| t.sigma()).filter(|_| st.convection == Convection::Hybrid), &change) {
-                    (Some(sigma), _) => dev.convection_hybrid(plan, &a[i], &conv_flux, &u[i], &gl, sigma)?,
+                    (Some(sigma), _) => dev.convection_hybrid_of(plan, Some(i), &a[i], &conv_flux, &u[i], &gl, sigma)?,
                     // (upwind, and what the scheme gives beyond it when it has weighed all components)
                     (None, Some(_)) => dev.convection(plan, &a[i], &conv_flux, &u[i], Convection::Upwind, None)?,
-                    (None, None) => dev.convection(plan, &a[i], &conv_flux, &u[i], st.convection, Some(&gl))?,
+                    (None, None) => dev.convection_of(plan, Some(i), &a[i], &conv_flux, &u[i], st.convection, Some(&gl))?,
                 }
                 if let Some(g) = &gas {
                     g.dilatation_source(&dev, plan, i, &a[i])?;
@@ -586,7 +587,7 @@ impl GpuSimple {
             }
             for i in 0..dims {
                 if let Some(change) = &change {
-                    dev.convection_by_shares(plan, &a[i], &conv_flux, &u[i], change, st.convection)?;
+                    dev.convection_by_shares(plan, i, &a[i], &conv_flux, &u[i], change, st.convection)?;
                 }
                 if let Some(t) = &stress {
                     t.put(&dev, plan, i, &a[i].source)?;

@@ -11,7 +11,6 @@ use super::super::fvk::Role::*;
 use super::super::fvops::{FvDevice, Op, Plan, Step};
 use super::super::geom::mark;
 use super::{view, GpuForce};
-use crate::periodic::For;
 use crate::simple::Simple;
 
 /// What the equations have of the velocity, for HbyA's parts.
@@ -58,6 +57,9 @@ enum How {
 struct Parts {
     /// Whether the mesh has layers that bend.
     layers: u32,
+    /// What the owners and the neighbours send, each for itself, where a layer goes over a sharp edge (two planes of the inner faces; not used on a mesh without).
+    apart: GpuArray,
+    edges: bool,
     /// The slopes of the latest velocity in the flux, from the owners and from the neighbours, times what the equations keep of it.
     latest: GpuArray,
     /// What the fluid and time bring into the cells, and a share of the diagonal, one number for every cell each.
@@ -76,6 +78,8 @@ impl ToFaces {
         let how = if layers || dev.geom.has(mark::FEW_SIDES) {
             How::Parts(Parts {
                 layers: u32::from(layers),
+                apart: GpuArray::new(&dev.ctx, dev.prec, "flux-over-edges", if s.m.edges().is_some() { dev.n_internal() } else { 1 }, 2)?,
+                edges: s.m.edges().is_some(),
                 latest: GpuArray::new(&dev.ctx, dev.prec, "flux-of-the-latest-slopes", dev.n_internal(), 2)?,
                 brought: dev.cell_scalar("brought-in")?,
                 share: dev.cell_scalar("share-of-hbya")?,
@@ -106,7 +110,7 @@ impl ToFaces {
     /// faces.
     pub fn keep(&self, dev: &FvDevice, plan: &mut Plan, i: usize, u: &GpuField, g: &GpuArray, kept: &GpuArray) -> Result<(), String> {
         let How::Parts(parts) = &self.how else { return Ok(()) };
-        let g = dev.to_faces(plan, u, g, For::HeldFaces, &self.held)?;
+        let g = dev.to_faces(plan, u, g, true, &self.held)?;
         self.slopes(dev, plan, parts, i, g, Some((kept, i)), 1 + u32::from(i > 0), &parts.latest)
     }
 
@@ -127,7 +131,8 @@ impl ToFaces {
         let io = [(Ia, &a.upper.buf), (Ib, &a.lower.buf), (Ic, &carried.buf), (Id, &density.unwrap_or(most).buf), (Oa, &parts.brought.buf)];
         let op = dev.op("k_parts_brought", &[Own, Cst, Cfc, Vol], &io, &[0.0], &[u32::from(density.is_some())], dev.n_cells())?;
         plan.push(Step::Dispatch(op.clone()));
-        put(plan, dev.op("k_parts_first", &[Own, Nbr], &[(Ia, &most.buf), (Ib, &parts.latest.buf), (Oa, &out.buf)], &[], &[], dev.n_faces()))?;
+        let io = [(Ia, &most.buf), (Ib, &parts.latest.buf), (Oa, &out.buf), (Ob, &parts.apart.buf)];
+        put(plan, dev.op("k_parts_first", &[Own, Nbr, Acr], &io, &[], &[0, 0, 0, 0, parts.layers], dev.n_faces()))?;
         Ok(Some(op))
     }
 
@@ -135,7 +140,7 @@ impl ToFaces {
     #[allow(clippy::too_many_arguments)]
     pub fn given(&self, dev: &FvDevice, plan: &mut Plan, i: usize, u: &GpuField, g: &GpuArray, eq: Equations, out: &GpuArray) -> Result<(), String> {
         let How::Parts(parts) = &self.how else { return Ok(()) };
-        let g = dev.to_faces(plan, u, g, For::HeldFaces, &self.held)?;
+        let g = dev.to_faces(plan, u, g, true, &self.held)?;
         self.share(dev, plan, parts, i, eq, 0)?;
         self.slopes(dev, plan, parts, i, g, Some((&parts.share, 0)), 0, out)
     }
@@ -151,8 +156,9 @@ impl ToFaces {
     /// The flux of the velocity `v` through the faces. It has the conditions of `u`, and lies over it on the boundary as in the cells. One of a time level
     /// before (`old`) lies over the velocity that the iteration started from where a wall or an inlet gives it.
     pub fn velocity(&self, dev: &FvDevice, plan: &mut Plan, v: [&GpuArray; 3], u: &[GpuField; 3], old: bool, out: &GpuArray) -> Result<(), String> {
-        if let How::Parts(_) = self.how {
+        if let How::Parts(parts) = &self.how {
             dev.fill(plan, out, 0.0)?;
+            dev.fill(plan, &parts.apart, 0.0)?;
         }
         self.through(dev, plan, v, u, None, self.behind.as_ref().filter(|_| old), out)
     }
@@ -203,10 +209,10 @@ impl ToFaces {
                 }
                 How::Parts(parts) if solved => {
                     let ints = [i as u32, 0, 0, 0, parts.layers];
-                    let g = dev.to_faces(plan, &field[i], &self.slope, For::Faces, &self.held)?;
-                    let io = [cells, (Ie, &g.buf), (Oa, &out.buf)];
+                    let g = dev.to_faces(plan, &field[i], &self.slope, false, &self.held)?;
+                    let io = [cells, (Ie, &g.buf), (Oa, &out.buf), (Ob, &parts.apart.buf)];
                     put(plan, dev.op("k_parts_values", &[Own, Nbr, Wt, Cc, Fc, Fcn, Mrk, Acr, Sf], &io, &[], &ints, ni))?;
-                    let g = if dev.geom.kept_slopes.is_some() { dev.to_faces(plan, &field[i], &self.slope, For::HeldFaces, &self.held)? } else { g };
+                    let g = if dev.geom.kept_slopes.is_some() { dev.to_faces(plan, &field[i], &self.slope, true, &self.held)? } else { g };
                     let share = match hbya {
                         Some((eq, _)) => {
                             self.share(dev, plan, parts, i, eq, 1)?;
@@ -223,6 +229,7 @@ impl ToFaces {
         }
         match &self.how {
             How::Plain([x, y, z]) => dev.flux_of_face_planes(plan, [x, y, z], out),
+            How::Parts(parts) if parts.edges => put(plan, dev.op("k_parts_over_edges", &[Acr], &[(Ia, &parts.apart.buf), (Oa, &out.buf)], &[], &[], ni)),
             How::Parts(_) => Ok(()),
         }
     }
@@ -237,7 +244,7 @@ impl ToFaces {
     #[allow(clippy::too_many_arguments)]
     fn slopes(&self, dev: &FvDevice, plan: &mut Plan, parts: &Parts, i: usize, g: &GpuArray, share: Option<(&GpuArray, usize)>, how: u32, out: &GpuArray) -> Result<(), String> {
         let (of, plane) = share.unwrap_or((&parts.share, 0));
-        let io = [(Ia, &of.buf), (Ie, &g.buf), (Oa, &out.buf)];
+        let io = [(Ia, &of.buf), (Ie, &g.buf), (Oa, &out.buf), (Ob, &parts.apart.buf)];
         let ints = [i as u32, plane as u32, how, u32::from(share.is_none()), parts.layers];
         put(plan, dev.op("k_parts_slopes", &[Own, Nbr, Wt, Cc, Fc, Fcn, Mrk, Acr, Sf], &io, &[], &ints, dev.n_internal()))
     }

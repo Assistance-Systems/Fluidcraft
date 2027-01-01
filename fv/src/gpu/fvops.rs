@@ -48,7 +48,6 @@ use super::mesh::GpuMesh;
 use super::work::{dispatch_dims, Fuse, Work};
 use crate::field::Bc;
 use crate::ops::{ddt_coefficients, Convection, TimeScheme};
-use crate::periodic::For;
 use crate::solve::{Controls, SolveInfo};
 use crate::{FvMesh, ScalarField};
 use fluidcraft_mesh::PatchKind;
@@ -283,6 +282,8 @@ pub struct FvDevice {
     patch_faces: Vec<(usize, usize)>,
     /// The cells whose sides lean over the walls ([`FvDevice::attach_leaning`]); None without any.
     pub(super) leaning: Option<super::leaning::GpuLeaning>,
+    /// The cells beside the sharp edges of the walls ([`FvDevice::attach_edges`]); None without any.
+    pub(super) edges: Option<super::edges::GpuEdges>,
 }
 
 /// The geometry of the least-squares gradient ([`grad::least_squares`](crate::grad::least_squares)) kept on the device: the
@@ -372,6 +373,7 @@ impl FvDevice {
             lsq_kept: prec == Precision::F64,
             patch_faces: Vec::new(),
             leaning: None,
+            edges: None,
         })
     }
 
@@ -910,7 +912,7 @@ impl FvDevice {
         } else {
             self.copy(plan, g, out)?;
         }
-        self.layer_slopes(plan, phi, For::Scheme, out)
+        self.layer_slopes(plan, phi, out)
     }
 
     /// [`grad::limited_for_convection`](crate::grad::limited_for_convection): [`FvDevice::for_convection`] with the gradient limited in every
@@ -920,7 +922,7 @@ impl FvDevice {
             return self.barth_jespersen(plan, phi, g, out);
         }
         self.limit_marked(plan, phi, g, [mark::LAYER, 0], out)?;
-        self.layer_slopes(plan, phi, For::Scheme, out)
+        self.layer_slopes(plan, phi, out)
     }
 
     /// [`grad::unlimited_for_convection`](crate::grad::unlimited_for_convection): [`FvDevice::for_convection`] without a limiter anywhere. On a
@@ -930,21 +932,22 @@ impl FvDevice {
             return Ok(false);
         }
         self.copy(plan, g, out)?;
-        self.layer_slopes(plan, phi, For::Scheme, out)?;
+        self.layer_slopes(plan, phi, out)?;
         Ok(true)
     }
 
-    /// `periodic::slopes_to_faces` of the processor: the gradient `g` of a component `phi` of the velocity as it is `meant`, a part of it in cells that overreach
-    /// beside a much thinner one, and in the thin cells of layers that bend a slope of its own. In `out`, or `g` itself where there are no such cells.
-    pub(super) fn to_faces<'a>(&self, plan: &mut Plan, phi: &GpuField, g: &'a GpuArray, meant: For, out: &'a GpuArray) -> Result<&'a GpuArray, String> {
-        if let Some(kept) = self.geom.kept_slopes.as_ref().filter(|_| meant == For::HeldFaces) {
+    /// `periodic::slopes_to_faces` of the processor: the gradient `g` of a component `phi` of the velocity as it takes it to the faces, with `hold` a part of
+    /// it in cells that overreach beside a much thinner one, and in the thin cells of layers that bend a slope of its own. In `out`, or `g` itself where there are no
+    /// such cells.
+    pub(super) fn to_faces<'a>(&self, plan: &mut Plan, phi: &GpuField, g: &'a GpuArray, hold: bool, out: &'a GpuArray) -> Result<&'a GpuArray, String> {
+        if let Some(kept) = self.geom.kept_slopes.as_ref().filter(|_| hold) {
             self.push(plan, self.op("k_kept_slopes", &[], &[(Ia, kept), (Ie, &g.buf), (Oa, &out.buf)], &[], &[], self.n_cells()))?;
         } else if self.geom.layers.is_none() {
             return Ok(g);
         } else {
             self.copy(plan, g, out)?;
         }
-        self.layer_slopes(plan, phi, meant, out)?;
+        self.layer_slopes(plan, phi, out)?;
         Ok(out)
     }
 
@@ -972,13 +975,13 @@ impl FvDevice {
     }
 
     /// Put the slopes of the thin cells of layers that bend in `out`, which has the least-squares gradient of `phi` there
-    /// (`grad::layers`), but for the faces not in those at a sharp edge. Nothing on a mesh without such layers.
-    fn layer_slopes(&self, plan: &mut Plan, phi: &GpuField, meant: For, out: &GpuArray) -> Result<(), String> {
+    /// (`grad::layers`). Nothing on a mesh without such layers.
+    fn layer_slopes(&self, plan: &mut Plan, phi: &GpuField, out: &GpuArray) -> Result<(), String> {
         if self.geom.layers.is_none() {
             return Ok(());
         }
         let io = [(Ia, &phi.cells.buf), (Ib, &phi.boundary.buf), (Ic, &phi.bc_table), (Oa, &out.buf)];
-        self.push(plan, self.op("k_layer_slope", &[Own, Nbr, Cst, Cfc, Fpat, Vol, Sf, Wt, Acr], &io, &[], &[u32::from(meant != For::Scheme)], self.n_cells()))
+        self.push(plan, self.op("k_layer_slope", &[Own, Nbr, Cst, Cfc, Fpat, Vol, Sf, Wt, Acr], &io, &[], &[], self.n_cells()))
     }
 
     // ---- faces ------------------------------------------------------------------------------------
@@ -1201,6 +1204,22 @@ impl FvDevice {
     /// schemes that need the cell gradient `grad` (linear upwind, bounded central, limited linear)
     /// reduce to what the CPU's do without one (upwind, central, upwind) when it is `None`.
     pub fn convection(&self, plan: &mut Plan, a: &DeviceMatrix, flux: &GpuArray, phi: &GpuField, scheme: Convection, grad: Option<&GpuArray>) -> Result<(), String> {
+        self.convection_of(plan, None, a, flux, phi, scheme, grad)
+    }
+
+    /// [`FvDevice::convection`], where `phi` is the component `i` of the velocity: what comes over a sharp edge then passes the cells behind it with its own
+    /// ([`FvDevice::look_over_edges`] has been there).
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn convection_of(
+        &self,
+        plan: &mut Plan,
+        i: Option<usize>,
+        a: &DeviceMatrix,
+        flux: &GpuArray,
+        phi: &GpuField,
+        scheme: Convection,
+        grad: Option<&GpuArray>,
+    ) -> Result<(), String> {
         self.expect_matrix(a)?;
         self.expect_field(phi)?;
         self.expect("flux", flux, self.n_faces(), 1)?;
@@ -1209,24 +1228,28 @@ impl FvDevice {
         }
         let s = self.scratch()?;
         let ni = self.n_internal();
-        if let Some(g) = grad.filter(|_| self.geom.layers.is_some() && !matches!(scheme, Convection::Upwind | Convection::Central)) {
+        if let Some(g) = grad.filter(|_| self.geom.layers.is_some() && scheme != Convection::Upwind) {
             // along the layers that bend: upwind in the matrix, and then the scheme's correction
             self.upwind(plan, a, flux)?;
             let op = match scheme {
                 Convection::LinearUpwind => self.op("k_ways_lu", &[Own, Nbr, Sf, Acr, Fc, Fcn, Cc], &[(Id, &flux.buf), (Ie, &g.buf), (Oe, &s.fs.buf)], &[], &[], ni),
                 _ => {
-                    let code = if scheme == Convection::LimitedLinear { 4 } else { 3 };
+                    let code = match scheme {
+                        Convection::Central => 2,
+                        Convection::LimitedLinear => 4,
+                        _ => 3,
+                    };
                     let io = [(Ia, &phi.cells.buf), (Id, &flux.buf), (Ie, &g.buf), (Oe, &s.fs.buf)];
                     self.op("k_ways_blend", &[Own, Nbr, Wt, Dlt, Sf, Acr], &io, &[], &[code], ni)
                 }
             };
             self.push(plan, op)?;
-            return self.convection_boundary_and_gather(plan, a, flux, phi);
+            return self.convection_boundary_and_gather(plan, i, a, flux, phi);
         }
         let out = [(Oa, &a.upper.buf), (Ob, &a.lower.buf), (Oc, &s.fa.buf), (Od, &s.fb.buf), (Oe, &s.fs.buf)];
         let op = match (scheme, grad) {
             (Convection::Upwind, _) | (Convection::LinearUpwind, None) | (Convection::LimitedLinear, None) => {
-                return self.upwind(plan, a, flux).and_then(|_| self.convection_boundary_and_gather(plan, a, flux, phi))
+                return self.upwind(plan, a, flux).and_then(|_| self.convection_boundary_and_gather(plan, i, a, flux, phi))
             }
             (Convection::LinearUpwind, Some(g)) => self.op("k_conv_lu", &[Own, Nbr, Fc, Fcn, Cc], &chain(&[(Id, &flux.buf), (Ie, &g.buf)], &out), &[], &[], ni),
             (Convection::Central, _) | (Convection::BoundedCentral | Convection::Hybrid, None) => {
@@ -1240,7 +1263,7 @@ impl FvDevice {
             }
         };
         self.push(plan, op)?;
-        self.convection_boundary_and_gather(plan, a, flux, phi)
+        self.convection_boundary_and_gather(plan, i, a, flux, phi)
     }
 
     /// Upwind on the inner faces: its shares of the matrix, and nothing yet in the source's.
@@ -1250,8 +1273,12 @@ impl FvDevice {
         self.push(plan, self.op("k_conv_up", &[], &io, &[], &[], self.n_internal()))
     }
 
-    fn convection_boundary_and_gather(&self, plan: &mut Plan, a: &DeviceMatrix, flux: &GpuArray, phi: &GpuField) -> Result<(), String> {
+    /// The rest of the convection of `phi`, the component `i` of the velocity or another field (`None`), after the kernel of a scheme.
+    fn convection_boundary_and_gather(&self, plan: &mut Plan, i: Option<usize>, a: &DeviceMatrix, flux: &GpuArray, phi: &GpuField) -> Result<(), String> {
         let s = self.scratch()?;
+        if let Some(i) = i {
+            self.let_pass(plan, i, flux, phi, &s.fs)?;
+        }
         let bnd = self.op(
             "k_conv_bnd",
             &[Own, Fpat],
@@ -1280,10 +1307,20 @@ impl FvDevice {
         self.push(plan, op)
     }
 
-    /// Add to the source of `a`, which has the upwind convection of the component `phi` of a velocity, what `scheme`
+    /// Add to the source of `a`, which has the upwind convection of the component `phi` of a velocity, number `i`, what `scheme`
     /// ([`Convection::weighs`]) gives beyond it ([`ops::convection_by_shares`](crate::ops::convection_by_shares)), when every component has
-    /// added its part to `change` ([`FvDevice::weigh_change`]).
-    pub fn convection_by_shares(&self, plan: &mut Plan, a: &DeviceMatrix, flux: &GpuArray, phi: &GpuField, change: &GpuArray, scheme: Convection) -> Result<(), String> {
+    /// added its part to `change` ([`FvDevice::weigh_change`]), and what comes over a sharp edge has been looked at ([`FvDevice::look_over_edges`]).
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn convection_by_shares(
+        &self,
+        plan: &mut Plan,
+        i: usize,
+        a: &DeviceMatrix,
+        flux: &GpuArray,
+        phi: &GpuField,
+        change: &GpuArray,
+        scheme: Convection,
+    ) -> Result<(), String> {
         self.expect_matrix(a)?;
         self.expect_field(phi)?;
         self.expect("flux", flux, self.n_faces(), 1)?;
@@ -1292,6 +1329,7 @@ impl FvDevice {
         let code = if scheme == Convection::LimitedLinear { 4 } else { 3 };
         let io = [(Ia, &phi.cells.buf), (Ib, &change.buf), (Id, &flux.buf), (Oe, &s.fs.buf)];
         self.push(plan, self.op("k_conv_shares", &[Own, Nbr, Wt], &io, &[], &[code], self.n_internal()))?;
+        self.let_pass(plan, i, flux, phi, &s.fs)?;
         self.push(plan, self.op("k_gather_source", &[Own, Cst, Cfc], &[(Ic, &s.fs.buf), (Ob, &a.source.buf)], &[], &[], self.n_cells()))
     }
 
@@ -1369,6 +1407,21 @@ impl FvDevice {
     /// ([`ops::convection_hybrid`](crate::ops::convection_hybrid)): `grad` the cell gradient of `phi`,
     /// `sigma` the upwind weight of every cell.
     pub fn convection_hybrid(&self, plan: &mut Plan, a: &DeviceMatrix, flux: &GpuArray, phi: &GpuField, grad: &GpuArray, sigma: &GpuArray) -> Result<(), String> {
+        self.convection_hybrid_of(plan, None, a, flux, phi, grad, sigma)
+    }
+
+    /// [`FvDevice::convection_hybrid`] of the component `i` of the velocity, as [`FvDevice::convection_of`].
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn convection_hybrid_of(
+        &self,
+        plan: &mut Plan,
+        i: Option<usize>,
+        a: &DeviceMatrix,
+        flux: &GpuArray,
+        phi: &GpuField,
+        grad: &GpuArray,
+        sigma: &GpuArray,
+    ) -> Result<(), String> {
         self.expect_matrix(a)?;
         self.expect_field(phi)?;
         self.expect("flux", flux, self.n_faces(), 1)?;
@@ -1384,7 +1437,7 @@ impl FvDevice {
             Some(_) => self.op("k_ways_hybrid", &[Own, Nbr, Wt, Sf, Acr, Fc, Fcn, Cc], &io, &[], &[], ni),
         };
         self.push(plan, hy)?;
-        self.convection_boundary_and_gather(plan, a, flux, phi)
+        self.convection_boundary_and_gather(plan, i, a, flux, phi)
     }
 
     /// Add `∇·(F φ)` for the momentum of a scale-resolving free-surface run to `a`
@@ -1436,7 +1489,7 @@ impl FvDevice {
                 };
                 self.push(plan, op)?;
             }
-            return self.convection_boundary_and_gather(plan, a, flux, phi);
+            return self.convection_boundary_and_gather(plan, None, a, flux, phi);
         }
         let sp = self.op(
             "k_conv_split",
@@ -1447,7 +1500,7 @@ impl FvDevice {
             ni,
         );
         self.push(plan, sp)?;
-        self.convection_boundary_and_gather(plan, a, flux, phi)
+        self.convection_boundary_and_gather(plan, None, a, flux, phi)
     }
 
     /// Add the time term `∫ coef ∂φ/∂t dV` to `a` ([`ops::ddt`](crate::ops::ddt)) from the old levels

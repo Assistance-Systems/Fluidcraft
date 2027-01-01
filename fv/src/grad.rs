@@ -17,6 +17,7 @@ use fluidcraft_mesh::PatchKind;
 use jumps::Jumps;
 use rayon::prelude::*;
 
+pub(crate) mod edges;
 pub(crate) mod jumps;
 pub(crate) mod layers;
 pub(crate) mod walls;

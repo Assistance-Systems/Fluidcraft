@@ -170,6 +170,10 @@ impl GpuList {
     }
 }
 
+/// How many inner faces a number of [`GpuGeom::layers`] tells of whether a layer goes over a sharp edge through them: a whole number of so many bits is exact in 32
+/// bits too.
+pub(super) const OVER_EDGES: usize = 24;
+
 /// A mesh's geometry on the device, for one precision.
 pub struct GpuGeom {
     pub ctx: Arc<GpuContext>,
@@ -193,7 +197,8 @@ pub struct GpuGeom {
     /// The marks that some cell has.
     pub marked: u32,
     /// The normal that the thin cells of layers that bend lie across (3 planes of `n_cells`) and the least area that a lid of them has, seen along it
-    /// (one more), with a minus at a sharp edge, zero in the others; `None` on a mesh without such layers.
+    /// (one more), zero in the others, and the inner faces that a layer goes over a sharp edge through, a bit for each ([`OVER_EDGES`] in a number); `None` on a mesh
+    /// without such layers.
     pub layers: Option<wgpu::Buffer>,
     /// How much of its slopes every cell keeps where they take the velocity to the faces (`FvMesh::kept_slopes`); `None` on a mesh where all keep them whole.
     pub kept_slopes: Option<wgpu::Buffer>,
@@ -284,10 +289,18 @@ impl GpuGeom {
             None
         };
         let marks = mark::of(m);
-        let layers = m.bent_layers().map(|l| {
-            let (across, lids) = l.across();
-            up("layers-lie-across", &[planes(across), lids.to_vec()].concat())
-        });
+        let layers = match m.bent_layers() {
+            None => None,
+            Some(l) => {
+                let mut over = vec![0u32; ni.div_ceil(OVER_EDGES)];
+                for f in (0..ni).filter(|f| m.edges().is_some_and(|e| e.goes_over(*f))) {
+                    over[f / OVER_EDGES] |= 1 << (f % OVER_EDGES);
+                }
+                fit("the layers that bend", 4 * n + over.len())?;
+                let (across, lids) = l.across();
+                Some(up("layers-lie-across", &[planes(across), lids.to_vec(), over.into_iter().map(f64::from).collect()].concat()))
+            }
+        };
         let warped = match m.warped_faces() {
             None => None,
             Some(w) => {
@@ -357,7 +370,8 @@ impl GpuGeom {
         let warped = self.warped.as_ref().map_or(0, |w| w.place.size() + w.aside.size() + w.more.as_ref().map_or(0, |m| m.size())) as usize;
         rs * (self.n_cells * (4 + 4 * self.layers.is_some() as usize + self.kept_slopes.is_some() as usize)
             + self.plane_stride * (9 + 3 * self.fcn.is_some() as usize)
-            + self.n_internal)
+            + self.n_internal
+            + if self.layers.is_some() { self.n_internal.div_ceil(OVER_EDGES) } else { 0 })
             + 4 * (self.n_faces - self.n_internal + self.n_cells)
             + warped
     }
