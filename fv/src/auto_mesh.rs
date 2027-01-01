@@ -193,9 +193,18 @@ fn bounds(parts: &[(String, Vec<[V3; 3]>)]) -> Option<(V3, V3)> {
 fn m(v: f64) -> String {
     if v >= 0.1 {
         format!("{v:.3} m")
-    } else {
+    } else if v >= 1e-4 || v <= 0.0 {
         format!("{:.2} mm", v * 1e3)
+    } else {
+        format!("{:.1} µm", v * 1e6)
     }
+}
+
+/// A number of a rule, with no more digits than say something: "1.395", "38.89", "0.35".
+fn few(v: f64) -> String {
+    let decimals = if v.abs() < 10.0 { 3 } else { 2 };
+    let s = format!("{v:.decimals$}");
+    s.trim_end_matches('0').trim_end_matches('.').to_string()
 }
 
 /// Flat-plate turbulent skin friction at the body length's Reynolds number (Schlichting's
@@ -572,13 +581,7 @@ fn layers(ask: &LayerAsk, wall_cell: f64, flow: Flow, shear: Shear) -> Layers {
             vec![Input::new("layers", n), Input::new("first layer", m(y)), room()],
         )
     };
-    let flow_inputs = || {
-        vec![
-            Input::new("speed", format!("{} m/s", flow.speed)),
-            Input::new("ν", format!("{:.3e} m²/s", flow.nu)),
-            shear.input(),
-        ]
-    };
+    let flow_inputs = || vec![Input::new("speed", format!("{} m/s", few(flow.speed))), Input::new("ν", format!("{:.3e} m²/s", flow.nu)), shear.input()];
     // the y⁺ the first layer is sized for: yours, the one of the first layer you set, or the
     // wall treatment's
     let fixed = ask.first.is_some() || ask.y_plus.is_some();
@@ -629,7 +632,7 @@ fn layers(ask: &LayerAsk, wall_cell: f64, flow: Flow, shear: Shear) -> Layers {
             let n = (1..=most).find(|&n| stack(y, r, n) >= total).unwrap_or(most);
             (n, format!("the fewest layers (at most {most}) that fill {fill_what} at the stretching you set"))
         };
-        let count = Resolved::auto(n, "automesh.prism_layers_stretching", why, vec![Input::new("first layer", m(y)), Input::new("stretching", r)]);
+        let count = Resolved::auto(n, "automesh.prism_layers_stretching", why, vec![Input::new("first layer", m(y)), Input::new("stretching", few(r))]);
         (count, Resolved::user(r))
     } else {
         let short = stack(y, MAX_RATIO, MAX_LAYERS) < total && y_plus.value < 30.0;
@@ -659,7 +662,7 @@ fn layers(ask: &LayerAsk, wall_cell: f64, flow: Flow, shear: Shear) -> Layers {
                     30.0,
                     "automesh.y_plus_wall_functions",
                     format!("y⁺ = 30 for wall functions: 12 layers at ratio 1.5 cannot grow from the wall treatment's y⁺ to fill {fill_what}"),
-                    vec![Input::new("wanted y⁺", flow.y_plus), Input::new("wall cell", m(wall_cell))],
+                    vec![Input::new("wanted y⁺", few(flow.y_plus)), Input::new("wall cell", m(wall_cell))],
                 );
             }
             let n = (2..=MAX_LAYERS)
@@ -677,7 +680,7 @@ fn layers(ask: &LayerAsk, wall_cell: f64, flow: Flow, shear: Shear) -> Layers {
     let mut first = match ask.first {
         Some(f) => Resolved::user(f),
         None => {
-            let mut inputs = vec![Input::new("y⁺", y_plus.value)];
+            let mut inputs = vec![Input::new("y⁺", few(y_plus.value))];
             inputs.extend(flow_inputs());
             Resolved::auto(
                 shear.wall_distance(flow, y_plus.value),
@@ -697,7 +700,7 @@ fn layers(ask: &LayerAsk, wall_cell: f64, flow: Flow, shear: Shear) -> Layers {
                     t / stack(1.0, ratio.value, n),
                     "automesh.first_layer_total",
                     "the total thickness you set over the layers at their ratio",
-                    vec![Input::new("total thickness", m(t)), Input::new("layers", n), Input::new("ratio", ratio.value)],
+                    vec![Input::new("total thickness", m(t)), Input::new("layers", n), Input::new("ratio", few(ratio.value))],
                 );
             }
             // a slow or small flow puts y⁺ = 1 beyond what the layers may take of the wall
@@ -722,12 +725,7 @@ fn layers(ask: &LayerAsk, wall_cell: f64, flow: Flow, shear: Shear) -> Layers {
             stack(first.value, ratio.value, count.value),
             "automesh.total_thickness",
             "the layers added up, each the ratio times as thick as the one below it, filling up to 0.45 of the wall cell",
-            vec![
-                Input::new("layers", count.value),
-                Input::new("first layer", m(first.value)),
-                Input::new("ratio", ratio.value),
-                Input::new("wall cell", m(wall_cell)),
-            ],
+            vec![Input::new("layers", count.value), Input::new("first layer", m(first.value)), Input::new("ratio", few(ratio.value)), Input::new("wall cell", m(wall_cell))],
         ),
     };
     Layers { count, y_plus, first, ratio, total }

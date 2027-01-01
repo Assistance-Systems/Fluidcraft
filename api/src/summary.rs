@@ -14,16 +14,22 @@ fn source_word(s: &Source) -> String {
     }
 }
 
-/// The summary as a JSON value: `title`, `settings` (group, name, value, unit, source),
-/// `objects` (the setup's objects by folder) and `values` (automatic values with their source).
+/// The summary as a JSON value: `title`, `simulated` (what the case simulates, in groups of rows, [`crate::described`]),
+/// `settings` (group, name, value, unit, source), `objects` (the setup's objects by folder) and `values` (automatic
+/// values with their source).
 pub fn build(case: &Case, name: &str, part_size: Option<[f64; 3]>, values: Vec<Value>) -> Value {
     let settings: Vec<Value> = crate::report::settings(case, part_size, false)
         .iter()
         .map(|s| json!({"group": s.group, "name": s.name, "value": s.value.value, "unit": s.unit, "source": source_word(&s.value.source)}))
         .collect();
+    let row = |r: &fluidcraft_report::RunRow| json!({"name": r.name, "value": r.value});
+    let parts = crate::session::case_part_geometry(case);
+    let facts = crate::described::key_facts(case, parts.as_deref(), None, false).into_iter().map(|(name, value)| json!({"name": name, "value": value}));
+    let mut simulated = vec![json!({"title": "The case", "rows": facts.collect::<Vec<_>>()})];
+    simulated.extend(crate::described::groups(case, false).iter().map(|g| json!({"title": g.title, "rows": g.rows.iter().map(row).collect::<Vec<_>>()})));
     let j = serde_json::to_value(&case.setup).unwrap_or_default();
     let mut objects = serde_json::Map::new();
-    for key in ["materials", "parts", "physics", "regions", "bodies", "panels", "frames", "acoustics"] {
+    for key in ["materials", "parts", "solids", "physics", "regions", "bodies", "panels", "frames", "acoustics"] {
         let names: Vec<Value> = j[key].as_array().map(|a| a.iter().filter_map(|o| o["name"].as_str()).map(|n| json!(n)).collect()).unwrap_or_default();
         if !names.is_empty() {
             objects.insert(key.into(), Value::Array(names));
@@ -36,7 +42,7 @@ pub fn build(case: &Case, name: &str, part_size: Option<[f64; 3]>, values: Vec<V
             json!({"node": v["node"], "field": v["field"], "value": v["value"], "source": how})
         })
         .collect();
-    json!({"title": format!("Settings summary: {name}"), "settings": settings, "objects": objects, "values": values})
+    json!({"title": format!("Settings summary: {name}"), "simulated": simulated, "settings": settings, "objects": objects, "values": values})
 }
 
 fn cell(v: &Value) -> String {
@@ -51,6 +57,16 @@ fn cell(v: &Value) -> String {
 /// The same summary as Markdown: one table per section, sorted as in the case.
 pub fn markdown(s: &Value) -> String {
     let mut out = format!("# {}\n\n", s["title"].as_str().unwrap_or("Settings summary"));
+    if let Some(told) = s["simulated"].as_array().filter(|g| !g.is_empty()) {
+        out += "## What is simulated\n\n";
+        for g in told {
+            out += &format!("### {}\n\n| Name | What it is |\n|---|---|\n", g["title"].as_str().unwrap_or_default());
+            for r in g["rows"].as_array().into_iter().flatten() {
+                out += &format!("| {} | {} |\n", cell(&r["name"]), cell(&r["value"]));
+            }
+            out.push('\n');
+        }
+    }
     let mut groups: Vec<(String, Vec<&Value>)> = vec![];
     for r in s["settings"].as_array().into_iter().flatten() {
         let g = r["group"].as_str().unwrap_or("").to_string();

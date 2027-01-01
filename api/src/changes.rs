@@ -495,9 +495,7 @@ impl Telling {
             return (field_unit(&self.b, &f.name, None), None);
         }
         // what it is at its place, where both cases say the same: the heat of a solid is that of all of it or of each m³
-        let (_, field) = whose(&d.path);
-        let at = d.path.len() - field.len();
-        let (node, field) = (d.path[usize::from(d.path[0] == "setup").min(at)..at].join("/"), field.join("."));
+        let (node, field) = place(&d.path);
         let kind = |c: &Case| Some((c.number_dim(&node, &field)?, words_by_type(c, &node, &field)));
         match (kind(&self.a), kind(&self.b)) {
             // (a solid's heat source is called one in both ways that it is given)
@@ -786,6 +784,69 @@ fn whose(path: &[String]) -> (String, &[String]) {
     (found.0, &path[found.1.min(path.len())..])
 }
 
+/// The object that the setting at `path` belongs to and the setting's name in it, as commands take them:
+/// ("solids/Chip", "heat_source.value").
+fn place(path: &[String]) -> (String, String) {
+    let (_, field) = whose(path);
+    let at = path.len() - field.len();
+    (path[usize::from(path[0] == "setup").min(at)..at].join("/"), field.join("."))
+}
+
+/// What the object at `path` of `case` has been given beside what `plain` has, one of its kind with little given: each
+/// setting by its name and its value in words, such as ("wind reference height", "10 m"), in the order they are kept.
+/// Automatic values do not count.
+pub(crate) fn given_in_words(case: &Case, path: &[&str], plain: &Value, now: &Value) -> Vec<(String, String)> {
+    let mut left = vec![];
+    differences(plain, now, &mut path.iter().map(|p| p.to_string()).collect(), &mut left);
+    left.reverse();
+    let mut told = vec![];
+    while let Some(d) = left.pop() {
+        let Some(value) = &d.to else { continue };
+        let (node, field) = place(&d.path);
+        let unit = case.number_dim(&node, &field).map_or_else(|| unit_of(setting(&d.path)), fluidcraft_case::params::unit_of);
+        let name = || {
+            // (a choice with settings of its own: "heat source total")
+            let own = whose(&d.path).1;
+            let own = own.strip_suffix(&["type".to_string()]).filter(|o| !o.is_empty()).unwrap_or(own);
+            words_by_type(case, &node, &field).unwrap_or_else(|| called(own))
+        };
+        match (value_words(value, setting(&d.path), &unit), value) {
+            (Some(words), _) => told.push((name(), words)),
+            // an object that the plain one has none of: what it has been given
+            (None, Value::Object(o)) => {
+                let named: Value = o.iter().filter(|(k, _)| *k == "name").map(|(k, v)| (k.clone(), v.clone())).collect();
+                let mut inner = vec![];
+                differences(&named, value, &mut d.path.clone(), &mut inner);
+                if inner.is_empty() {
+                    told.push((name(), "on".into()));
+                }
+                left.extend(inner.into_iter().rev());
+            }
+            (None, Value::String(t)) => told.push((name(), t.clone())),
+            (None, Value::Array(a)) => told.push((name(), list_words(a, setting(&d.path), &unit))),
+            (None, _) => {}
+        }
+    }
+    told
+}
+
+/// The list `a` of a setting called `name` in a line: texts and numbers one after another, and small objects by the texts
+/// and numbers they hold. How many there are where that is too much to read.
+fn list_words(a: &[Value], name: &str, unit: &str) -> String {
+    const MOST: usize = 6;
+    let of = |v: &Value| match v {
+        Value::Object(o) => {
+            let said: Option<Vec<String>> = o.iter().filter(|(k, _)| *k != "provenance").map(|(k, v)| value_words(v, k, &unit_of(k))).collect();
+            said.filter(|s| (1..=3).contains(&s.len())).map(|s| s.join(" "))
+        }
+        v => value_words(v, name, unit),
+    };
+    match a.iter().map(of).collect::<Option<Vec<_>>>() {
+        Some(said) if a.len() <= MOST => said.join(", "),
+        _ => format!("{} values", a.len()),
+    }
+}
+
 /// The settings kept as a share and told in per cent.
 const SHARES: [&str; 2] = ["intensity", "disturbance"];
 
@@ -798,6 +859,21 @@ const TEXTS: [&str; 5] = ["expression", "at_part", "of", "report", "name"];
 /// The name of the setting at `path`: a component of a vector goes by the vector's name.
 fn setting(path: &[String]) -> &str {
     path.iter().rev().find(|k| k.parse::<usize>().is_err()).or(path.last()).map_or("", |k| k)
+}
+
+/// What the setting `field` of an object is called: its name, without what it is kept in where that says nothing (the group
+/// of numbers it stands in, that a heat source has a value).
+fn called(field: &[String]) -> String {
+    let said = field.iter().map(String::as_str).filter(|k| !matches!(*k, "numerics" | "controls" | "shape" | "properties") && !(*k == "value" && field.len() > 1));
+    let said: Vec<&str> = said
+        .map(|k| match k {
+            "at" => "place",
+            "at_part" => "derived part",
+            "of" => "source",
+            k => k,
+        })
+        .collect();
+    field_words(&if said.is_empty() { field.join(".") } else { said.join(".") })
 }
 
 /// A difference in words, `field` of the object `whose`; its numbers are in `unit`, and it is `called` something else than its
@@ -814,18 +890,7 @@ fn told(whose: &str, field: &[String], d: &Differs, unit: &str, called: Option<S
     if let ("enabled", Some(Value::Bool(on))) = (last.as_str(), &d.to) {
         return Changed::said(format!("{} switched {}", upper_first(whose), if *on { "on" } else { "off" }));
     }
-    // (the group of numbers a setting is kept in says nothing here, nor that a heat source has a value)
-    let said = field.iter().map(String::as_str).filter(|k| !matches!(*k, "numerics" | "controls" | "shape" | "properties") && !(*k == "value" && field.len() > 1));
-    let said: Vec<&str> = said
-        .map(|k| match k {
-            "at" => "place",
-            "at_part" => "derived part",
-            "of" => "source",
-            k => k,
-        })
-        .collect();
-    let called = called.unwrap_or_else(|| field_words(&if said.is_empty() { field.join(".") } else { said.join(".") }));
-    let what = upper_first(&format!("{called} of {whose}"));
+    let what = upper_first(&format!("{} of {whose}", called.unwrap_or_else(|| self::called(field))));
     let name = setting(field);
     // the automatic cell size and number of layers of a mesh are written 0
     let automatic = |v: &Option<Value>| matches!(name, "base_size" | "prism_layers") && v.as_ref().and_then(Value::as_f64) == Some(0.0);
@@ -881,14 +946,21 @@ fn value_words(v: &Value, name: &str, unit: &str) -> Option<String> {
         Value::Number(n) if SHARES.contains(&name) => Some(format!("{} %", num(100.0 * n.as_f64()?))),
         Value::Number(n) => Some(with_unit(value(n.as_f64()?))),
         Value::Bool(on) => Some(if *on { "on" } else { "off" }.into()),
-        Value::String(t) if t.chars().count() <= 60 => Some(if TEXTS.contains(&name) { t.clone() } else { t.replace('_', " ") }),
+        Value::String(t) if t.chars().count() <= 60 => Some(if TEXTS.contains(&name) { t.clone() } else { choice_words(t) }),
         Value::Array(a) if (1..=3).contains(&a.len()) && a.iter().all(Value::is_number) => {
             Some(with_unit(format!("({})", a.iter().filter_map(Value::as_f64).map(value).collect::<Vec<_>>().join(", "))))
         }
         // a choice with settings of its own ("type": "uniform")
-        Value::Object(m) => m.get("type").and_then(Value::as_str).filter(|_| m.len() == 1).map(|t| t.replace('_', " ")),
+        Value::Object(m) => m.get("type").and_then(Value::as_str).filter(|_| m.len() == 1).map(choice_words),
         _ => None,
     }
+}
+
+/// A choice as the panels show it: a turbulence model by its own name ("k-ω SST"), others by the words the file has.
+fn choice_words(id: &str) -> String {
+    use fluidcraft_case::setup::{Turbulence, WallTreatment};
+    let turbulence = Turbulence::ALL.iter().find(|t| t.id() == id).map(|t| t.label());
+    turbulence.or_else(|| WallTreatment::ALL.iter().find(|t| t.id() == id).map(|t| t.label())).map_or_else(|| id.replace('_', " "), str::to_string)
 }
 
 #[cfg(test)]

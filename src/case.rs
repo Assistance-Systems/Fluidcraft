@@ -401,6 +401,22 @@ impl Case {
         })
     }
 
+    /// The solver in words, with what the case's physics makes of it: "Finite volume, transient, LES". The method alone
+    /// ([`SolverMethod::describe`]) names RANS models only, and keeps the last one it had when the physics takes another kind.
+    pub fn solver_in_words(&self) -> String {
+        let s = &self.setup;
+        let physics = s.regions.get(0).and_then(|r| s.physics.by_name(&r.physics)).or(s.physics.get(0));
+        let words = match (&self.solver.method, physics) {
+            (SolverMethod::FvRans { time, .. }, Some(p)) => finite_volume_words(*time, p.turbulence),
+            (method, _) => method.describe(),
+        };
+        match self.runner() {
+            Some(Runner::FreeSurface) => format!("{words}, free surface (VOF)"),
+            Some(Runner::TwoFluid) => format!("{words}, two fluids (Eulerian)"),
+            _ => words,
+        }
+    }
+
     /// Settings of the solver that the run leaves out: numerics and a pressure solver you set before the case went to
     /// another solver, and the limits of the inner iterations where the solver takes a number of its own.
     fn solver_settings_left_out(&self) -> Vec<CaseIssue> {
@@ -682,6 +698,18 @@ impl RansModel {
     }
 }
 
+/// The pressure-based finite-volume solver in words: "Finite volume RANS, steady, k-ω SST", "Finite volume, transient, LES".
+fn finite_volume_words(time: TimeScheme, t: fluidcraft_case::setup::Turbulence) -> String {
+    use fluidcraft_case::setup::Turbulence;
+    let time = if time == TimeScheme::Steady { "steady" } else { "transient" };
+    let model = match t {
+        Turbulence::Laminar => "laminar",
+        Turbulence::Inviscid => "inviscid",
+        t => t.label(),
+    };
+    format!("Finite volume{}, {time}, {model}", if t.is_rans() { " RANS" } else { "" })
+}
+
 /// The pressure-based finite-volume solver as `solver.set` takes it, without a turbulence model: the case's own then
 /// stays, or FluidCraft picks one.
 fn finite_volume(time: TimeScheme) -> serde_json::Value {
@@ -693,11 +721,7 @@ impl SolverMethod {
         match self {
             SolverMethod::Lbm { collision: Collision::Trt, .. } => "Lattice Boltzmann, TRT (D3Q19)".into(),
             SolverMethod::Lbm { collision: Collision::Cumulant, .. } => "Lattice Boltzmann, cumulant (D3Q27)".into(),
-            SolverMethod::FvRans { time, turbulence } => format!(
-                "Finite volume RANS, {}, {}",
-                if *time == TimeScheme::Steady { "steady" } else { "transient" },
-                if *turbulence == RansModel::Laminar { "laminar" } else { turbulence.label() }
-            ),
+            SolverMethod::FvRans { time, turbulence } => finite_volume_words(*time, turbulence.turbulence()),
             SolverMethod::FvDensity { flux, time } => format!("Finite volume, density-based (compressible), {}, {} flux", if *time == TimeScheme::Steady { "steady" } else { "transient" }, flux.label()),
         }
     }
@@ -5662,7 +5686,7 @@ impl Case {
                 self.sync_solver_from_physics();
                 // a steady run stops at its residuals and maximum steps, a transient one in time
                 self.adapt_criteria(kind_before, steady);
-                Touched { kind: None, index: 0, name: self.solver.method.describe() }
+                Touched { kind: None, index: 0, name: self.solver_in_words() }
             }
             Edit::UseMesh { mesh } => {
                 let i = self.index_of(Kind::Mesh, &mesh)?;

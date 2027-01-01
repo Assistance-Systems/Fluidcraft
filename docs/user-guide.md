@@ -1494,8 +1494,9 @@ the list; hover shows the full path and when it was last saved. Ctrl+K offers "O
 
 #### Settings summary
 
-**File > Export settings summary…** writes every setting of the case, where it came from (set by you,
-automatic, built-in default), the objects of the setup and the automatic values as Markdown (or JSON when the file ends in
+**File > Export settings summary…** writes what the case simulates in words (its physics, what each boundary does, what
+the solids are made of), every setting and where it came from (set by you, automatic, built-in default), the objects of the
+setup and the automatic values as Markdown (or JSON when the file ends in
 `.json`): plain text that diffs well in git and pastes into an e-mail. Agents use `report.summary` with
 `format` `md` or `json`; it changes nothing.
 
@@ -1596,8 +1597,8 @@ animation saved as picture files.) Agents set a field scene's `hardcopy` (`every
 
 #### The HTML report
 
-**File > Create HTML report…** (also under Tools) writes one page with the results, the scenes, every
-setting with where it comes from, the plots and a QA stamp, and opens it in the browser. Its
+**File > Create HTML report…** (also under Tools) writes one page with the results, the scenes, what was
+simulated, where its values come from, the plots and a QA stamp, and opens it in the browser. Its
 window ticks the **Scenes** the page draws: each field scene and velocity plane of the case, drawn
 as `scene.render` draws it, 1600 × 900 pixels, from the run's saved fields at **Scenes at** (the
 latest saved, or any step or iteration the run saved). A scene you untick stays out of the report until
@@ -1616,6 +1617,13 @@ page. Then come the values, first the one Studio answers
 the run with, each with whether it has settled in the words of the Report values table, and right
 after them the pictures. A report with *a value for each surface* has a row for each under its own.
 The page shows your home folder as `~`, as it is made to be passed on.
+
+The **Set-up** section says what was simulated, for someone who has not seen the case: the parts with their
+size, the fluid, the solver, how many cells the mesh has and how large the domain is; then what the physics takes
+into account, what each boundary does ("inlet, 5 m/s along +X; 20 °C"), what each solid is made of and how much heat
+it makes, how solids that touch pass heat on, and whatever else the case has been given (porous and rotating
+zones, bodies that move, injectors). *Settings and their source* under it says which values are yours and by what rule
+FluidCraft chose the rest, those of the mesh and the order of the solver's schemes too. When the files of the parts have been changed since the run, the page says so.
 
 The page's **Run** section says how the run went: the mesh (its cells and its check), the
 numerics with each value marked *yours* or *automatic*, the iterations or time steps, the total

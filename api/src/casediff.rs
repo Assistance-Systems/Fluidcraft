@@ -32,7 +32,9 @@ pub struct CaseTake {
 
 fn load(s: &Session, p: &Path) -> Result<(PathBuf, Case), ApiError> {
     let path = resolve(s, p);
-    let c = Case::load(&path).map_err(|e| io(format!("{}: {e}", path.display())))?;
+    let mut c = Case::load(&path).map_err(|e| io(format!("{}: {e}", path.display())))?;
+    // (a run's copy names the files where they were when it ran)
+    crate::runs::move_a_copy(s, &mut c, &path);
     Ok((path, c))
 }
 

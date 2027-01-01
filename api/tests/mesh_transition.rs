@@ -504,7 +504,7 @@ fn sphere_advice() {
         && v["message"]
             .as_str()
             .unwrap()
-            .contains(&format!("{adaptive_ratio:.4e}"))));
+            .contains(&format!("{adaptive_ratio:.3} times as thick"))));
     assert!(
         advice(&mut s).is_none(),
         "jump recommendation persisted after repair"

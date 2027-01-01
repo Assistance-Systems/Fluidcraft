@@ -1074,6 +1074,30 @@ fn shown_domain(case: &fluidcraft::case::Case, r: &fluidcraft_case::setup::Regio
     fluidcraft_case::setup::Domain { x_min, x_max, y_min, y_max, z_min, z_max, ..d }
 }
 
+/// The free lengths of region `r`'s domain in words, "−X 2, +X 6, ±Y 2, ±Z 2 part lengths", and where they come from.
+pub(crate) fn domain_free_lengths(case: &fluidcraft::case::Case, r: &fluidcraft_case::setup::Region) -> (String, fluidcraft_case::Source) {
+    use fluidcraft_case::setup::{DomainUnit, AXIS_SIDES};
+    let d = shown_domain(case, r);
+    let s = d.sides();
+    let (k, unit) = match d.unit {
+        DomainUnit::PartLengths => (1.0, "part lengths"),
+        DomainUnit::Metres => fluidcraft_case::units::shown(1.0, "m"),
+    };
+    let mut told = vec![];
+    for (i, axis) in [(0, "±X"), (2, "±Y"), (4, "±Z")] {
+        let say = |side: &str, v: f64| format!("{side} {}", crate::labels::num(v * k));
+        match s[i] == s[i + 1] {
+            true => told.push(say(axis, s[i])),
+            false => told.extend([say(AXIS_SIDES[i], s[i]), say(AXIS_SIDES[i + 1], s[i + 1])]),
+        }
+    }
+    let source = match r.domain.automatic {
+        true => fluidcraft_case::Resolved::auto((), "domain", domain_rule(case), vec![]).source,
+        false => fluidcraft_case::Source::User,
+    };
+    (format!("{} {unit}", told.join(", ")), source)
+}
+
 /// The six sides of each region's domain (not of a region a sea mesh plan sizes, nor of one whose
 /// fluid is inside the parts, which has no box around them).
 pub fn domain_rows(case: &fluidcraft::case::Case, changed_only: bool) -> Vec<Value> {

@@ -1175,7 +1175,7 @@ pub fn page(case: &Case, k: &Known, lang: Lang, title: String) -> Result<String,
     let r = WindComfortReport {
         title,
         lang,
-        solver: case.solver.method.describe(),
+        solver: crate::described::solver(case, lang == Lang::Nb),
         notes,
         standard: w.standard,
         gusts: w.counts_gusts(),
@@ -1195,7 +1195,7 @@ pub fn page(case: &Case, k: &Known, lang: Lang, title: String) -> Result<String,
             .map(|m| FromDirection { from: m.from, share: m.share[level].iter().map(|v| v.map(|v| v / open)).collect(), drift: m.drift, samples: m.samples })
             .collect(),
         points,
-        stamp: fluidcraft_report::Stamp::new(env!("CARGO_PKG_VERSION"), &case.to_toml().unwrap_or_default(), None),
+        stamp: crate::report::stamp(case, None),
     };
     Ok(fluidcraft_report::wind_comfort::render(&r))
 }

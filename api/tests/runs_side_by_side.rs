@@ -373,6 +373,17 @@ fn a_case_whose_folder_moved_has_the_set_up_its_runs_had() {
     let mut t = session(&dir);
     ok(&mut t, "case.open", json!({"path": new.join("two.fluidcraft.toml")}));
     assert_eq!((listed(&mut t), since(&t)), (vec!["1".to_string()], vec![]));
+    // the report on it and the comparison with the copy it has kept find them too
+    let page = |t: &mut Session| {
+        ok(t, "report.html", json!({"path": new.join("report.html")}));
+        std::fs::read_to_string(new.join("report.html")).unwrap()
+    };
+    let told = page(&mut t);
+    assert!(!told.contains("could not be made") && !told.contains("No such file") && !told.contains(&*old.to_string_lossy()), "{}", &told[..2000]);
+    assert!(told.contains("<h1>Simulation report: two</h1>") && !told.contains("The parts have been changed since this run"));
+    let kept = t.runs_of_case()[0].1.join("case.fluidcraft.toml");
+    let differs = ok(&mut t, "case.diff", json!({"path": kept}));
+    assert_eq!(differs["summary"], json!([]), "{differs}");
     ok(&mut t, "case.set", json!({"speed": 2.0}));
     assert_eq!(since(&t), ["Speed 1 → 2 m/s"]);
     // back at the run's set-up, with the files that are there now
@@ -387,6 +398,7 @@ fn a_case_whose_folder_moved_has_the_set_up_its_runs_had() {
     let mut t = session(&dir);
     ok(&mut t, "case.open", json!({"path": new.join("two.fluidcraft.toml")}));
     assert_eq!(since(&t), ["Part: another shape than before, in the same file"]);
+    assert!(page(&mut t).contains("The parts have been changed since this run"));
     let _ = std::fs::remove_dir_all(&dir);
 }
 

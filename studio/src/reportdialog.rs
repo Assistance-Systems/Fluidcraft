@@ -105,7 +105,7 @@ impl ReportWindow {
                 });
                 ui.end_row();
                 ui.label("Title");
-                ui.add(egui::TextEdit::singleline(&mut self.title).hint_text("Simulation report: <part>").desired_width(280.0));
+                ui.add(egui::TextEdit::singleline(&mut self.title).hint_text("Simulation report: <the case's name>").desired_width(280.0));
                 ui.end_row();
                 ui.label("Language").on_hover_text("The language of the report's own words");
                 ui.horizontal(|ui| {

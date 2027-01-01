@@ -19,6 +19,7 @@ fluidcraft-particles = { path = "../particles" }
 fluidcraft-post = { path = "../post" }
 fluidcraft-motion = { path = "../motion" }
 fluidcraft-report = { path = "../report", features = ["schema"] }
+fluidcraft-waves = { path = "../waves" }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1"
 rayon = "1.12.0"

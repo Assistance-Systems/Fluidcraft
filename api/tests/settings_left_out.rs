@@ -7,7 +7,9 @@
 //! stands in [`HARMLESS`] with the reason. A run that stops at its start after a check that found nothing fails the
 //! test too, and so do a run that does not stop where the check says it will, and a setting that changes the run though
 //! the check says it is left out. The fix of every error and message that a setting brings out is taken as well: it must
-//! take that message away, and the fixes of the errors must lead to a case that runs.
+//! take that message away, and the fixes of the errors must lead to a case that runs. And who gets the report of the run
+//! must see it there: a setting that changes the run changes what the report says of the case ([`UNSAID`] has the few that
+//! do not, with the reason).
 //!
 //! A new setting goes into [`settings`] and a new solver into [`Kind`]; [`every_command_of_the_setup_is_tried`] finds a
 //! new command that is in neither [`settings`] nor [`ELSEWHERE`]. `--nocapture` prints what each setting did.
@@ -562,6 +564,13 @@ const HARMLESS: &[Reason] = &[
     ("occupied part of a room", |_| true, "it is where the numbers of the ventilation are taken"),
 ];
 
+/// Settings that change the run and that the report does not tell, with the runs this holds for and the reason.
+const UNSAID: &[Reason] = &[
+    ("start velocity", Kind::steady, "a steady run ends in the same flow from every start"),
+    ("start velocity by a formula", Kind::steady, "a steady run ends in the same flow from every start"),
+    ("start of the region", Kind::steady, "a steady run ends in the same flow from every start"),
+];
+
 /// Rules of the check that say that a run leaves a setting out, though the setting changes the run: what they mean, and why it does.
 const CHANGES_ALL_THE_SAME: &[(&str, &str)] = &[
     ("boundary.table_ignored", "a steady run takes the table's first value and leaves the rest of it out"),
@@ -848,6 +857,26 @@ fn base(kind: Kind, dir: &Path) -> Made {
     Made { case: s.case.clone(), part: s.part.clone() }
 }
 
+/// What the report says that the case simulates and how: its key facts, the tables of its set-up and its settings.
+fn told(case: &Case) -> Vec<String> {
+    use fluidcraft_api::report::{build, Inputs};
+    let page = build(Inputs {
+        case,
+        case_path: None,
+        part_size: None,
+        run: None,
+        figures: vec![],
+        lang: fluidcraft_report::Lang::En,
+        title: None,
+        hidden_plots: vec![],
+        uncertainty: vec![],
+    });
+    let facts = page.summary.into_iter().map(|(name, value)| format!("{name}: {value}"));
+    let tables = page.described.into_iter().flat_map(|g| g.rows).map(|r| format!("{}: {}", r.name, r.value));
+    let settings = page.settings.into_iter().map(|s| format!("{}: {} {}", s.name, s.value.value, s.unit));
+    facts.chain(tables).chain(settings).collect()
+}
+
 fn every_setting(kind: Kind) {
     let dir: PathBuf = std::env::temp_dir().join(format!("fluidcraft-left-out-{kind:?}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -925,6 +954,9 @@ fn every_setting(kind: Kind) {
                 let all_the_same = |rule: &&str| CHANGES_ALL_THE_SAME.iter().any(|(r, _)| r == rule);
                 if !said.iter().all(all_the_same) || harmless.is_some() {
                     wrong.push(format!("{name}: it changes the run, though it is said to be left out: {said:?} {harmless:?}"));
+                }
+                if told(&changed.case) == told(&case.case) && !UNSAID.iter().any(|(n, of, _)| *n == name && of(kind)) {
+                    wrong.push(format!("{name}: it changes the run, and the report is the same with it and without it"));
                 }
                 format!("changes the run {said:?}")
             }

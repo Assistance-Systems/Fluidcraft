@@ -473,7 +473,11 @@ pub fn in_words(r: &Row, going: bool) -> String {
     let over = fluidcraft_advisor::judged_over(r.over);
     match r.trend {
         _ if going => "So far: the run is not at its end yet.".into(),
-        Some(Trend::Settled) => format!("Settled: it moved by {moves} over {over}."),
+        Some(Trend::Settled) => match &r.about_zero_beside {
+            // (a share of the load it is judged beside, of which it is next to nothing itself)
+            Some(load) => format!("Settled, about zero: over {over} it moved by {moves} of \"{load}\"."),
+            None => format!("Settled: it moved by {moves} over {over}."),
+        },
         Some(_) if about_zero(r).is_some() => format!("About zero: over {over} it moved by {moves} of \"{}\".", about_zero(r).unwrap_or_default()),
         Some(Trend::Swings) => format!("It swings by {moves} and does not settle on one value: this is its mean."),
         Some(Trend::Changing) if r.rest.is_some() => format!("Not settled: it stands still, but {} over {over}.", r.rest.as_deref().unwrap_or_default()),
@@ -896,6 +900,10 @@ mod tests {
         assert_eq!((trend_words(&beside(0.013)), on_its_way(&beside(0.013))), ("about zero".into(), false));
         assert_eq!(in_words(&beside(0.013), false), "About zero: over the last fifth of the run it moved by 1.3 % of \"Drag force\".");
         assert_eq!((trend_words(&beside(0.3)), on_its_way(&beside(0.3))), ("still changing".into(), true));
+        // (0.1 % of the drag can be several times what it is itself)
+        let still = Row { trend: Some(Trend::Settled), ..beside(0.001) };
+        assert_eq!(in_words(&still, false), "Settled, about zero: over the last fifth of the run it moved by 0.1 % of \"Drag force\".");
+        assert_eq!((trend_words(&still), on_its_way(&still)), ("settled".into(), false));
     }
 
     /// The lift of a ball is 0 to read, not the -5.315e-7 N that the arithmetic leaves of it, and the values

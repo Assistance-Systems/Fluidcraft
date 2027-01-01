@@ -84,7 +84,7 @@ h3{font-size:15px;margin:18px 0 6px}.muted{color:var(--muted)}.small{font-size:1
 .card{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:10px 12px}.card .k{font-size:12px;color:var(--muted)}.card .v{font-size:20px;font-weight:600}
 table{border-collapse:collapse;width:100%;background:var(--card);font-size:14px}th,td{text-align:left;padding:6px 8px;border-bottom:1px solid var(--line);vertical-align:top}
 th{font-size:12px;text-transform:uppercase;letter-spacing:.03em;color:var(--muted)}th.nc{text-transform:none}th.n,td.n{text-align:right}td.n{font-variant-numeric:tabular-nums;white-space:nowrap}
-td.under{padding-left:24px}.kv th{width:32%}.kv td.who{width:16%}.set th{width:22%}.set th:first-child{width:40%}
+td.under{padding-left:24px}.kv th{width:32%;font-size:13px;font-weight:500;text-transform:none;letter-spacing:0}.kv td.who{width:16%}.set th{width:22%}.set th:first-child{width:40%}
 .wrap{overflow-x:auto}.dot{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:6px;vertical-align:baseline}
 .l-green{background:var(--green)}.l-yellow{background:var(--yellow)}.l-red{background:var(--red)}.l-grey{background:var(--grey)}
 .src{font-size:12px;padding:1px 7px;border-radius:4px;border:1px solid var(--line);white-space:nowrap}.src.auto{color:var(--accent);border-color:var(--accent)}
@@ -179,10 +179,31 @@ fn source_cell(lang: Lang, r: &Resolved<String>) -> String {
     }
 }
 
+/// A number of things, its digits in threes from five of them on: "66 656".
+pub fn count(n: usize) -> String {
+    let digits = n.to_string();
+    if digits.len() < 5 {
+        return digits;
+    }
+    let mut out = String::new();
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push('\u{a0}');
+        }
+        out.push(c);
+    }
+    out
+}
+
 /// The "Run" section: a small table for each group, the numerics with who chose each value.
 fn run_html(lang: Lang, d: &RunDetails) -> String {
-    let mut o = format!("<h2 id=\"run\">{}</h2>", t(lang, "run"));
-    for g in d.groups.iter().filter(|g| !g.rows.is_empty()) {
+    format!("<h2 id=\"run\">{}</h2>{}", t(lang, "run"), groups_html(lang, &d.groups))
+}
+
+/// Groups of rows, each a table with its heading.
+fn groups_html(lang: Lang, groups: &[RunGroup]) -> String {
+    let mut o = String::new();
+    for g in groups.iter().filter(|g| !g.rows.is_empty()) {
         o += &format!("<h3>{}</h3><div class=\"wrap\"><table class=\"kv\">", esc(&g.title));
         for row in &g.rows {
             let who = match row.yours {
@@ -358,13 +379,16 @@ pub fn render(r: &Report) -> String {
     if let Some(why) = &run.reason {
         o += &format!("<tr><th>{}</th><td>{}</td></tr>", t(lang, "reason"), esc(why));
     }
-    if run.steady {
-        o += &format!("<tr><th>{}</th><td>{}</td></tr>", t(lang, "iterations"), run.steps);
-    } else {
-        o += &format!("<tr><th>{}</th><td>{}</td></tr>", t(lang, "steps"), run.steps);
+    let ran = run.state != t(lang, "not_run");
+    if ran && run.steady {
+        o += &format!("<tr><th>{}</th><td>{}</td></tr>", t(lang, "iterations"), self::count(run.steps));
+    } else if ran {
+        o += &format!("<tr><th>{}</th><td>{}</td></tr>", t(lang, "steps"), self::count(run.steps));
         o += &format!("<tr><th>{}</th><td>{}</td></tr>", t(lang, "sim_time"), duration(run.simulated_time_s));
     }
-    o += &format!("<tr><th>{}</th><td>{}</td></tr>", t(lang, "wall_time"), duration(run.wall_time_s));
+    if ran {
+        o += &format!("<tr><th>{}</th><td>{}</td></tr>", t(lang, "wall_time"), duration(run.wall_time_s));
+    }
     if let Some(f) = &run.stored {
         o += &format!("<tr><th>{}</th><td><code>{}</code></td></tr>", t(lang, "stored_run"), esc(f));
     }
@@ -372,6 +396,7 @@ pub fn render(r: &Report) -> String {
         o += &format!("<tr><th>{}</th><td>{}</td></tr>", t(lang, "device"), esc(&run.device));
     }
     o += "</table></div>";
+    o += &groups_html(lang, &r.described);
 
     if let Some(d) = &r.run_details {
         o += &run_html(lang, d);
@@ -439,7 +464,7 @@ pub fn render(r: &Report) -> String {
     if let Some(c) = &st.case_file {
         o += &format!("<tr><th>{}</th><td><code>{}</code></td></tr>", t(lang, "case_file"), esc(c));
     }
-    if let Some(p) = &st.part_file {
+    for p in &st.part_files {
         o += &format!("<tr><th>{}</th><td><code>{}</code></td></tr>", t(lang, "part_file"), esc(p));
     }
     o += &format!("<tr><th>{}</th><td><code>{}</code></td></tr>", t(lang, "input_hash"), esc(&st.input_hash));
@@ -533,7 +558,10 @@ pub fn uncertainty_html(lang: Lang, v: &[crate::uncertainty::Estimate]) -> Strin
         t(lang, "order"),
         t(lang, "status")
     );
+    // (the same for every value more often than not: then it is told once, under the table)
+    let same = v.windows(2).all(|w| w[0].rule == w[1].rule);
     for e in v {
+        let rule = if same { String::new() } else { format!("<div class=\"rule\">{}</div>", esc(&text::rule(lang, &e.rule))) };
         let u = match (e.u, e.u_rel) {
             (Some(u), Some(r)) => format!("± {} ({} %)", with_unit(&num(u), &e.unit), num(r * 100.0)),
             _ => "–".into(),
@@ -555,15 +583,18 @@ pub fn uncertainty_html(lang: Lang, v: &[crate::uncertainty::Estimate]) -> Strin
             Light::Grey => "grey",
         };
         o += &format!(
-            "<tr><td>{}<div class=\"rule\">{}</div></td><td class=\"n\">{}</td><td class=\"n\"><b>{u}</b></td><td class=\"n\">{}</td><td class=\"n\">{}</td><td><span class=\"dot l-{col}\"></span>{conv}</td></tr>",
+            "<tr><td>{}{rule}</td><td class=\"n\">{}</td><td class=\"n\"><b>{u}</b></td><td class=\"n\">{}</td><td class=\"n\">{}</td><td><span class=\"dot l-{col}\"></span>{conv}</td></tr>",
             esc(&e.goal),
-            esc(&e.rule),
             with_unit(&num(e.value), &e.unit),
             e.extrapolated.map(|x| with_unit(&num(x), &e.unit)).unwrap_or_else(|| "–".into()),
             opt(e.order)
         );
     }
-    o + "</table></div>"
+    o += "</table></div>";
+    match v.first().filter(|_| same) {
+        Some(e) => o + &format!("<p class=\"muted small\">{}: {}</p>", t(lang, "worked_out"), esc(&text::rule(lang, &e.rule))),
+        None => o,
+    }
 }
 
 fn panels_html(lang: Lang, p: &crate::sections::PanelSection) -> String {
@@ -676,6 +707,37 @@ mod tests {
         assert!(in_time.contains("2.135 @ 10.00 s"), "the largest value after the start-up, and when it was");
         let nb = render(&page(true, Lang::Nb));
         assert!(nb.contains("<th>Iterasjoner</th><td>100</td>") && nb.contains("<td>ferdig</td>") && nb.contains(">1 advarsel</a>"));
+    }
+
+    #[test]
+    fn what_is_simulated_has_tables_of_its_own_under_the_set_up() {
+        let row = |name: &str, value: &str, yours| RunRow { name: name.into(), value: value.into(), yours };
+        let described = vec![
+            RunGroup { title: "Physics".into(), rows: vec![row("Turbulence model", "Laminar", Some(true))] },
+            RunGroup { title: "Boundaries".into(), rows: vec![row("Inlet", "inlet, 5 m/s along +X", None)] },
+            RunGroup { title: "Solids".into(), rows: vec![] },
+        ];
+        let html = render(&Report { described, ..page(true, Lang::En) });
+        let at = |what: &str| html.find(what).unwrap_or_else(|| panic!("no {what:?}"));
+        assert!(at("id=\"setup\"") < at("<h3>Physics</h3>") && at("<h3>Physics</h3>") < at("<h3>Boundaries</h3>") && at("<h3>Boundaries</h3>") < at("id=\"settings\""));
+        assert!(html.contains("<th>Turbulence model</th><td>Laminar</td><td class=\"who\"><span class=\"src\">yours</span>"));
+        assert!(html.contains("<th>Inlet</th><td>inlet, 5 m/s along +X</td></tr>") && !html.contains("<h3>Solids</h3>"));
+    }
+
+    #[test]
+    fn a_case_that_has_not_been_run_has_counted_nothing() {
+        for (lang, state, counted) in [
+            (Lang::En, "not run", ["Iterations", "Time steps", "Simulated time", "Wall-clock time"]),
+            (Lang::Nb, "ikke kjørt", ["Iterasjoner", "Tidssteg", "Simulert tid", "Klokketid"]),
+        ] {
+            let html = render(&Report { run: RunInfo { state: state.into(), ..Default::default() }, goals: vec![], ..page(true, lang) });
+            assert!(html.contains(&format!("<td>{state}</td>")), "{html}");
+            assert!(counted.iter().all(|c| !html.contains(&format!("<th>{c}</th>"))), "{html}");
+        }
+        // what a run has counted has its digits in threes
+        let long = RunInfo { steps: 66_656, ..page(true, Lang::En).run };
+        assert!(render(&Report { run: long, ..page(true, Lang::En) }).contains("<th>Iterations</th><td>66\u{a0}656</td>"));
+        assert_eq!([0, 9999, 10_000, 1_427_930].map(count), ["0", "9999", "10\u{a0}000", "1\u{a0}427\u{a0}930"]);
     }
 
     #[test]

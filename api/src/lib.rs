@@ -15,6 +15,7 @@ pub mod blender;
 pub mod clipboard;
 pub mod automesh;
 pub mod commands;
+pub mod described;
 pub mod dragdrop;
 pub mod earlier;
 pub mod control;

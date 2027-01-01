@@ -254,7 +254,7 @@ fn edit_commands() -> Vec<CommandSpec> {
                 }
                 // the reply names the model the run has: an automatic one follows the flow
                 s.refresh_auto();
-                t.name = s.case.solver.method.describe();
+                t.name = s.case.solver_in_words();
             }
             let mut r = json!({"touched": t, "issues": issues(s)});
             if let Some(notes) = before.map(|b| s.case.followed_the_mesh(&b)).filter(|n| !n.is_empty()) {
@@ -1100,13 +1100,13 @@ pub fn registry() -> &'static [CommandSpec] {
             cmd(
                 "report.html",
                 false,
-                "Write a self-contained HTML report of the case and its run: results with convergence status, every setting with its source (user, default, or auto with the rule), monitor plots, scene pictures, preflight findings, hull panel pressures (each panel's peak, its time, rise time and wetted area) and a QA stamp (version, input hash). Opens in any browser; print it to get a PDF.",
+                "Write a self-contained HTML report of the case and its run: results with convergence status, what was simulated (the parts, the physics, what each boundary does, what the solids are made of), where the values of the set-up come from (user, default, or auto with the rule), monitor plots, scene pictures, preflight findings, hull panel pressures (each panel's peak, its time, rise time and wetted area) and a QA stamp (version, input hash). Opens in any browser; print it to get a PDF.",
                 report_html,
             ),
             cmd(
                 "report.summary",
                 true,
-                "The case's settings as plain text for diffs in git and e-mail (STAR-CCM+: Summary Report; Fluent: settings summary): every setting with where it came from, the objects of the setup and the automatic values. `format` is `md` (Markdown, default) or `json`; with `path` it is also written to that file. Read-only.",
+                "The case's settings as plain text for diffs in git and e-mail (STAR-CCM+: Summary Report; Fluent: settings summary): what it simulates (its physics, what each boundary does, its solids, in words), every setting with where it came from, the objects of the setup and the automatic values. `format` is `md` (Markdown, default) or `json`; with `path` it is also written to that file. Read-only.",
                 report_summary,
             ),
             cmd(
@@ -5951,7 +5951,7 @@ pub struct ReportHtml {
     pub path: Option<PathBuf>,
     /// Language of the report's own words: `en` (default) or `nb` (Norwegian).
     pub lang: Option<fluidcraft_report::Lang>,
-    /// Title; "Simulation report: <part>" by default.
+    /// Title; "Simulation report: <the case's name>" by default.
     pub title: Option<String>,
     /// Include pictures of the scenes ticked for the report (each scene's `in_report`, on by
     /// default): field scenes and velocity planes, drawn as scene.render draws them, 1600 × 900
@@ -5985,6 +5985,8 @@ fn run_data<'a>(p: &'a crate::run::Progress) -> crate::report::RunData<'a> {
         residuals: &p.residuals,
         summary: &p.summary,
         energy_spot: p.energy_spot.as_ref(),
+        other_parts: false,
+        other_version: false,
     }
 }
 
@@ -6010,7 +6012,10 @@ fn report_html(s: &mut Session, p: ReportHtml) -> Result<Output, ApiError> {
             (None, _) => s.newest_run().and_then(|(n, _)| crate::report::StoredRun::find(&s.output_dir(), Some(n)).ok()),
         },
     }
-    .map(|st| st.read_by(&s.case));
+    .map(|mut st| {
+        crate::runs::move_with_the_case(s, &mut st);
+        st.read_by(&s.case)
+    });
     // how far its values hang on the mesh, from a study of it or from other runs of the case
     let varied = crate::study::grid_uncertainty(s).ok();
     let uncertainty = varied.unwrap_or_else(|| {
@@ -6364,12 +6369,11 @@ pub struct StudyReportParams {
 }
 
 fn study_report(s: &mut Session, p: StudyReportParams) -> Result<Output, ApiError> {
-    let case_text = s.case.to_toml().unwrap_or_default();
     study_of(s)?;
     let pr = s.study_to_read().ok_or_else(|| state("no study: call study.start"))?;
     // the case by its file, or by its part before it has one; how fine the runs are
-    let file = s.case_path.as_deref().and_then(Path::file_name).map(|n| n.to_string_lossy().trim_end_matches(".toml").trim_end_matches(".fluidcraft").to_string());
-    let part = || s.case.tunnel.parts.first().map(|p| p.name.clone()).or_else(|| s.case.tunnel.stl.file_stem().map(|n| n.to_string_lossy().to_string()));
+    let file = s.case_path.as_deref().and_then(crate::report::case_name);
+    let part = || crate::described::names_of_parts(&s.case).into_iter().next();
     let of: Vec<String> = file.or_else(part).into_iter().chain(s.fidelity_of_study().map(|l| l.label().to_string())).collect();
     let changed = s.since_study();
     let page = fluidcraft_report::study::render(&fluidcraft_report::study::StudyReport {
@@ -6385,7 +6389,7 @@ fn study_report(s: &mut Session, p: StudyReportParams) -> Result<Output, ApiErro
         senses: pr.spec.senses,
         unsure_which_is_best: pr.to_pick_one.is_some(),
         changed_since: crate::changes::line(&changed, changed.len()),
-        stamp: fluidcraft_report::Stamp::new(env!("CARGO_PKG_VERSION"), &case_text, None),
+        stamp: crate::report::stamp(&s.case, s.case_path.as_deref()),
     });
     let path = to_write(s, p.path, "study.html");
     if let Some(d) = path.parent().filter(|d| !d.as_os_str().is_empty()) {

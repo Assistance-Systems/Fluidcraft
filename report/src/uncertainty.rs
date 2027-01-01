@@ -86,7 +86,10 @@ impl Estimate {
     /// far already, and finer ones may move it on by as much as they may move the finest one's.
     pub fn of_a_coarser(self, value: f64) -> Estimate {
         let moved = (value - self.value).abs();
-        let rule = format!("{}, and |f − f₁| for a run on coarser cells than the finest", self.rule);
+        let rule = match self.u {
+            Some(_) => format!("{}, and |f − f₁| for a run on coarser cells than the finest", self.rule),
+            None => self.rule,
+        };
         Estimate { value, u_grid: self.u_grid.map(|u| u + moved), u: self.u.map(|u| u + moved), rule, ..self }.relative_to(value)
     }
 }

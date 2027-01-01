@@ -534,11 +534,33 @@ pub(crate) fn changed((before, had): (&Case, &Files), (after, has): (&Case, &Fil
 /// Have the case of a stored run use the files the session's case has, when its folder has been moved or copied since
 /// the run ([`Case::move_with`]).
 pub(crate) fn move_with_the_case(s: &Session, st: &mut StoredRun) {
+    moved_since(s, &mut st.case, st.manifest.case_file.as_deref());
+}
+
+/// The same for `case` alone, read from the file `file`, where that is the copy that a run of the session's case has kept.
+pub(crate) fn move_a_copy(s: &Session, case: &mut Case, file: &Path) {
+    let folder = crate::session::absolute(file).parent().map(Path::to_path_buf);
+    let Some((_, dir)) = s.runs_of_case().into_iter().find(|(_, dir)| folder.as_ref() == Some(&crate::session::absolute(dir))) else { return };
+    // (the run lies among the results of its case; read from there, the copy has a folder for results of its own)
+    case.tunnel.out = s.case.tunnel.out.clone();
+    let then = results::read_manifest(&dir).ok().and_then(|m| m.case_file);
+    moved_since(s, case, then.as_deref());
+}
+
+/// Have `case`, as it was when its file was `then`, use the files that the session's case has where its file is now.
+fn moved_since(s: &Session, case: &mut Case, then: Option<&Path>) {
     let folder = |file: Option<&Path>| Some(crate::session::absolute(file?).parent()?.to_path_buf());
-    let (Some(then), Some(now)) = (folder(st.manifest.case_file.as_deref()), folder(s.case_path.as_deref())) else { return };
+    let (Some(then), Some(now)) = (folder(then), folder(s.case_path.as_deref())) else { return };
     if then != now {
-        st.case.move_with(&s.case, &then, &now);
+        case.move_with(&s.case, &then, &now);
     }
+}
+
+/// Whether the files that the parts of `case`, a stored run's, are read from hold other shapes now than the run had, whose
+/// digest `had` is ([`RunManifest::shape`]). Not when that cannot be told: the run kept none, or a file is gone.
+pub(crate) fn parts_changed_since(case: &Case, had: Option<&str>) -> bool {
+    let now = || Some(crate::mesh::Digest::default().tris(&crate::session::case_part_geometry(case)?.tris).tag());
+    had.is_some() && shape_of(had, now().as_deref()) == Shape::Another
 }
 
 /// Run `run` in the folder `dir`, read from there or, when it has not changed since, kept from the
