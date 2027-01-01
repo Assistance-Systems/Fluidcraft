@@ -615,10 +615,18 @@ pub(super) fn material(m: &Material, nb: bool) -> Vec<RunRow> {
     rows
 }
 
-/// A polynomial in the temperature T: "1.2 + -0.003 T + 2e-6 T²".
+/// A polynomial in the temperature T: "1.2 - 0.003 T + 2e-6 T²".
 fn powers(coefficients: &[f64]) -> String {
     let power = |i: usize| ["", " T", " T²", " T³", " T⁴", " T⁵"].get(i).map_or(format!(" T^{i}"), |t| t.to_string());
-    coefficients.iter().enumerate().map(|(i, a)| format!("{}{}", num(*a), power(i))).collect::<Vec<_>>().join(" + ")
+    let term = |(i, a): (usize, &f64)| {
+        let sign = match (i, *a < 0.0) {
+            (0, _) => "",
+            (_, true) => " - ",
+            (_, false) => " + ",
+        };
+        format!("{sign}{}{}", num(if i > 0 { a.abs() } else { *a }), power(i))
+    };
+    coefficients.iter().enumerate().map(term).collect()
 }
 
 /// How heat goes as radiation.
@@ -961,12 +969,12 @@ pub(super) fn injector(i: &Injector, nb: bool) -> (String, Vec<&'static str>) {
 /// What body `b` weighs and how it may move, and the settings that this tells.
 pub(super) fn body(b: &Body, nb: bool) -> (String, Vec<&'static str>) {
     let w = |en: &str, no: &str| say(nb, en, no);
-    let ways = [("X", "X"), ("Y", "Y"), ("Z", "Z")];
+    let ways = ["X", "Y", "Z"];
     let free = match &b.motion {
         BodyMotion::Fixed => w("held still", "holdes fast"),
         BodyMotion::Free { dofs } if dofs.iter().all(|d| *d) => w("free to move and turn", "fri til å flytte og dreie seg"),
         BodyMotion::Free { dofs } => {
-            let of = |at: usize| ways.iter().enumerate().filter(|(i, _)| dofs[at + i]).map(|(_, a)| a.0).collect::<Vec<_>>().join(", ");
+            let of = |at: usize| ways.into_iter().zip(&dofs[at..]).filter(|(_, free)| **free).map(|(a, _)| a).collect::<Vec<_>>().join(", ");
             let (moves, turns) = (of(0), of(3));
             let says = [(moves, w("free to move along", "fri til å flytte seg langs")), (turns, w("free to turn about", "fri til å dreie seg om"))];
             says.into_iter().filter(|(a, _)| !a.is_empty()).map(|(a, t)| format!("{t} {a}")).collect::<Vec<_>>().join("; ")

@@ -204,6 +204,13 @@ fn both_fluids_of_a_free_surface_are_told_with_their_numbers() {
 }
 
 #[test]
+fn a_polynomial_has_the_signs_of_its_terms() {
+    let mut water = fluidcraft_case::setup::material("Water").unwrap();
+    water.laws.density = Some(PropertyLaw::Polynomial { coefficients: vec![753.0, 1.88, -0.00357], t_min: 280.0, t_max: 370.0 });
+    assert_eq!(models::material(&water, false)[0].value, "by the temperature: Polynomial in T; 753 + 1.88 T - 0.00357 T², 280 K to 370 K");
+}
+
+#[test]
 fn what_is_set_for_the_solver_is_told_beside_the_order_of_its_schemes() {
     let set = |field: &str, to: Value| ("value.set", json!({"node": "solvers/solver", "field": field, "value": to}));
     let told = |edits: &[(&str, Value)]| -> Vec<(String, String, bool)> {
