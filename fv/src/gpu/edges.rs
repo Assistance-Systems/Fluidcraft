@@ -23,8 +23,9 @@ pub(super) struct GpuEdges {
     n_lids: usize,
     /// For each of them the share of what goes through it that passes, and the velocity of that, in four planes.
     passes: GpuArray,
-    /// The owner's share in what comes over every inner face ([`Edges::senders`]).
+    /// The owner's share in what comes over every inner face ([`Edges::senders`]), and how far the side that sends counts for more there ([`Edges::long`]).
     senders: GpuArray,
+    long: GpuArray,
     /// The cells beside the edges with their faces, and the vectors that go with them ([`Edges::pushes`]).
     beside: wgpu::Buffer,
     n_beside: usize,
@@ -50,6 +51,8 @@ impl FvDevice {
         at_edges.upload_vectors(&vectors)?;
         let senders = GpuArray::new(&self.ctx, self.prec, "who-sends-over-sharp-edges", m.n_internal(), 1)?;
         senders.upload(&vec![0.5; m.n_internal()])?;
+        let long = GpuArray::new(&self.ctx, self.prec, "how-long-at-sharp-edges", m.n_internal(), 1)?;
+        long.upload(edges.long())?;
         self.edges = Some(GpuEdges {
             stacks: self.ctx.storage_from("cells-beside-sharp-edges", bytemuck::cast_slice(&table)),
             n_stacks: stacks.len(),
@@ -57,6 +60,7 @@ impl FvDevice {
             n_lids: lids.len(),
             passes: GpuArray::new(&self.ctx, self.prec, "passes-sharp-edges", lids.len().max(1), 4)?,
             senders,
+            long,
             // (where the first cell begins: after as many numbers as there are cells)
             n_beside: beside.first().map_or(0, |at| *at as usize),
             beside: self.ctx.storage_from("faces-beside-sharp-edges", bytemuck::cast_slice(&beside)),
@@ -68,7 +72,7 @@ impl FvDevice {
     /// See with the velocity `u` from which side the stream comes over every sharp edge.
     pub(super) fn see_who_sends(&self, plan: &mut Plan, u: &[GpuField; 3]) -> Result<(), String> {
         let Some(e) = &self.edges else { return Ok(()) };
-        let io = [(Ia, &u[0].cells.buf), (Ib, &u[1].cells.buf), (Ic, &u[2].cells.buf), (Oa, &e.senders.buf)];
+        let io = [(Ia, &u[0].cells.buf), (Ib, &u[1].cells.buf), (Ic, &u[2].cells.buf), (Id, &e.long.buf), (Oa, &e.senders.buf)];
         plan.push(Step::Dispatch(self.op("k_who_sends", &[Own, Nbr, Sf, Acr], &io, &[], &[], self.n_internal())?));
         Ok(())
     }

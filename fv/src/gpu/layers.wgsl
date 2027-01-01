@@ -189,7 +189,7 @@ fn k_ways_hybrid(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workg
 }
 
 // The owner's share in what comes over each inner face that a layer goes over a sharp edge through (Edges::senders); oa keeps what it has on the others.
-// own, nbr, sf, acr; ia, ib and ic the velocity; oa. One thread per inner face.
+// own, nbr, sf, acr; ia, ib and ic the velocity, id how far the side that sends counts for more (Edges::long); oa. One thread per inner face.
 @compute @workgroup_size(256)
 fn k_who_sends(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
     let f = gid(g, nw);
@@ -205,6 +205,7 @@ fn k_who_sends(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgro
         let back = max(-dotv(b, s), real(0)) / most;
         let least = LEAST_SENT * LEAST_SENT;
         share = (sent * sent + real(0.5) * least) / (sent * sent + back * back + least);
+        share = real(0.5) + id[f] * (share - real(0.5));
     }
     oa[f] = share;
 }

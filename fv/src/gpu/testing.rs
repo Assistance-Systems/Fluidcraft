@@ -94,8 +94,9 @@ pub fn meshes() -> Vec<(&'static str, FvMesh)> {
         ("a hill of boxes", hill(CellShape::Hex, 0.0)),
         ("a hill of prisms", hill(CellShape::Prism, 0.0)),
         ("a hill under layers that lean by 58 degrees", hill(CellShape::Hex, 1.6)),
-        ("layers of boxes over an edge", over_an_edge(CellShape::Hex)),
-        ("layers of prisms over an edge", over_an_edge(CellShape::Prism)),
+        ("layers of boxes over an edge", over_an_edge(CellShape::Hex, 0.25)),
+        ("layers of short boxes over an edge", over_an_edge(CellShape::Hex, 0.005)),
+        ("layers of prisms over an edge", over_an_edge(CellShape::Prism, 0.25)),
         ("round a block", round_a_block()),
         ("wedges that meet in an axis", round_an_axis()),
         ("in a plane", FvMesh::new(BlockMesh::new_2d(9, 7, [0.0, 0.0], [1.0, 0.8], 0.1).shape(CellShape::Prism).distort(0.15).build().unwrap())),
@@ -110,8 +111,8 @@ pub fn as_thin_as_paper(name: &str) -> bool {
 }
 
 /// Five thin layers and a thick one on a wall that turns away from them by 80 degrees halfway along: what comes over the edge passes the cells behind it
-/// ([`crate::grad::edges`]).
-fn over_an_edge(shape: CellShape) -> FvMesh {
+/// ([`crate::grad::edges`]). The cells are as long as this along the wall.
+fn over_an_edge(shape: CellShape, length: f64) -> FvMesh {
     let mut mesh = BlockMesh::new([8, 4, 6], [0.0; 3], [1.0; 3]).shape(shape).build().unwrap();
     let half = 40f64.to_radians();
     let points = mesh.points().iter().map(|&[x, y, z]| {
@@ -119,7 +120,7 @@ fn over_an_edge(shape: CellShape) -> FvMesh {
         let height = 0.002 * (1.4f64.powf(level.min(5.0)) - 1.0) + if level > 5.0 { 0.3 } else { 0.0 };
         // (out from the wall, and at the edge halfway between its two sides)
         let out = if from == 0.0 { [0.0, 1.0 / half.cos()] } else { [from.signum() * half.sin(), half.cos()] };
-        [0.25 * from * half.cos() + height * out[0], y, -0.25 * from.abs() * half.sin() + height * out[1]]
+        [length * from * half.cos() + height * out[0], y, -length * from.abs() * half.sin() + height * out[1]]
     });
     let points = points.collect();
     mesh.set_points(points);

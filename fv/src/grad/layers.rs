@@ -38,7 +38,7 @@ use super::edges::Edges;
 use super::walls::has_a_top;
 use crate::field::{Bc, ScalarField};
 use crate::{FvMesh, V3};
-use fluidcraft_mesh::geom::{dot, norm};
+use fluidcraft_mesh::geom::{dot, norm, sub};
 use fluidcraft_mesh::PatchKind;
 
 /// A cell is thin when it is less than this many times as thick as it is wide.
@@ -136,6 +136,15 @@ impl BentLayers {
                 false => -m.weight[f] * (beyond(f, own[f]) - phi.cells[c]),
             }
         })
+    }
+
+    /// How thick the cell `c`, which lies in one of them, is over its length along the layer: twice the way from its centre to its side `f`, straight to that.
+    pub(super) fn thickness_over_length(&self, m: &FvMesh, f: usize, c: usize) -> f64 {
+        let n = self.across[c];
+        let along = |v: V3| [0, 1, 2].map(|k| v[k] - dot(v, n) * n[k]);
+        let (way, out) = (along(sub(m.mesh.face_centres()[f], m.mesh.cell_centres()[c])), along(m.area_seen_by(f, c)));
+        let length = 2.0 * dot(way, out).abs() / norm(out).max(f64::MIN_POSITIVE);
+        thin(m, c).map_or(f64::INFINITY, |(_, thick)| thick / length)
     }
 
     /// The slope in the cell `c`, which lies in one of them, of a field that has `over(f)` more on its face `f` than in the cell, along the normal that the face has: what
