@@ -259,8 +259,8 @@ impl ClosedSides {
                 // (of that, the part along the normals of the sides)
                 for face in &faces[mine.clone()] {
                     let part = dot(face.asks, rest);
-                    for x in 0..3 {
-                        (0..3).for_each(|y| all[x][y] += faces[j].asks[x] * part * sf[ni + face.b][y]);
+                    for (row, ask) in all.iter_mut().zip(faces[j].asks) {
+                        (0..3).for_each(|y| row[y] += ask * part * sf[ni + face.b][y]);
                     }
                 }
             }
