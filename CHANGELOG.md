@@ -45,6 +45,11 @@ format or the command layer. The Windows package carries the newest version's no
 - **A momentum predictor in a free-surface run with a rotating zone has the whole force of the frame.** It had the centrifugal force without the
   Coriolis force, so still water in a frame that turns ran at 3 % of the rim's speed, and a stirrer in long time steps took a quarter too much
   power. Only programs that use the library and switch `Settings::momentum_predictor` on meet this: no case does.
+- **Water that leaves a rotating zone keeps its swirl, with a free surface.** Where the mesh follows the zone's edge in steps, as every automatic
+  mesh does, the force of a frozen rotor's frame in the outermost cells was larger than what its flux carries away there. Water that went out
+  through the edge of an empty zone lost 14 % of its swirl on cells of a seventeenth of the zone's radius and 7 % on cells half as large, and
+  gained as much where the frame turned the other way. Now it keeps it to 0.6 %. Grids of plane faces that
+  follow the edge give what they did.
 - **A propeller disk on its blade elements loses lift at the tips as Glauert meant it.** Prandtl's factor multiplied the whole force there. That
   kept the direction of the disk's flow and lost the drag, so a wind turbine took too much power: NTNU's model turbine 8 % at its design point,
   17 % at a third more speed and 43 % at two thirds more. Now the blades near the tips meet more of what their own lift induces, and it is

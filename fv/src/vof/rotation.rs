@@ -54,6 +54,12 @@
 //!   diagonal and s u* in the source that cancels as the correctors converge (Patankar 1980,
 //!   ch. 4: the source linearised with a negative slope). Each corrector then cuts the error of
 //!   the explicit force by ΩΔt/√(1 + Ω²Δt²) < 1 at any time step.
+//!   Along a zone's surface that the mesh follows in steps the frame's flux has to go past the corners,
+//!   and it goes round slower than the frame, by a factor a ([`crate::mrf::rates`]; 1 elsewhere). What it
+//!   takes away as it carries the velocity round is less there, so the force is −ρ Ω × (a u − Ω × r),
+//!   which leaves −a ρ Ω × u of the two. With the whole force the water that left a zone lost swirl at
+//!   its edge, or gained as much where the frame turned the other way: 14 % of r u_θ on cells of a
+//!   seventeenth of the zone's radius, 7 % on cells half as large. Now it keeps it to 0.6 %.
 //! * The centrifugal force ρ ∇φ is treated as gravity is: with ψ = g·x + φ the body forces
 //!   are ρ ∇ψ, and both enter the pressure equation and the cell velocities as face fluxes with
 //!   the pressure Laplacian's own face difference (a balanced force: Francois et al. 2006; the
@@ -206,6 +212,9 @@ pub struct VofRotation {
     /// that turns (then nothing in the step changes: a zone at rest gives the run without it,
     /// bit for bit).
     flux: Vec<f64>,
+    /// How fast the frames' flux goes round in each cell, over how fast its frame does ([`crate::mrf::rates`]): 1 in cells of plane faces, but for those
+    /// along a zone's surface that the mesh follows in steps.
+    pub(super) rates: Vec<f64>,
     /// The walls that turn, by rotor (a zone with its walls, or a wall on its own).
     pub rotors: Vec<Rotor>,
     /// What building found that is likely wrong but does not stop the run.
@@ -225,7 +234,7 @@ impl VofRotation {
     /// the reports but gets no frame terms.
     pub fn frozen(m: &FvMesh, zones: Vec<(String, Spin, Vec<usize>, Vec<bool>)>) -> VofRotation {
         let n = m.n_cells();
-        let mut rot = VofRotation { frame_of: vec![NONE; n], ..Default::default() };
+        let mut rot = VofRotation { frame_of: vec![NONE; n], rates: vec![1.0; n], ..Default::default() };
         for (name, spin, cells, turning) in zones {
             let k = rot.zones.len();
             let mut defect = 0.0;
@@ -236,6 +245,7 @@ impl VofRotation {
                 }
                 let (flux, d) = crate::mrf::frame_flux(m, &spin, &inside, &turning);
                 defect = d;
+                cells.iter().zip(crate::mrf::rates(m, &spin, &cells, &flux)).for_each(|(&c, rate)| rot.rates[c] = rate);
                 if rot.flux.is_empty() {
                     rot.flux = flux;
                 } else {

@@ -348,6 +348,79 @@ fn still_water_stays_still_in_a_frame_that_turns() {
     }
 }
 
+/// Square cells, `n` to a length of 1 m, between two squares round the axis, 2 and 4 m wide.
+fn squares(n: usize) -> PolyMesh {
+    let (wide, side) = (4 * n, 4 * n + 1);
+    let at = |i: usize| i as f64 / n as f64 - 2.0;
+    let points = (0..2 * side * side).map(|p| [at(p % side), at(p / side % side), 0.1 * (p / side / side) as f64]).collect();
+    let cells = (0..wide * wide).map(|c| [c % wide, c / wide]).filter(|c| !c.iter().all(|i| (n..3 * n).contains(i)));
+    let corners = |p: usize| [p, p + 1, p + side + 1, p + side].into_iter();
+    let faces = |[i, j]: [usize; 2]| hex_faces(&corners(j * side + i).chain(corners((side + j) * side + i)).collect::<Vec<_>>().try_into().unwrap());
+    let patches = [("inside", PatchKind::Patch), ("outside", PatchKind::Patch), ("flat", PatchKind::Empty)];
+    build(points, &cells.map(faces).collect::<Vec<_>>(), &patches.map(|(name, kind)| PatchSpec::new(name, kind)), |_, x| {
+        if x.iter().all(|x| x[2] == 0.0) || x.iter().all(|x| x[2] > 0.0) {
+            2
+        } else {
+            usize::from(!x.iter().all(|x| x[0].abs().max(x[1].abs()) < 1.5))
+        }
+    })
+    .unwrap()
+}
+
+/// Water that goes outwards and round an axis, the same all the way round it (r u_r = 0.24 m²/s, r u_θ = 0.36 m²/s), on square cells of 0.1 m, after 6 s in which the frame of a zone
+/// with the radius 1.7 m turns at `omega`: r u_θ in the ring just outside the zone over what it ought to be, and how far the velocity is from the exact one anywhere (the root of the mean
+/// square, m/s).
+fn a_stream_through_an_edge(omega: f64) -> [f64; 2] {
+    let stream = |x: [f64; 3]| {
+        let r2 = x[0] * x[0] + x[1] * x[1];
+        [(0.24 * x[0] - 0.36 * x[1]) / r2, (0.24 * x[1] + 0.36 * x[0]) / r2, 0.0]
+    };
+    let given = FreeSurfaceBc::Inlet { velocity: [0.0; 3], alpha: 1.0 };
+    let st = Settings { phases: Phases { rho_water: 1000.0, rho_air: 1.0, mu_water: 1e-3, mu_air: 1.8e-5 }, gravity: [0.0, 0.0, -G], ..Default::default() };
+    let mut s = TwoPhase::new(FvMesh::new(squares(10)), &[("inside", given.clone()), ("outside", given)], st).unwrap();
+    s.set_water(|_| true);
+    s.set_velocity(stream);
+    // (what goes in and out through the faces' centres does not quite make up for itself: the right side takes the rest)
+    let (fc, sf, ni) = (s.m.mesh.face_centres().to_vec(), s.m.mesh.face_areas().to_vec(), s.m.n_internal());
+    let sides: Vec<usize> = (ni..s.m.mesh.n_faces()).filter(|&f| sf[f][2] == 0.0).collect();
+    let through = |f: usize, v: [f64; 3]| (0..3).map(|i| v[i] * sf[f][i]).sum::<f64>();
+    let rest = sides.iter().map(|&f| through(f, stream(fc[f]))).sum::<f64>() / 0.4;
+    for f in sides {
+        let mut v = stream(fc[f]);
+        if fc[f][0] > 2.0 - 1e-9 {
+            v[0] -= rest;
+        }
+        (0..3).for_each(|i| s.u[i].boundary[f - ni] = v[i]);
+        s.flux[f] = through(f, v);
+    }
+    let cc = s.m.mesh.cell_centres().to_vec();
+    let between = |from: f64, to: f64| -> Vec<usize> { (0..cc.len()).filter(|&c| (from..to).contains(&cc[c][0].hypot(cc[c][1]))).collect() };
+    // (the frame goes on through the square inside, or its flux would have to go round the corners there too)
+    let turning = (ni..s.m.mesh.n_faces()).map(|f| fc[f][0].abs().max(fc[f][1].abs()) < 1.5).collect();
+    let turns = Spin { origin: [0.0; 3], axis: [0.0, 0.0, 1.0], omega };
+    s.rotation = Some(VofRotation::frozen(&s.m, vec![("Zone".into(), turns, between(0.0, 1.7), turning)]));
+    s.reset_mass_monitor();
+    for _ in 0..240 {
+        s.step(0.025);
+    }
+    let u = |c: usize| [s.u[0].cells[c], s.u[1].cells[c]];
+    let outside: Vec<f64> = between(1.7, 1.9).into_iter().map(|c| (cc[c][0] * u(c)[1] - cc[c][1] * u(c)[0]) / 0.36).collect();
+    let off: f64 = (0..cc.len()).map(|c| (0..2).map(|i| (u(c)[i] - stream(cc[c])[i]).powi(2)).sum::<f64>()).sum();
+    [outside.iter().sum::<f64>() / outside.len() as f64, (off / cc.len() as f64).sqrt()]
+}
+
+/// The frame's flux goes round the corners along such an edge, slower than the frame. With the whole of the frame's force there the water lost swirl as it left the zone, 14 % of it
+/// here, or got as much if the frame turned the other way.
+#[test]
+fn a_stream_keeps_its_swirl_where_it_leaves_a_zone_whose_edge_goes_in_steps() {
+    for omega in [1.0, -1.0] {
+        let [swirl, off] = a_stream_through_an_edge(omega);
+        println!("a frame at {omega} rad/s: {swirl:.4} of the swirl outside it, the velocity off by {off:.4} m/s");
+        assert!((swirl - 1.0).abs() < 0.01, "a frame at {omega} rad/s: {swirl} of the swirl");
+        assert!(off < 0.01, "a frame at {omega} rad/s: the velocity off by {off} m/s");
+    }
+}
+
 /// The tank in two rings, the inner one a sliding mesh joined to the outer one at r = RM: `across` cells across each,
 /// eight and ten times as many round them, four times as many high.
 fn sliding_tank(across: usize) -> (TwoPhase, SlidingMesh, Vec<bool>) {

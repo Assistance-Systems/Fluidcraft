@@ -67,7 +67,7 @@ impl TwoPhase {
             let mid = [0, 1, 2].map(|i| 0.5 * (from[i] + to[i]));
             let at = [0, 1, 2].map(|i| mid[i] - cc[c][i]);
             let frame = spin.velocity(mid);
-            let w: V3 = [0, 1, 2].map(|i| self.u[i].cells[c] + dot(gu[i][c], at) - frame[i]);
+            let w: V3 = [0, 1, 2].map(|i| rot.rates[c] * (self.u[i].cells[c] + dot(gu[i][c], at)) - frame[i]);
             let f = cross(spin.vector(), w);
             -self.rho[c] * (f[0] * (to[0] - from[0]) + f[1] * (to[1] - from[1]) + f[2] * (to[2] - from[2]))
         };

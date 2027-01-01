@@ -91,6 +91,9 @@ and Street 2020; ANSYS Fluent 12.0 Theory Guide, ch. 2).
   updated every pressure corrector, with a shift Ω²Δt on the diagonal that cancels as the
   correctors converge (Patankar 1980). A momentum predictor (`Settings::momentum_predictor`, for
   programs that use the library; no case switches it on) starts from both parts as well.
+* **The zone's edge.** On an automatic mesh the edge goes in steps. The frame's flux has to go past
+  the corners there, and it goes round slower than the frame. The Coriolis force in those cells goes
+  by it (`fluidcraft_fv::mrf::rates`), so water that leaves the zone keeps its swirl.
 * **Viscous stress.** While anything turns, the momentum equation takes the whole stress
   ∇·(μ(∇u + ∇uᵀ)): the transposed part, zero where μ is uniform, keeps a rigid rotation free of
   stress across a surface that is not level. Runs where nothing turns keep the solver's form,
@@ -173,6 +176,8 @@ with it, the sliding mesh's interface, revolutions and start) apply as for one f
   the same way: within 2.5 % of the paraboloid's rise;
 * `every_fluid_crosses_the_sliding_interface_without_loss_and_alpha_stays_bounded`;
 * `still_water_stays_still_in_a_frame_that_turns`: with and without the momentum predictor;
+* `a_stream_keeps_its_swirl_where_it_leaves_a_zone_whose_edge_goes_in_steps`: on square cells, with
+  the frame turning either way, within 1 %;
 * `the_curvature_correction_does_not_hang_on_the_frame`: the factor on the production of
   turbulence in water that swirls is the same in a frozen rotor's frame and in one at rest;
 * `a_rotating_zone_at_rest_gives_the_run_without_it_bit_for_bit`;
