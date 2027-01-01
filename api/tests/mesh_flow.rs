@@ -51,7 +51,7 @@ fn solve(speed: f64, model: &str, n: usize, adaptive: bool, graded: bool) -> f64
         auto.layers
     );
     if model == "k_omega_sst" {
-        assert_eq!(audit.worst_jumps().count(), if adaptive { 0 } else { 72 });
+        assert_eq!(audit.worst_jumps().count(), 0);
     }
     s.case.sync_setup();
     let region = &s.case.setup.regions.get(0).unwrap().name;

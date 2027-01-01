@@ -1014,6 +1014,10 @@ impl Refined {
         for lv in &mut self.levels {
             lv.solver.set_equilibrium(&f);
         }
+        self.couple_start();
+    }
+
+    fn couple_start(&mut self) {
         let n = self.levels.len();
         for l in (1..n).rev() {
             self.restrict(l);
@@ -1022,6 +1026,15 @@ impl Refined {
             self.sample(l, false);
             self.fill_ghosts(l, 0.0);
         }
+    }
+
+    /// Add the velocity `f` gives at each point to the flow that every level starts with ([`Solver::stir`]), then couple the
+    /// levels again.
+    pub fn stir(&mut self, f: impl Fn(V3) -> [f64; 3] + Sync) {
+        for lv in &mut self.levels {
+            lv.solver.stir(&f);
+        }
+        self.couple_start();
     }
 
     /// Let `gusts` (in the coarsest level's lattice units) come in with the wind from now on; None: the wind is steady.

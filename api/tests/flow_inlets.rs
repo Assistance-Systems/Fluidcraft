@@ -55,6 +55,22 @@ fn a_boundary_becomes_a_flow_rate_or_total_pressure_inlet_and_back() {
     assert!(menu.to_string().contains("Total-pressure inlet"), "{menu}");
 }
 
+/// The pressure drop of a pipe with a given flow rate had no value: the report found no inlets.
+#[test]
+fn a_pressure_drop_starts_at_every_kind_of_inlet() {
+    let mut s = Session::default();
+    ok(&mut s, "report.add", json!({"report": {"name": "Drop", "type": "pressure_drop"}}));
+    let sides = |s: &Session| s.case.pressure_drop_sides(&[], &[]);
+    let whole = (vec!["Inlet".to_string()], vec!["Outlet".to_string()]);
+    for t in ["inlet", "mass_flow_inlet", "volume_flow_inlet", "total_pressure_inlet"] {
+        ok(&mut s, "boundary.type", json!({"region": "Tunnel", "name": "Inlet", "type": t}));
+        assert_eq!(sides(&s), whole, "{t}");
+        assert!(issue(&s, "report.no_parts").is_none(), "{t}");
+    }
+    ok(&mut s, "boundary.type", json!({"region": "Tunnel", "name": "Outlet", "type": "outflow"}));
+    assert_eq!(sides(&s), whole);
+}
+
 #[test]
 fn the_checks_catch_a_flow_rate_that_is_not_above_zero_and_a_zero_direction() {
     let mut s = Session::default();

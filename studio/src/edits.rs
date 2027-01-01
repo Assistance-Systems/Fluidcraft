@@ -56,11 +56,6 @@ impl Edits {
         self.frame_start = Some(case.clone());
     }
 
-    /// True while an edit waits for its field to be let go.
-    pub fn editing(&self) -> bool {
-        self.open.is_some()
-    }
-
     /// Make the edit that waits (or that a field made earlier in this frame) a command now, before
     /// another command runs on the case. `None` when there is none.
     pub fn flush(&mut self, s: &mut Session) -> Option<Settled> {
@@ -197,7 +192,7 @@ mod tests {
         fluidcraft_api::execute(&mut s, "case.undo", json!({})).unwrap();
         fluidcraft_api::execute(&mut s, "case.undo", json!({})).unwrap();
         assert_eq!(passes(&s), 2.0);
-        assert!(!edits.editing());
+        assert!(edits.open.is_none(), "no edit waits for its field");
     }
 
     #[test]

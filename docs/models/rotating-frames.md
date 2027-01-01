@@ -374,8 +374,9 @@ shows on the way there can be 10 % off. Away from the design flow it takes longe
 of it the fan needs 2300 iterations on 120 000 cells.
 
 These grids follow the blade: 20 to 56 cells along each side of its section, close together at the
-nose and the trailing edge. The automatic mesh does not do that yet, and it has holes where a
-blade is thinner than about one and a half of its surface cells
+nose and the trailing edge. The automatic mesh does not do that yet. Its cells are as long as they are
+wide, so it takes more of them: from one STL at *Standard* the propeller has 646 000 cells, 215 000
+for each blade, and gets 1 % more thrust and 5 % more torque than was measured
 ([known limits](../known-limits.md#meshing)).
 
 ## Limitations

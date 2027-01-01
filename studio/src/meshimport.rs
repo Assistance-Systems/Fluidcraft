@@ -357,7 +357,7 @@ impl AirfoilDialog {
                 crate::app::field(ui, "Reynolds number").on_hover_text("On the chord. The inlet speed follows from it and the fluid's viscosity; the first cell is made y+ 1");
                 ui.add(egui::DragValue::new(&mut self.reynolds).range(1.0..=1e9).speed(1e4).custom_formatter(|v, _| format!("{v:.0}")));
                 ui.end_row();
-                crate::app::field(ui, "Angle of attack").on_hover_text("Turns the direction of the flow at the inlet; the airfoil stays along X");
+                crate::app::field(ui, "Angle of attack").on_hover_text("Turns the direction of the flow at the inlet; the airfoil stays along X. Another angle needs no new mesh: change it at the inlet");
                 ui.add(egui::DragValue::new(&mut self.alpha).range(-30.0..=30.0).speed(0.1).suffix("°"));
                 ui.end_row();
                 crate::app::field(ui, "Points around").on_hover_text("How many mesh points go round the section. Twice as many make about four times the cells, and a better drag: make the mesh again with more of them to see how much the answer still changes");

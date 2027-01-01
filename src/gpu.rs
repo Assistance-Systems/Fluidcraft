@@ -681,7 +681,7 @@ impl GpuSolver {
             let r = self.finish_oldest();
             self.ready.push_back(r);
         }
-        let ramps = self.ramps(k);
+        let ramps = self.ramps(self.over, k);
         let mut left = k;
         while left > 0 {
             // short submissions, so that others get to the device in between
@@ -829,19 +829,21 @@ impl GpuSolver {
             }
         }
         if let Some(l) = &self.law {
-            l.encode_copy(encoder, slot);
+            l.encode_copy(encoder, slot, whole);
         }
     }
 
-    /// The next `k` steps, each counted as much as the velocities at the boundaries have come up in it.
-    pub(crate) fn ramps(&self, k: usize) -> f64 {
-        if self.time >= self.ramp_steps {
-            return k as f64;
+    /// The next `k` steps and the `before` ones that their sums go on from, each counted as much as the velocities at the
+    /// boundaries have come up in it.
+    pub(crate) fn ramps(&self, before: usize, k: usize) -> f64 {
+        let (from, steps) = (self.time - before, before + k);
+        if from >= self.ramp_steps {
+            return steps as f64;
         }
-        (1..=k).map(|i| f64::from(ramp(self.time + i, self.ramp_steps))).sum()
+        (1..=steps).map(|i| f64::from(ramp(from + i, self.ramp_steps))).sum()
     }
 
-    /// After the chunk was submitted: ask for its per-link sums in `slot`. Its steps are `ramps` ([`GpuSolver::ramps`]).
+    /// After the chunk was submitted: ask for its per-link sums in `slot`. The steps they are over are `ramps` ([`GpuSolver::ramps`]).
     pub(crate) fn map_surface(&mut self, slot: usize, ramps: f64) {
         if let Some(s) = &mut self.surf {
             s.ramps[slot] = ramps;

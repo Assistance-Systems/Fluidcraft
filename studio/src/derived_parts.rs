@@ -12,7 +12,7 @@ use crate::quantity::Range;
 use crate::tree::{Command, NodeId};
 use crate::xyz::{Bind, AXES};
 use eframe::egui::{self, RichText};
-use egui_plot::{Line, Plot, PlotPoints};
+use egui_plot::{Line, PlotPoints};
 use fluidcraft::case::{Case, Kind, SceneKind};
 use fluidcraft_case::units::Dim;
 use fluidcraft_case::scene::{Component, DerivedPart, FieldRef, PartShape, ThresholdMode};
@@ -179,7 +179,6 @@ fn grid_axis(u: &[f64; 3], v: &[f64; 3]) -> Option<usize> {
 /// 200 points; Y from … to …, 100 points"; otherwise as a corner and two sides.
 #[allow(clippy::too_many_arguments)]
 fn grid_ui(ui: &mut egui::Ui, origin: &mut [f64; 3], u: &mut [f64; 3], v: &mut [f64; 3], res: &mut [u32; 2], cx: &Context, step: f64, bind: &mut Bind) {
-    use crate::xyz::{fmt, AXES};
     let axis = grid_axis(u, v);
     let max = fluidcraft_post::parts::MAX_GRID;
     field(ui, "Across");
@@ -231,7 +230,7 @@ fn grid_ui(ui: &mut egui::Ui, origin: &mut [f64; 3], u: &mut [f64; 3], v: &mut [
                 crate::app::in_row(ui, |ui| {
                     crate::xyz::count(ui, n, 2, max, None);
                     let gap = side[ax].abs() / (*n).max(2).saturating_sub(1) as f64;
-                    ui.weak(format!("every {} m", fmt(gap)));
+                    ui.weak(format!("every {}", crate::xyz::length(gap)));
                 });
                 ui.end_row();
             }
@@ -391,8 +390,8 @@ fn shape_ui(ui: &mut egui::Ui, shape: &mut PartShape, cx: &Context, bind: &mut B
                 let along = crate::xyz::axis_of(&[to[0] - from[0], to[1] - from[1], to[2] - from[2]]);
                 for (k, a) in AXES.iter().enumerate() {
                     let tip = match cx.domain {
-                        Some(_) => format!("along {a} from one side of the domain to the other, through ({})", mid.map(crate::xyz::fmt).join(", ")),
-                        None => format!("along {a}, same length, through ({})", mid.map(crate::xyz::fmt).join(", ")),
+                        Some(_) => format!("along {a} from one side of the domain to the other, through ({})", mid.map(crate::xyz::length).join(", ")),
+                        None => format!("along {a}, same length, through ({})", mid.map(crate::xyz::length).join(", ")),
                     };
                     if ui.selectable_label(along == Some(k), format!("{a} axis")).on_hover_text(tip).clicked() {
                         let (lo, hi) = match cx.domain {
@@ -412,7 +411,7 @@ fn shape_ui(ui: &mut egui::Ui, shape: &mut PartShape, cx: &Context, bind: &mut B
             ui.end_row();
             if let Some(k) = crate::xyz::axis_of(&[to[0] - from[0], to[1] - from[1], to[2] - from[2]]) {
                 field(ui, "Length");
-                ui.weak(format!("{} m along {}", crate::xyz::fmt((to[k] - from[k]).abs()), AXES[k]));
+                ui.weak(format!("{} along {}", crate::xyz::length((to[k] - from[k]).abs()), AXES[k]));
                 ui.end_row();
             }
             field(ui, "Points");
@@ -565,7 +564,7 @@ fn part_props(ui: &mut egui::Ui, part: &mut DerivedPart, case: &Case, cx: &Conte
                 ui.label(format!("max {}", num(&v["max"])));
             });
             let label = panel.field.label();
-            Plot::new("line_probe")
+            crate::plotview::empty("line_probe")
                 .height(220.0)
                 .allow_scroll(false)
                 .allow_zoom(false)
@@ -583,7 +582,7 @@ fn part_props(ui: &mut egui::Ui, part: &mut DerivedPart, case: &Case, cx: &Conte
                     ui.end_row();
                 }
                 field(ui, "Area");
-                ui.label(v["area_m2"].as_f64().map_or("–".to_string(), |a| format!("{} m²", fluidcraft_post::colormap::label(a))));
+                ui.label(v["area_m2"].as_f64().map_or("–".to_string(), |a| crate::quantity::told(a, "m²")));
                 ui.end_row();
             });
             if let Some(n) = v["notes"].as_array() {
@@ -611,7 +610,19 @@ mod tests {
             }
         }
         let ctx = egui::Context::default();
-        let cx = Context { catalog: &[], surfaces: &[], parts: &[], centre: [0.0; 3], size: 1.0, speed: 10.0, domain: None, reports: &[], symmetry: &[], inlets_inside: None };
+        let cx = Context {
+            catalog: &[],
+            surfaces: &[],
+            parts: &[],
+            centre: [0.0; 3],
+            size: 1.0,
+            speed: 10.0,
+            domain: None,
+            reports: &[],
+            ranges: &[],
+            symmetry: &[],
+            inlets_inside: None,
+        };
         let mut panel = Panel::default();
         let (mut text, mut asked) = (vec![], vec![]);
         for _ in 0..2 {
@@ -635,7 +646,19 @@ mod tests {
     /// id; a number that follows a parameter shows its expression and what it comes to.
     #[test]
     fn every_shape_draws_and_a_bound_number_shows_its_expression() {
-        let cx = Context { catalog: &[], surfaces: &[], parts: &[], centre: [0.0; 3], size: 1.0, speed: 10.0, domain: Some(([-1.0; 3], [3.0, 1.0, 1.0])), reports: &[], symmetry: &[], inlets_inside: None };
+        let cx = Context {
+            catalog: &[],
+            surfaces: &[],
+            parts: &[],
+            centre: [0.0; 3],
+            size: 1.0,
+            speed: 10.0,
+            domain: Some(([-1.0; 3], [3.0, 1.0, 1.0])),
+            reports: &[],
+            ranges: &[],
+            symmetry: &[],
+            inlets_inside: None,
+        };
         let mut case = Case::default();
         for k in NewPart::ALL {
             case.derived_parts.add(DerivedPart::new(k.label(), k.shape(&cx)));
@@ -668,6 +691,7 @@ mod tests {
             speed: 30.0,
             domain: Some(([-10.5; 3], [30.25; 3])),
             reports: &[],
+            ranges: &[],
             symmetry: &[],
             inlets_inside: None,
         };

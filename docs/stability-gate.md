@@ -72,9 +72,6 @@ gate before merging, not only before the release.
 
 ## Known failures today
 
-- `wing-layers-medium` (NACA 0012, 325 000 cells, prism layers): the flow diverges at step 30 with 5
-  or 8 layers. The same wing on a coarse mesh (`wing-layers`, 113 000 cells) is stable. Found by
-  the first run of the gate; not the 3-face-cell regression of 0.14.0, since it fails with that fix.
 - The generic 1.3 M-cell car and the DrivAer variants (`--stl`) break down at step 55 to 90 on old
   code too (crushed prism stacks); they are not built into the gate because their geometry is not
   in the repository.

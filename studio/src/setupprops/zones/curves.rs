@@ -6,6 +6,7 @@
 //! (the KP505 of the KCS container ship). Every change is a `zone.set` command.
 
 use super::super::Panel;
+use crate::quantity::shown_unit;
 use crate::tree::Command;
 use eframe::egui;
 use fluidcraft_case::setup::{Setup, ZoneShape};
@@ -172,13 +173,14 @@ impl Panel<'_> {
             } else {
                 egui::Grid::new(grid).num_columns(cols.len() + 1).spacing([4.0, 2.0]).show(ui, |ui| {
                     for (_, heading, unit) in cols {
+                        let unit = shown_unit(unit, Dim::NONE);
                         crate::app::field(ui, &if unit.is_empty() { heading.to_string() } else { format!("{heading} ({unit})") });
                     }
                     ui.end_row();
                     for (i, row) in rows.iter().enumerate() {
                         for (f, heading, unit) in cols {
                             let v = row.get(*f).and_then(Value::as_f64);
-                            if let Some(x) = self.num_box(ui, &format!("{key}.{i}.{f}"), heading, v, unit, Dim::NONE, 64.0, "") {
+                            if let Some(x) = self.bare_box(ui, &format!("{key}.{i}.{f}"), heading, v, unit, Dim::NONE, 64.0, "") {
                                 edit = Some(TableEdit::Set(i, f, x));
                             }
                         }

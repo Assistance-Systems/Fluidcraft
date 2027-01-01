@@ -1,8 +1,10 @@
 //! `object.patch`: one setting of an object by its JSON pointer (units, ${Param}, refusals, a run
 //! that goes) and the commands a panel's in-place edit turns into (`objectpatch::commands_for`).
 
+use fluidcraft::case::{Case, ObjectList};
 use fluidcraft_api::objectpatch::{commands_for, json_diff};
 use fluidcraft_api::{execute, Session};
+use serde::{de::DeserializeOwned, Serialize};
 use serde_json::{json, Value};
 
 fn ok(s: &mut Session, id: &str, p: Value) -> Value {
@@ -133,6 +135,161 @@ fn a_setting_can_go_back_to_its_default_and_a_misspelled_one_is_no_setting() {
     wrong["growth_ratio"] = json!(1.2);
     let e = err(&mut s, "object.set", json!({"kind": "mesh", "name": "M", "object": wrong}));
     assert!(e.contains("unknown field `growth_ratio`") && e.contains("`base_size`"), "{e}");
+    assert_eq!(s.case, before);
+}
+
+/// A case with objects of each kind that have as much set as they take: all that is left out of an object at its default.
+fn with_all_set() -> Case {
+    let mut s = Session::default();
+    s.case.tunnel.out = std::env::temp_dir();
+    let field = json!({"name": "Pressure"});
+    let repeat = json!({"type": "delta", "count": 3, "start": 0.0, "step": 0.1});
+    for part in [
+        json!({"name": "Point", "shape": {"type": "point", "at": [1.0, 0.0, 0.0]}}),
+        json!({"name": "Planes", "group": "Cuts", "shape": {"type": "plane", "origin": [0.0, 0.0, 0.0], "normal": [1.0, 0.0, 0.0], "repeat": repeat}}),
+        json!({"name": "Shells", "shape": {"type": "isosurface", "field": field, "value": 1.0, "repeat": repeat, "smooth_geometry": 4}}),
+    ] {
+        ok(&mut s, "derived_part.add", json!({ "part": part }));
+    }
+    let force = json!({"direction": [1.0, 0.0, 0.0], "surfaces": ["Body"], "display_unit": "kN", "average_over": {"last_samples": 50}, "group": "Forces", "part": "pressure", "per_surface": true});
+    let with = |base: &Value, more: Value| {
+        let mut all = base.clone();
+        all.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        all
+    };
+    for report in [
+        with(&force, json!({"name": "Force", "type": "force"})),
+        with(&force, json!({"name": "Coefficient", "type": "force_coefficient", "display_unit": null, "reference_area": 2.0, "reference_speed": 30.0, "reference_density": 1.2})),
+        json!({"name": "Drop", "type": "pressure_drop", "from": ["Inlet"], "to": ["Outlet"], "display_unit": "bar"}),
+        json!({"name": "Probe", "type": "probe", "at": [1.0, 0.0, 0.0], "field": field, "at_part": "Point"}),
+        json!({"name": "Sum", "type": "expression", "expression": "${Force} * 2", "unit": "N"}),
+    ] {
+        ok(&mut s, "report.add", json!({ "report": report }));
+    }
+    let axis = json!({"log": true, "label": "Newton", "min": 1.0, "max": 10.0, "reverse": true});
+    let plot = json!({
+        "name": "Plot", "reports": ["Force"], "normalisation": "off", "group": "Plots", "tables": [{"table": "Measured", "x": "a", "y": "b"}], "in_report": false,
+        "sampling": {"every": {"steps": 5}, "start": {"step": 10}}, "show_mean": {"last_samples": 50}, "show_each_surface": true,
+        "style": {"title": "Forces", "x": axis, "y": axis, "y2": axis, "series": {"Force": {"colour": "#ff0000", "width": 3.0, "dashed": true, "visible": false}}},
+    });
+    ok(&mut s, "monitor.add", json!({ "monitor": plot }));
+    ok(&mut s, "monitor.add", json!({"monitor": {"name": "Residuals too", "reports": [], "residuals": true, "equations": ["p"]}}));
+    ok(
+        &mut s,
+        "mesh.add",
+        json!({"mesh": {"name": "Second", "type": "polyhedral", "source": "automated", "base_size": 0.1, "controls": {"level": "final", "no_prism_layers": true, "curvature": 24.0}}}),
+    );
+    let first = s.case.meshes.get(0).unwrap().name.clone();
+    let update = json!({"every": 5.0, "unit": "steps"});
+    ok(&mut s, "scene.add", json!({"scene": {"name": "Meshes", "type": "mesh", "mesh": first, "also": ["Second"], "update": update, "in_report": false, "group": "Views"}}));
+    let scene = json!({
+        "name": "Flow", "type": "field", "update": update, "outline": false, "axes": false, "background": [0.0, 0.0, 0.0], "mirror_at_symmetry": true,
+        "annotations": [{"text": "Hello"}], "clip": [{"point": [0.0, 0.0, 0.0], "normal": [1.0, 0.0, 0.0]}],
+        "picture": {"width": 800, "height": 600, "text_scale": 2.0, "transparent": true},
+    });
+    ok(&mut s, "scene.add", json!({ "scene": scene }));
+    ok(&mut s, "field_function.add", json!({"function": {"name": "Half", "expression": "$Pressure / 2", "unit": "Pa"}}));
+    for stop in [
+        json!({"name": "Low", "type": "residual", "equations": ["p"], "below": 1e-6, "enabled": false, "logic": "and"}),
+        json!({"name": "High", "type": "report_limit", "report": "Force", "value": 5.0, "above": true, "start": 3.0, "basis": "iterations"}),
+    ] {
+        ok(&mut s, "stopping.add", json!({ "criterion": stop }));
+    }
+    s.case.clone()
+}
+
+/// The settings of an object, each as the place of the group it is in and its name there, the innermost first.
+fn settings(v: &Value, at: &str, out: &mut Vec<(String, String)>) {
+    for (k, inner) in v.as_object().into_iter().flatten() {
+        settings(inner, &format!("{at}/{k}"), out);
+        out.push((at.to_string(), k.clone()));
+    }
+}
+
+/// Take each setting of the objects of `list`, of the kind `kind`, that has a default back to it, as a panel that edits the
+/// case in place does, and run the command that is made of it. What was tried is added to `tried`, what went wrong to `wrong`.
+fn back_to_defaults<T: Serialize + DeserializeOwned>(case: &Case, kind: &str, list: fn(&mut Case) -> &mut ObjectList<T>, tried: &mut Vec<String>, wrong: &mut Vec<String>) {
+    let objects: Vec<Value> = list(&mut case.clone()).0.iter().map(|o| serde_json::to_value(o).unwrap()).collect();
+    for (i, object) in objects.iter().enumerate() {
+        let mut places = vec![];
+        settings(object, "", &mut places);
+        // (a name is no setting: object.rename changes it)
+        for (group, name) in places.into_iter().filter(|(group, name)| !(group.is_empty() && name == "name")) {
+            let mut less = object.clone();
+            less.pointer_mut(&group).and_then(Value::as_object_mut).and_then(|g| g.remove(&name)).unwrap();
+            // (one that every such object must have has no default)
+            let Ok(edited) = serde_json::from_value::<T>(less.clone()) else { continue };
+            let mut after = case.clone();
+            list(&mut after).0[i] = edited;
+            // the object written without it, where some units are worked out again from what a report reads
+            let mut without = Session::default();
+            without.case = case.clone();
+            ok(&mut without, "object.set", json!({"kind": kind, "name": object["name"], "object": less}));
+            let mut s = Session::default();
+            s.case = case.clone();
+            let commands = commands_for(&s.case, &after);
+            let what = format!("{} {group}/{name}", object["name"]);
+            assert!(!commands.unmapped, "{what}");
+            let refused = commands.commands.into_iter().find_map(|(id, p)| execute(&mut s, &id, p).err());
+            match refused {
+                Some(e) => wrong.push(format!("{what}: {e}")),
+                None if s.case != without.case => wrong.push(format!("{what}: another case")),
+                None => {}
+            }
+            tried.push(what);
+        }
+    }
+}
+
+/// What a panel puts back as it was at first, a box that is unticked or a list that is emptied, is left out of the object
+/// as it is written down. It went to the command as null, which only a setting that may be missing takes.
+#[test]
+fn every_setting_goes_back_to_its_default_in_a_panel() {
+    let case = with_all_set();
+    let (mut tried, mut wrong) = (vec![], vec![]);
+    back_to_defaults(&case, "mesh", |c| &mut c.meshes, &mut tried, &mut wrong);
+    back_to_defaults(&case, "stop", |c| &mut c.stopping, &mut tried, &mut wrong);
+    back_to_defaults(&case, "report", |c| &mut c.reports, &mut tried, &mut wrong);
+    back_to_defaults(&case, "monitor", |c| &mut c.monitors, &mut tried, &mut wrong);
+    back_to_defaults(&case, "scene", |c| &mut c.scenes, &mut tried, &mut wrong);
+    back_to_defaults(&case, "field_function", |c| &mut c.field_functions, &mut tried, &mut wrong);
+    back_to_defaults(&case, "derived_part", |c| &mut c.derived_parts, &mut tried, &mut wrong);
+    println!("{} settings:\n{}", tried.len(), tried.join("\n"));
+    assert!(wrong.is_empty(), "{} of {}:\n{}", wrong.len(), tried.len(), wrong.join("\n"));
+    assert!(tried.len() > 60, "{}", tried.len());
+}
+
+/// null for a setting's default, as the command says: alone or among other changes, and for a setting that has no null.
+#[test]
+fn null_is_the_default_of_a_setting() {
+    let mut s = Session::default();
+    s.case = with_all_set();
+    let also = |s: &Session| match &s.case.scenes.by_name("Meshes").unwrap().kind {
+        fluidcraft::case::SceneKind::Mesh { mesh, also } => (mesh.clone(), also.clone()),
+        _ => unreachable!(),
+    };
+    let (first, _) = also(&s);
+    // the second of two meshes in a scene taken away, then the first of them, as Studio's boxes do
+    ok(&mut s, "object.patch", json!({"kind": "scene", "name": "Meshes", "path": "/also", "value": null}));
+    assert_eq!(also(&s), (first, vec![]));
+    let u = ok(&mut s, "case.undo", json!({}));
+    assert_eq!(u["undone"], "set also of scene \"Meshes\" back to its default");
+    ok(&mut s, "object.patch", json!({"kind": "scene", "name": "Meshes", "changes": [{"path": "/mesh", "value": "Second"}, {"path": "/also", "value": null}]}));
+    assert_eq!(also(&s), ("Second".to_string(), vec![]));
+    // a box and a number that may be missing
+    let r = ok(
+        &mut s,
+        "object.patch",
+        json!({"kind": "report", "name": "Coefficient", "changes": [{"path": "/per_surface", "value": null}, {"path": "/reference_speed", "value": null}]}),
+    );
+    assert!(r["object"].get("per_surface").is_none() && r["object"].get("reference_speed").is_none(), "{r}");
+    // what an object must have has no default, and a misspelt name is one with null too
+    let before = s.case.clone();
+    for (path, word) in [("/mesh", "mesh"), ("/alos", "did you mean `also`")] {
+        let e = err(&mut s, "object.patch", json!({"kind": "scene", "name": "Meshes", "path": path, "value": null}));
+        assert!(e.contains(word), "{e}");
+    }
+    assert!(err(&mut s, "object.patch", json!({"kind": "scene", "name": "Meshes", "path": "/also"})).contains("null for its default"));
     assert_eq!(s.case, before);
 }
 

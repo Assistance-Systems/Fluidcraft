@@ -4,7 +4,7 @@
 Which cases have been run, with what result, and which need a new run because the code they
 depend on has changed since. The full history is `results/validation_runs.jsonl`.
 
-**247 cases: 1 up to date, 245 stale, 1 never run.**
+**248 cases: 1 up to date, 245 stale, 2 never run.**
 
 *Up to date*: the source of the crates the case uses and its own folder are byte for byte what they were at the last recorded run. *Stale*: something changed since, so run it again (`cargo xtask status --run`). The "Declared" column is the status the case claims in its case.toml; "Last run" is the ledger.
 
@@ -141,6 +141,7 @@ depend on has changed since. The full history is `results/validation_runs.jsonl`
 | fv-radiation-cavity | radiation-cavity | finite volume | validated | STALE | PASS | quick | 0.14.0 | 2026-12-31 02:54:06 | 08de20d+ | vm |
 | fv-radiation-cube | radiation-cube | finite volume | not validated | STALE | PASS | quick | 0.14.0 | 2026-12-31 02:54:07 | 08de20d+ | vm |
 | fv-radiation-slab | radiation-slab | finite volume | verified | STALE | PASS | quick | 0.14.0 | 2026-12-31 02:54:10 | 08de20d+ | vm |
+| fv-rectangular-wing | rectangular-wing | finite volume | partial | never run |  |  |  |  |  |  |
 | fv-rotating-channel | rotating-channel | finite volume | not validated | STALE | PASS | quick | 0.14.0 | 2026-12-31 02:56:27 | 08de20d+ | vm |
 | fv-rotating-disk-enclosed | rotating-disk-enclosed | finite volume | validated | STALE | PASS | quick | 0.14.0 | 2026-12-31 02:58:13 | 08de20d+ | vm |
 | fv-rough-channel | rough-channel | finite volume | not validated | STALE | PASS | quick | 0.14.0 | 2026-12-31 02:58:14 | 08de20d+ | vm |
@@ -258,7 +259,7 @@ depend on has changed since. The full history is `results/validation_runs.jsonl`
 | vof-wedge-drop | wedge-drop | finite volume, free surface (VOF) | partial | STALE | PASS | quick | 0.14.0 | 2027-01-01 12:10:24 | b12eeb2+ | vm |
 | waves-theory | theory | wave solver | verified | up to date | PASS | quick | 0.14.0 | 2027-01-01 12:10:30 | b12eeb2+ | vm |
 
-## Phenomena checked by more than one case (8 of 231)
+## Phenomena checked by more than one case (8 of 232)
 
 The same physical problem validated with different solvers, models or set-ups. When code under one of them changes, compare the others.
 

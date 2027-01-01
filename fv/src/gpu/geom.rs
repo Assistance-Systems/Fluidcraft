@@ -108,6 +108,27 @@ pub(crate) fn from_planes(p: &[f64]) -> Vec<V3> {
     (0..n).map(|i| [p[i], p[n + i], p[2 * n + i]]).collect()
 }
 
+/// A list of cells or faces on the device, in real numbers: for each of the `len` its number in two parts,
+/// thousands and ones of 4096 (exact in 32 bits too), and what the list has of it, `stride` in all.
+pub struct GpuList {
+    pub buf: wgpu::Buffer,
+    pub len: usize,
+    pub stride: usize,
+}
+
+impl GpuList {
+    /// The list of `rows`, the shorter ones filled up with zeros; `None` when there are none.
+    fn upload(ctx: &GpuContext, prec: Precision, label: &str, rows: &[(usize, Vec<f64>)]) -> Option<GpuList> {
+        let stride = 2 + rows.iter().map(|(_, v)| v.len()).max()?;
+        let mut numbers = vec![0.0; stride * rows.len()];
+        for ((i, v), row) in rows.iter().zip(numbers.chunks_mut(stride)) {
+            row[..2].copy_from_slice(&[(i / 4096) as f64, (i % 4096) as f64]);
+            row[2..2 + v.len()].copy_from_slice(v);
+        }
+        Some(GpuList { buf: ctx.storage_from(label, &pack(prec, &numbers)), len: rows.len(), stride })
+    }
+}
+
 /// A mesh's geometry on the device, for one precision.
 pub struct GpuGeom {
     pub ctx: Arc<GpuContext>,
@@ -122,6 +143,10 @@ pub struct GpuGeom {
     pub poor: bool,
     /// Whether the mesh has faces between a crushed cell and a much larger one ([`FvMesh::lopsided`]).
     pub lopsided: bool,
+    /// The cells of crushed stacks ([`FvMesh::crushed`]), whose gradient is made from what stands on their faces: each
+    /// cell's number and the vector of every one of its faces in their order (`grad::cells_by_faces`), for fields that
+    /// are empty on the mesh's empty patches.
+    pub by_faces: Option<GpuList>,
     /// 1 in the cells that overreach, else 0 (`n_cells`; [`FvMesh::overreaching`]); `None` on a mesh without
     /// any, and on a poor one, where the gradient of the convection is limited in all cells.
     pub overreaching: Option<wgpu::Buffer>,
@@ -212,6 +237,8 @@ impl GpuGeom {
         let marks = |over: &[bool]| over.iter().map(|&o| f64::from(u8::from(o))).collect::<Vec<f64>>();
         let overreaching = m.overreaching().filter(|_| !m.poor).map(|over| up("overreaching-cells", &marks(over)));
         let patches = m.mesh.patches().iter().map(|p| (p.name.clone(), p.kind)).collect::<Vec<_>>();
+        let empty: Vec<bool> = patches.iter().map(|(_, kind)| *kind == PatchKind::Empty).collect();
+        let by_faces: Vec<(usize, Vec<f64>)> = crate::grad::cells_by_faces(m, &empty).into_iter().map(|(c, v)| (c, v.concat())).collect();
         Ok(GpuGeom {
             ctx: ctx.clone(),
             prec,
@@ -222,6 +249,7 @@ impl GpuGeom {
             n_patches: patches.len(),
             poor: m.poor,
             lopsided: !m.lopsided.is_empty(),
+            by_faces: GpuList::upload(ctx, prec, "gradients-by-faces", &by_faces),
             overreaching,
             patches,
             vol: up("volumes", m.mesh.cell_volumes()),

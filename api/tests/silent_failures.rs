@@ -93,6 +93,36 @@ fn the_finite_volume_solver_says_that_init_is_not_its_start() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+/// A new case starts a lattice run with a weak swirl. A start given in part keeps the rest of it, a file that says nothing
+/// of the swirl has none, and the finite-volume solver, which has no use for it, refuses it.
+#[test]
+fn a_new_case_starts_with_a_swirl() {
+    let dir = temp("swirl");
+    let mut s = ball(&dir, 10.0);
+    let start = |s: &Session| (s.case.tunnel.init.mode, s.case.tunnel.init.disturbance);
+    assert_eq!(start(&s), (InitMode::Freestream, 0.02));
+    execute(&mut s, "case.set", json!({"init": {"mode": "rest"}})).unwrap();
+    assert_eq!(start(&s), (InitMode::Rest, 0.02));
+    execute(&mut s, "case.set", json!({"init": {"disturbance": 0.05}})).unwrap();
+    assert_eq!(start(&s), (InitMode::Rest, 0.05));
+    let e = execute(&mut s, "case.set", json!({"init": {"mode": "freestream", "disturbance": 0.5}})).unwrap_err();
+    assert!(e.message.contains("init.disturbance must be between 0 and 0.2"), "{e}");
+    assert_eq!(start(&s), (InitMode::Rest, 0.05), "refused as a whole");
+
+    let (file, older) = (dir.join("a.fluidcraft.toml"), dir.join("older.fluidcraft.toml"));
+    execute(&mut s, "case.save", json!({"path": file})).unwrap();
+    let text = std::fs::read_to_string(&file).unwrap();
+    assert!(text.contains("disturbance = 0.05"), "{text}");
+    std::fs::write(&older, text.replace("disturbance = 0.05\n", "")).unwrap();
+    execute(&mut s, "case.open", json!({"path": older})).unwrap();
+    assert_eq!(start(&s), (InitMode::Rest, 0.0));
+
+    execute(&mut s, "solver.set", json!({"method": {"method": "fv_rans", "time": "steady", "turbulence": "laminar"}})).unwrap();
+    let e = execute(&mut s, "case.set", json!({"init": {"disturbance": 0.02}})).unwrap_err();
+    assert!(e.message.contains("finite-volume"), "{e}");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 #[test]
 fn a_lattice_run_that_blows_up_has_failed() {
     let dir = temp("diverge");

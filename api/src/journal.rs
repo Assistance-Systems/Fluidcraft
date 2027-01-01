@@ -47,6 +47,8 @@ pub struct Snapshot {
     pub label: String,
     pub case: Case,
     pub case_path: Option<PathBuf>,
+    /// Which of the session's cases it is (its runs go by it).
+    pub case_no: u64,
     pub part: Option<Part>,
     /// When the change was made, milliseconds since 1970 (UTC); set when it becomes an undo point.
     pub at_ms: u64,

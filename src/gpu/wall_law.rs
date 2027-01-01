@@ -36,7 +36,8 @@ pub(crate) struct LawGpu {
     groups: (u32, u32),
     /// What they work on. The speeds along the walls stay there from step to step.
     pub now: wgpu::Buffer,
-    /// What the fluid got in the chunk under way, and what the walls take of that on the measured bodies.
+    /// What the fluid got in the chunk under way and in those before it that it goes on from ([`crate::sim::Sim::submit_picking`]),
+    /// and what the walls take of that on the measured bodies.
     given: wgpu::Buffer,
     staging: Vec<wgpu::Buffer>,
     mapped: Vec<Option<mpsc::Receiver<Result<(), wgpu::BufferAsyncError>>>>,
@@ -190,11 +191,14 @@ impl LawGpu {
         pass.dispatch_workgroups(self.groups.0, self.groups.1, 1);
     }
 
-    /// At the end of a chunk: copy what the fluid got in it to the read-back buffer of its `slot`, and start again.
-    pub fn encode_copy(&self, encoder: &mut wgpu::CommandEncoder, slot: usize) {
+    /// At the end of a chunk: copy what the fluid got in it to the read-back buffer of its `slot` and, after a `whole` one,
+    /// start again, as the sums of what goes through the links do.
+    pub fn encode_copy(&self, encoder: &mut wgpu::CommandEncoder, slot: usize, whole: bool) {
         if let Some(to) = self.staging.get(slot) {
             encoder.copy_buffer_to_buffer(&self.given, 0, to, 0, to.size());
-            encoder.clear_buffer(&self.given, 0, None);
+            if whole {
+                encoder.clear_buffer(&self.given, 0, None);
+            }
         }
     }
 

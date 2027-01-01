@@ -159,6 +159,8 @@ fn sampled(samples: &[fluidcraft_case::solver::Sample], id: &str) -> f64 {
 pub struct Restart {
     pub autosave: fluidcraft_case::restart::AutosaveSettings,
     pub resume: Option<std::path::PathBuf>,
+    /// What the run takes along of the one that saved that file.
+    pub earlier: Option<Arc<crate::earlier::Earlier>>,
     pub budget: crate::run::Budget,
 }
 
@@ -419,7 +421,7 @@ pub(crate) fn run_live(
         Err(a) => (*a.mesh).clone(),
     };
     let cells = mesh.n_cells();
-    match memory_note(cells, matches!(case.solver.method, fluidcraft::case::SolverMethod::FvDensity { .. }), Left::now()) {
+    match memory_note(cells, crate::cost::memory_per_cell(&case.solver.method), Left::now()) {
         Ok(note) => notes.extend(note),
         Err(e) => return fail(&mut rec, e),
     }
@@ -872,7 +874,10 @@ pub fn automated_plan(case: &Case) -> Result<fluidcraft_fv::auto_mesh::MeshPlan,
         Initial::Uniform { velocity } => Some(velocity.iter().map(|v| v * v).sum::<f64>().sqrt()),
         _ => None,
     });
-    let speed = inlet.or(initial).filter(|s| *s > 0.0).unwrap_or(1.0);
+    let stream = inlet.or(initial).filter(|s| *s > 0.0);
+    // the walls of a rotor go through the fluid as fast as its tips and the stream together
+    let tips = tip_speed(&case, region);
+    let speed = if tips > 0.0 { tips.hypot(stream.unwrap_or(0.0)) } else { stream.unwrap_or(1.0) };
     let material = phys.map(|p| match &p.phases {
         Phases::Single { material } => material.clone(),
         Phases::FreeSurface { liquid, .. } => liquid.clone(),
@@ -901,7 +906,7 @@ pub fn automated_plan(case: &Case) -> Result<fluidcraft_fv::auto_mesh::MeshPlan,
     if let Some(made) = case.inside() {
         let made = made?;
         let fluid = crate::inside::fluid(&case, region, &made);
-        let speed = crate::inside::passages(&case, region, &made).fastest.map_or(speed, |f| f.0);
+        let speed = crate::inside::passages(&case, region, &made).fastest.map_or(speed, |f| f.0.max(tips));
         return fluidcraft_fv::auto_mesh::inside::plan(&fluid, base_size, prism_layers, &controls, Flow { speed, ..flow }).map(settled);
     }
     // a case made of parts: each named surface of each part is its own patch ("Ball/Surface",
@@ -942,6 +947,33 @@ pub fn automated_plan(case: &Case) -> Result<fluidcraft_fv::auto_mesh::MeshPlan,
         return plan(&faces, &region.domain, base_size, prism_layers, flow);
     }
     plan(&[(name, tris)], &region.domain, base_size, prism_layers, flow)
+}
+
+/// How fast the tips of the rotors in region `r` go, m/s: the rate of a rotating zone times the farthest that the parts
+/// reach from its axis inside it, for the fastest of them. 0 without a rotor.
+fn tip_speed(case: &Case, r: &fluidcraft_case::setup::Region) -> f64 {
+    use fluidcraft_case::zones::ZoneModel;
+    let rotors: Vec<_> = r
+        .zones
+        .iter()
+        .filter_map(|z| match &z.model {
+            ZoneModel::Rotating(m) if m.rpm.is_finite() && m.rpm != 0.0 => Some((&z.shape, m.omega().abs(), m.axis_of(&z.shape)?)),
+            _ => None,
+        })
+        .collect();
+    if rotors.is_empty() {
+        return 0.0;
+    }
+    let Some(part) = crate::session::case_part_geometry(case) else { return 0.0 };
+    let tips = |(shape, rate, (o, a)): &(&fluidcraft_case::setup::ZoneShape, f64, ([f64; 3], [f64; 3]))| {
+        let from_the_axis = |p: &[f64; 3]| {
+            let d = [0, 1, 2].map(|k| p[k] - o[k]);
+            let along: f64 = (0..3).map(|k| d[k] * a[k]).sum();
+            (d.iter().map(|x| x * x).sum::<f64>() - along * along).max(0.0).sqrt()
+        };
+        rate * part.tris.iter().flatten().filter(|p| shape.contains(**p)).map(from_the_axis).fold(0.0, f64::max)
+    };
+    rotors.iter().map(tips).fold(0.0, f64::max)
 }
 
 /// The sea mesh of the first region when its boat moves on overset meshes
@@ -1071,7 +1103,7 @@ fn run_solver(
                 })
         };
         if let Err(e) = loaded {
-            return fail(&mut rec, format!("cannot continue from {}: {e}", path.display()));
+            return fail(&mut rec, crate::run::cannot_continue(path, &e));
         }
         for n in solver.take_load_notes() {
             sink(RunEvent::Note(n));
@@ -1240,7 +1272,7 @@ fn run_solver(
         .to_owned(),
     };
     let device = device.as_str();
-    sink(RunEvent::Ready { summary: summary.clone(), device: device.into(), total, ctx, precursor: false });
+    sink(RunEvent::Ready { summary: summary.clone(), device: device.into(), total, ctx, precursor: false, from });
     if let Some((w, _)) = rec.as_mut() {
         w.manifest.solver = if matches!(case.solver.method, fluidcraft::case::SolverMethod::FvDensity { .. }) { "fv_density" } else { "fv_rans" }.into();
         w.manifest.summary = summary;
@@ -1277,8 +1309,18 @@ fn run_solver(
         }
         _ => None,
     };
-    let mut samples: Vec<Sample> = vec![];
     let writes_courant = writes_courant(case);
+    // a run that goes on begins with the values of the one it goes on from
+    let earlier = restart.earlier.as_deref().cloned().map(|e| e.up_to(steps0)).unwrap_or_default();
+    let judged = earlier.judged();
+    let mut samples: Vec<Sample> = earlier.samples.clone();
+    if !samples.is_empty() {
+        if let Some((w, _)) = rec.as_mut() {
+            earlier.write(w, &columns, writes_courant, sink);
+            crate::surface_reports::rewrite_values(w, &reports, &columns, stats.as_ref(), &samples, sink);
+        }
+        sink(RunEvent::Earlier(Arc::new(earlier)));
+    }
     // the latest residuals, and how a steady run's residual limit reads them: as the case's
     // residual plot shows them (it may change while the run goes)
     let mut latest: Option<ResidualRow> = None;
@@ -1322,7 +1364,7 @@ fn run_solver(
                             (specs, probes, surface_specs) = report_specs(&reports);
                             let changed = crate::surface_reports::Recorder::follow(&mut stats, &on, &reports, ctx.rho, &mut samples);
                             if let Some((w, _)) = rec.as_mut().filter(|_| others || changed) {
-                                crate::surface_reports::rewrite_values(w, &reports, &columns, &samples, sink);
+                                crate::surface_reports::rewrite_values(w, &reports, &columns, stats.as_ref(), &samples, sink);
                             }
                             total = limit(budget, from, &stopping);
                             sink(RunEvent::Limit(with_the_wind(total, budget, wind.as_ref())));
@@ -1348,13 +1390,15 @@ fn run_solver(
                 }
             }
             let (mut ends, mut out_of_time) = (None, false);
-            if let Some(last) = samples.last().filter(|_| budget.criteria()) {
+            // (what the run it goes on from came to ends no run before its first step)
+            if let Some(last) = samples.last().filter(|_| budget.criteria() && steps > steps0) {
                 // the latest residuals as the residual plot shows them, for a steady run's
                 // residual limit
                 let shown = latest.as_ref().map(|r| r.shown(read)).unwrap_or_default();
                 let residuals = if transient { &[][..] } else { &shown[..] };
                 let wall = wall + started.elapsed().as_secs_f64();
-                let p = StopProgress { step: steps, time: last.time, wall, dt: dt0, dt_varies: varies, pass_time: pass, samples: &samples, reports: &reports, ctx, residuals };
+                let since = samples.get(judged..).unwrap_or_default();
+                let p = StopProgress { step: steps, time: last.time, wall, dt: dt0, dt_varies: varies, pass_time: pass, samples: since, reports: &reports, ctx, residuals };
                 let now = fluidcraft::case::met_now(&stopping, &p);
                 if now != met {
                     sink(RunEvent::Met(now.clone()));
@@ -1490,15 +1534,9 @@ fn run_solver(
                 w.follow(&mut snaps, solver.fields(), steps, solver.time(), false);
             }
             if let Some((w, save)) = rec.as_mut() {
-                let mut row = vec![force[0], force[1], force[2], sample.cd, moment[0], moment[1], moment[2]];
-                row.extend(columns.0.iter().map(|p| sample.probe(p.key())));
-                row.extend(columns.1.iter().map(|l| sample.load(l.key())));
-                if writes_courant {
-                    row.extend(sample.courant);
-                }
-                let r = w.sample(steps as u64, sample.time, &row);
+                let r = w.sample(steps as u64, sample.time, &crate::surface_reports::line_of(&sample, &columns, writes_courant));
                 written(w, "samples.csv", r, sink);
-                crate::surface_reports::write_values(w, &reports, &columns, &sample, sink);
+                crate::surface_reports::write_values(w, &reports, &columns, stats.as_ref(), &sample, sink);
                 // one snapshot of the fields for a saved state and the pictures due at this step
                 let save_now = saves.due(steps as u64, sample.time);
                 let draw_now = pictures.as_ref().is_some_and(|p| p.due(steps as u64, sample.time));
@@ -1589,6 +1627,14 @@ fn run_solver(
         if let Some(spot) = solver.courant_spot(last_dt).filter(|_| stepped && last_dt > 0.0) {
             sink(RunEvent::CourantSpot(spot));
         }
+        // where that flow is wrong, which its answer has to say
+        if stepped {
+            let spot = solver.energy_spot();
+            if let Some((w, _)) = rec.as_mut() {
+                w.manifest.energy_spot = spot.clone();
+            }
+            sink(RunEvent::EnergySpot(spot));
+        }
         let walls = if sea_mesh { WallMesh::Sea } else { WallMesh::of(case) };
         let y_note = if density { gas_wall_y_plus_note(solver.fields(), phys, walls) } else { wall_y_plus_note(solver.fields(), phys, walls) };
         if let Some(n) = y_note.filter(|_| stepped) {
@@ -1643,6 +1689,7 @@ fn run_solver(
             }
             sink(RunEvent::Note(note));
         }
+        rx.forget_stops();
         sink(RunEvent::Finished { stopped, reason });
         // keep the solution, answering requests, until the owner drops the run or asks it to go
         // on; a criterion that is met already keeps it where it is
@@ -1675,7 +1722,7 @@ fn run_solver(
                         s.clone()
                     });
                     if let Some((w, _)) = rec.as_mut().filter(|_| others || changed || completed.is_some()) {
-                        crate::surface_reports::rewrite_values(w, &reports, &columns, &samples, sink);
+                        crate::surface_reports::rewrite_values(w, &reports, &columns, stats.as_ref(), &samples, sink);
                     }
                     sink(RunEvent::Reports(if changed { samples.clone() } else { completed.into_iter().collect() }));
                 }
@@ -1695,7 +1742,8 @@ fn run_solver(
                     if let Some(last) = samples.last().filter(|_| budget.criteria()) {
                         let shown = latest.as_ref().map(|r| r.shown(read)).unwrap_or_default();
                         let residuals = if transient { &[][..] } else { &shown[..] };
-                        let p = StopProgress { step: steps, time: last.time, wall, dt: dt0, dt_varies: varies, pass_time: pass, samples: &samples, reports: &reports, ctx, residuals };
+                        let since = samples.get(judged..).unwrap_or_default();
+                        let p = StopProgress { step: steps, time: last.time, wall, dt: dt0, dt_varies: varies, pass_time: pass, samples: since, reports: &reports, ctx, residuals };
                         if let Some(r) = should_stop(&stopping, &p) {
                             let _ = reply.send(Err(crate::run::met_already(&r)));
                             continue;
@@ -1737,12 +1785,10 @@ fn take_numerics(solver: &mut dyn Solver, now: &mut fluidcraft_case::numerics::F
 
 /// Whether a run on `cells` cells has the memory it takes, with `left` of it left: an error when
 /// it could not run, and a line for the output when the disk would have to stand in for the memory
-/// (many times slower). A run takes 2.5 kB per cell with the density-based solver and 3.3 kB with
-/// the pressure-based one (steady k-ω SST on 451,600 cells); up to 1.6 kB more is held from
-/// making the mesh. It is refused by the least it takes, and warned about by the most.
-fn memory_note(cells: usize, density_based: bool, left: Option<Left>) -> Result<Option<String>, String> {
+/// (many times slower). `(least, most)` is what it takes a cell ([`crate::cost::memory_per_cell`]):
+/// it is refused by the least, and warned about by the most.
+fn memory_note(cells: usize, (least, most): (u64, u64), left: Option<Left>) -> Result<Option<String>, String> {
     let Some(left) = left else { return Ok(None) };
-    let (least, most) = if density_based { (2_000, 3_800) } else { (3_000, 4_900) };
     let n = cells as u64;
     let count = crate::meshcheck::count(cells);
     if left.fit(n * least) == Fit::No {
@@ -2025,13 +2071,14 @@ mod tests {
     fn a_run_that_does_not_fit_in_memory_is_told_before_it_starts() {
         let gb = 1_000_000_000;
         let left = Some(Left { ram: 16 * gb, all: 20 * gb });
-        assert_eq!(memory_note(3_000_000, false, left), Ok(None));
-        let slow = memory_note(4_000_000, false, left).unwrap().unwrap();
+        let (pressure, density) = ((3_000, 4_900), (2_000, 3_800));
+        assert_eq!(memory_note(3_000_000, pressure, left), Ok(None));
+        let slow = memory_note(4_000_000, pressure, left).unwrap().unwrap();
         assert!(slow.contains("4.00 M cells") && slow.contains("19.6 GB") && slow.contains("16.0 GB is free"), "{slow}");
-        assert_eq!(memory_note(4_000_000, true, left), Ok(None), "the density-based solver takes less");
-        let refused = memory_note(7_000_000, false, left).unwrap_err();
+        assert_eq!(memory_note(4_000_000, density, left), Ok(None), "the density-based solver takes less");
+        let refused = memory_note(7_000_000, pressure, left).unwrap_err();
         assert!(refused.contains("at least 21.0 GB") && refused.contains("20.0 GB is left") && refused.contains("about 3.27 M cells fit"), "{refused}");
-        assert_eq!(memory_note(usize::MAX / 100_000, false, None), Ok(None), "a system that does not tell what is left");
+        assert_eq!(memory_note(usize::MAX / 100_000, pressure, None), Ok(None), "a system that does not tell what is left");
     }
 
     #[test]

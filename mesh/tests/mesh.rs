@@ -196,6 +196,50 @@ fn openfoam_round_trip() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+/// FluidCraft's own names of a part's surfaces have blanks and slashes, which no name has there: the mesh could not be read back.
+/// They are words in the file, and FluidCraft has its own names again when it reads it.
+#[test]
+fn openfoam_names_are_words() {
+    let names = ["Part/Opening 1", "Part_Opening_1", "Part Opening 1", "Innløp", "x-min", "a \"b\" (c); {d}"];
+    assert_eq!(foam::words(names), ["Part_Opening_1_2", "Part_Opening_1", "Part_Opening_1_3", "Innløp", "x-min", "a__b___c____d_"]);
+    let sides = [
+        (0, "Part/Opening 1", PatchKind::Patch),
+        (1, "Part Opening 1", PatchKind::Patch),
+        (2, "Part surface", PatchKind::Wall),
+        (3, "domain/y+", PatchKind::Patch),
+        (4, "a \"b\"", PatchKind::Patch),
+    ];
+    let m = sides.iter().fold(BlockMesh::new([2, 2, 2], [0.0; 3], [1.0; 3]), |b, (i, n, k)| b.side(*i, n, *k)).build().unwrap();
+    let dir = std::env::temp_dir().join(format!("fluidcraft_foam_names_{}", std::process::id()));
+    foam::write(&dir, &m).unwrap();
+    let file = dir.join("boundary");
+    let text = std::fs::read_to_string(&file).unwrap();
+    let read = |text: &str| {
+        std::fs::write(&file, text).unwrap();
+        foam::read(&dir).unwrap()
+    };
+    let of = |m: &fluidcraft_mesh::PolyMesh| m.patches().iter().map(|p| (p.kind, p.start, p.len)).collect::<Vec<_>>();
+    let called = |m: &fluidcraft_mesh::PolyMesh| m.patches().iter().map(|p| p.name.clone()).collect::<Vec<_>>();
+    let r = read(&text);
+    assert_eq!(of(&r), of(&m));
+    // (a name with a quote in it cannot stand in the file)
+    let ours: Vec<String> = called(&m).into_iter().map(|n| n.replace("a \"b\"", "a__b_")).collect();
+    assert_eq!(called(&r), ours);
+    // a program that leaves out what it does not know leaves the words
+    let words = |text: &str| text.lines().filter(|l| !l.contains("fluidcraftName")).map(|l| format!("{l}\n")).collect::<String>();
+    let r = read(&words(&text));
+    assert_eq!(of(&r), of(&m));
+    assert_eq!((r.patch("Part_Opening_1").unwrap().len, r.patch("Part_surface").unwrap().kind), (4, PatchKind::Wall));
+    assert!(r.patch("Part_Opening_1_2").is_some() && r.patch("domain_y+").is_some(), "{:?}", called(&r));
+    // and a name that somebody gave a patch in the file is the one it has
+    let r = read(&text.replace("Part_surface\n", "hull\n"));
+    assert!(r.patch("hull").is_some() && r.patch("Part surface").is_none(), "{:?}", called(&r));
+    // two of one name, as after a patch was split by hand, stay apart
+    let r = read(&text.replace("\"Part Opening 1\"", "\"Part/Opening 1\""));
+    assert!(r.patch("Part_Opening_1").is_some() && r.patch("Part_Opening_1_2").is_some(), "{:?}", called(&r));
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 #[test]
 fn openfoam_compact_lists_and_comments() {
     let dir = std::env::temp_dir().join(format!("fluidcraft_foam_compact_{}", std::process::id()));

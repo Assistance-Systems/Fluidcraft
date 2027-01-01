@@ -112,13 +112,13 @@ pub fn monitor_plot(case: &Case, m: &Monitor, kind: RunKind, samples: &[Sample],
         for n in names {
             let Some(r) = reports.by_name(n) else { continue };
             // in the report's display unit
-            let f = r.shown_factor();
-            let all: Vec<f64> = values.as_ref().and_then(|v| v.of(&r.name)).map(|y| y.iter().map(|v| v / f).collect()).unwrap_or_default();
+            let shown = fluidcraft::case::shown_as(&reports, r);
+            let all: Vec<f64> = values.as_ref().and_then(|v| v.of(&r.name)).map(|y| y.iter().map(|v| shown.of(*v)).collect()).unwrap_or_default();
             let y: Vec<f64> = if all.len() == samples.len() { picked.iter().map(|&i| all[i]).collect() } else { all };
             let xs = if ctx.is_some() && y.len() == x.len() { x.clone() } else { vec![] };
             if let (Some(w), false) = (&m.show_mean, xs.is_empty()) {
                 // its running mean over the window, dashed in its colour
-                let from_all: Vec<f64> = values.as_ref().and_then(|v| v.of(&r.name)).map(|y| y.iter().map(|v| v / f).collect()).unwrap_or_default();
+                let from_all: Vec<f64> = values.as_ref().and_then(|v| v.of(&r.name)).map(|y| y.iter().map(|v| shown.of(*v)).collect()).unwrap_or_default();
                 let mean_all = fluidcraft::reports::running(fluidcraft::reports::SampleStat::Mean, w, samples, &from_all);
                 let mean: Vec<f64> = picked.iter().filter_map(|&i| mean_all.get(i).copied()).collect();
                 let at = out.len();
@@ -128,17 +128,17 @@ pub fn monitor_plot(case: &Case, m: &Monitor, kind: RunKind, samples: &[Sample],
                 let st = style.series.entry(own.clone()).or_default();
                 st.dashed = true;
                 st.colour.get_or_insert(colour);
-                out.push(Series { name: r.name.clone(), x: xs.clone(), y, unit: r.shown_unit() });
-                out.push(Series { name: own, x: xs, y: mean, unit: r.shown_unit() });
+                out.push(Series { name: r.name.clone(), x: xs.clone(), y, unit: shown.unit.clone() });
+                out.push(Series { name: own, x: xs, y: mean, unit: shown.unit });
             } else {
-                out.push(Series { name: r.name.clone(), x: xs, y, unit: r.shown_unit() });
+                out.push(Series { name: r.name.clone(), x: xs, y, unit: shown.unit });
             }
         }
         out
     };
     let mut series: Vec<Series> = series.into_iter().map(thinned).collect();
     series.extend(table_series(case, m));
-    Plot { title: m.name.clone(), x_label: x_label(m.x_axis, kind).into(), y_label: String::new(), series, style }
+    Plot { title: m.name.clone(), x_label: x_label(m.x_axis, kind).into(), y_label: String::new(), series, history: true, style }
 }
 
 /// The column pairs of file tables a plot draws, as series: measured data beside the results. A row with
@@ -201,13 +201,13 @@ pub fn plot_of(s: &Session, name: &str, run: Option<u32>) -> Result<Plot, String
         Some(st) => {
             let ctx = context_for(&s.case.reports, st.ctx, now);
             // the kind of run it was, from the case as it ran
-            Ok(monitor_plot(&s.case, m, st.case.solver.method.run_kind(), &st.samples, ctx.as_ref(), &st.residuals))
+            Ok(monitor_plot(&s.case.as_run(&st.case), m, st.case.solver.method.run_kind(), &st.samples, ctx.as_ref(), &st.residuals))
         }
         None => match s.run.as_ref() {
             Some(r) => Ok(r.progress(|p| {
                 let ctx = context_for(&s.case.reports, p.ctx, now);
                 let kind = plotted_kind(&s.case, !p.samples.is_empty(), p.status.as_ref());
-                monitor_plot(&s.case, m, kind, &p.samples, ctx.as_ref(), &p.residuals)
+                monitor_plot(&s.case_of_run(), m, kind, &p.samples, ctx.as_ref(), &p.residuals)
             })),
             None => Ok(monitor_plot(&s.case, m, s.case.solver.method.run_kind(), &[], now.as_ref(), &[])),
         },

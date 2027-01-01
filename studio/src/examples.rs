@@ -73,17 +73,40 @@ fn read(folder: &Path) -> Option<Example> {
     Some(Example { title, description, folder: folder.to_path_buf(), case_file, preview })
 }
 
-/// Where the user's copy of an example lives: `Documents\FluidCraft examples\<folder name>`.
-pub fn copy_dir(e: &Example) -> PathBuf {
-    let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")).map(PathBuf::from);
-    copy_base(home).join("FluidCraft examples").join(e.folder.file_name().unwrap_or_default())
+/// Where Studio keeps what has no place of its own yet: the user's copies of the examples, and the
+/// results of a case that was never saved. It is their Documents folder, by the name it has in
+/// their language, or their home folder where there is none; never the folder Studio was started in.
+pub fn own_folder() -> Option<PathBuf> {
+    let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")).map(PathBuf::from).filter(|h| h.is_dir())?;
+    let config = std::env::var_os("XDG_CONFIG_HOME").map_or_else(|| home.join(".config"), PathBuf::from);
+    let names = std::fs::read_to_string(config.join("user-dirs.dirs")).unwrap_or_default();
+    Some(documents(&home, &names))
 }
 
-/// The folder that holds "FluidCraft examples": Documents when there is one; else, on a minimal Linux
-/// install, the home folder itself, so the copy survives a reboot; the temporary folder only when
-/// there is no home at all.
-fn copy_base(home: Option<PathBuf>) -> PathBuf {
-    home.map(|h| if h.join("Documents").is_dir() { h.join("Documents") } else { h }).filter(|d| d.is_dir()).unwrap_or_else(std::env::temp_dir)
+/// The Documents folder in `home`, or `home` itself. `names` is where a Linux desktop says what the
+/// user's folders are called: `XDG_DOCUMENTS_DIR="$HOME/Dokumenter"`.
+fn documents(home: &Path, names: &str) -> PathBuf {
+    let named = names.lines().find_map(|l| {
+        let path = l.trim().strip_prefix("XDG_DOCUMENTS_DIR=")?.trim_matches('"');
+        Some(path.strip_prefix("$HOME").map_or_else(|| PathBuf::from(path), |p| home.join(p.trim_matches('/'))))
+    });
+    // (one that is the home folder itself is a folder that was turned off)
+    named.into_iter().filter(|d| d != home).chain([home.join("Documents")]).find(|d| d.is_dir()).unwrap_or_else(|| home.to_path_buf())
+}
+
+/// The folder the user's copies of the examples are in.
+fn copies() -> PathBuf {
+    own_folder().unwrap_or_else(std::env::temp_dir).join("FluidCraft examples")
+}
+
+/// Where the user's copy of an example lives: `Documents\FluidCraft examples\<folder name>`.
+pub fn copy_dir(e: &Example) -> PathBuf {
+    copies().join(e.folder.file_name().unwrap_or_default())
+}
+
+/// What a click on an example does.
+pub fn on_click() -> String {
+    format!("Opens a copy in {}", copies().display())
 }
 
 /// Copy the example to the user's folder, unless a copy is there, and give the case file to open.
@@ -161,15 +184,24 @@ mod tests {
         assert_eq!(search_roots(None, Some("/x".into())), vec![PathBuf::from("/x")]);
     }
 
+    /// A Norwegian desktop has no folder called Documents: the examples were copied to the folder for
+    /// temporary files there, and results went to the folder Studio was started in.
     #[test]
-    fn the_copy_goes_to_documents_else_home_never_to_temp_when_there_is_a_home() {
-        let home = std::env::temp_dir().join(format!("fc-home-{}", std::process::id()));
-        std::fs::create_dir_all(&home).unwrap();
-        assert_eq!(copy_base(Some(home.clone())), home);
+    fn the_documents_folder_is_found_by_the_name_it_has() {
+        let home = std::env::temp_dir().join(format!("fluidcraft-home-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(home.join("Dokumenter")).unwrap();
+        let names = "# written by xdg-user-dirs-update\nXDG_DESKTOP_DIR=\"$HOME/Skrivebord\"\nXDG_DOCUMENTS_DIR=\"$HOME/Dokumenter\"\n";
+        assert_eq!(documents(&home, names), home.join("Dokumenter"));
+        assert_eq!(documents(&home, &format!("XDG_DOCUMENTS_DIR=\"{}\"", home.join("Dokumenter").display())), home.join("Dokumenter"));
+        // no such folder, or none at all: the home folder
+        assert_eq!(documents(&home, ""), home);
+        assert_eq!(documents(&home, "XDG_DOCUMENTS_DIR=\"$HOME/Papers\""), home);
         std::fs::create_dir_all(home.join("Documents")).unwrap();
-        assert_eq!(copy_base(Some(home.clone())), home.join("Documents"));
-        assert_eq!(copy_base(None), std::env::temp_dir());
-        std::fs::remove_dir_all(&home).ok();
+        for names in ["", "XDG_DOCUMENTS_DIR=\"$HOME/\"", "XDG_DOCUMENTS_DIR=\"$HOME/Papers\""] {
+            assert_eq!(documents(&home, names), home.join("Documents"), "{names}");
+        }
+        std::fs::remove_dir_all(&home).unwrap();
     }
 
     #[test]

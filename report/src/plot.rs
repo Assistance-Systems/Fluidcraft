@@ -14,7 +14,7 @@ use fluidcraft_post::raster::Image;
 
 const W: f64 = 760.0;
 const H: f64 = 300.0;
-/// Fraction of the x range at the start left out of the y range (start-up transient).
+/// Fraction of a run's x range at the start left out of the y range (start-up transient).
 pub const SKIP: f64 = 0.1;
 /// Series colours of the light theme: the HTML report's `c0`…`c5`.
 pub const PALETTE: [[u8; 3]; 10] = [
@@ -59,7 +59,20 @@ pub fn ticks(lo: f64, hi: f64, n: usize) -> Vec<f64> {
     }
     let raw = (hi - lo) / n.max(1) as f64;
     let mag = 10f64.powf(raw.log10().floor());
-    let step = [1.0, 2.0, 2.5, 5.0, 10.0].iter().map(|m| m * mag).find(|s| *s >= raw).unwrap_or(10.0 * mag);
+    every([1.0, 2.0, 2.5, 5.0, 10.0].iter().map(|m| m * mag).find(|s| *s >= raw).unwrap_or(10.0 * mag), lo, hi)
+}
+
+/// `ticks` of an axis named `label`: one in degrees goes by parts of a turn, as a compass does (0, 45, 90, not 0, 50, 100).
+pub fn ticks_along(label: &str, lo: f64, hi: f64, n: usize) -> Vec<f64> {
+    let raw = (hi - lo) / n.max(1) as f64;
+    match [10.0, 15.0, 30.0, 45.0, 90.0, 180.0, 360.0].into_iter().find(|step| step * 1.1 >= raw) {
+        Some(step) if label.ends_with("[°]") && raw > 5.0 => every(step, lo, hi),
+        _ => ticks(lo, hi, n),
+    }
+}
+
+/// The whole numbers of `step` from `lo` to `hi`.
+fn every(step: f64, lo: f64, hi: f64) -> Vec<f64> {
     let mut t = (lo / step).ceil() * step;
     let mut v = vec![];
     while t <= hi + step * 1e-9 {
@@ -89,21 +102,29 @@ pub fn log_ticks(lo: f64, hi: f64) -> Vec<f64> {
     v
 }
 
-/// Short label for a tick value.
-pub fn fmt_tick(v: f64) -> String {
-    auto_number(v)
+/// A tick label as an axis writes it: in its number format or, where that is automatic, with as
+/// many digits as tell the tick from the next, `step` away ("0.01125", not "0.0113"). An axis whose
+/// largest number, `most`, is a million or more, or less than a thousandth, has powers of ten all
+/// along it ("1.5e6"). A log axis has them below 0.01 and from 100 000 ("1e-4", "0.01", "1000").
+pub fn tick_label(v: f64, step: f64, most: f64, a: &AxisStyle) -> String {
+    if a.format != NumberFormat::Auto {
+        return a.format.format(v);
+    }
+    if v == 0.0 {
+        return "0".into();
+    }
+    let size = v.abs();
+    // how far off the label may be, and whether it is written out
+    let (off, plain) = if a.log { (1e-4 * size, (0.00999..99999.0).contains(&size)) } else { (0.01 * step, (1e-3..1e6).contains(&most)) };
+    let digits = |n: usize| if plain { format!("{v:.n$}") } else { format!("{v:.n$e}") };
+    (0..=12).map(digits).find(|s| s.parse::<f64>().is_ok_and(|s| (s - v).abs() <= off)).unwrap_or_else(|| auto_number(v))
 }
 
-/// A tick label as an axis writes it: its number format, and powers of ten on a log axis
-/// written short ("1e-4", "0.01", "1000").
-pub fn tick_label(v: f64, a: &AxisStyle) -> String {
-    if a.log && a.format == NumberFormat::Auto {
-        let k = v.log10().round();
-        if (v / 10f64.powf(k) - 1.0).abs() < 1e-9 && !(-2.0..=4.0).contains(&k) {
-            return format!("1e{k}");
-        }
-    }
-    a.format.format(v)
+/// The ticks `at` along an axis, each with its label.
+pub fn labelled(at: Vec<f64>, a: &AxisStyle) -> Vec<(f64, String)> {
+    let most = at.iter().fold(0.0, |m: f64, v| m.max(v.abs()));
+    let step = at.windows(2).next().map_or(0.01 * most, |w| w[1] - w[0]);
+    at.into_iter().map(|v| (v, tick_label(v, step, most, a))).collect()
 }
 
 /// Keep at most about `2 * cols` points: the first, the min and max of each column, the last.
@@ -178,12 +199,14 @@ pub fn drawn(p: &Plot) -> Vec<Drawn> {
         .enumerate()
         .map(|(i, s)| {
             let st = p.style.series_style(&s.name);
+            let own = st.colour.as_deref().and_then(parse_colour);
             Drawn {
                 axis: st.axis.unwrap_or(if s.unit != first { Axis::Second } else { Axis::First }),
                 palette: i,
-                colour: st.colour.as_deref().and_then(parse_colour),
+                colour: own,
                 width: st.width.filter(|w| (0.5..=10.0).contains(w)).unwrap_or(LINE_WIDTH),
-                dashed: st.dashed,
+                // (the eleventh curve has the colour of the first: dashed, nobody takes it for that one)
+                dashed: st.dashed || (own.is_none() && i / PALETTE.len() % 2 == 1),
                 markers: st.markers,
                 visible: st.visible,
             }
@@ -400,8 +423,8 @@ struct Parts {
 
 /// The ranges a plot is drawn over: the horizontal axis's, and each vertical axis's that has a
 /// visible series on it. A range comes from the data in view (the last `window` of the run, or
-/// all of it but its first tenth for a vertical axis, so the start-up does not flatten the rest)
-/// unless the axis is locked.
+/// all of it; a vertical axis leaves out the first tenth of a run's history, so the start-up does
+/// not flatten the rest) unless the axis is locked.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Ranges {
     pub x: (f64, f64),
@@ -431,7 +454,7 @@ pub fn ranges(p: &Plot) -> Ranges {
     // the horizontal range: the data's, the last `window` of it, or what is locked
     let xr = range(shown.iter().flat_map(|&i| pts[i].iter().map(|q| q.0)).filter(|x| !sx.log || *x > 0.0));
     let (mut x0, mut x1) = xr.unwrap_or((0.0, 1.0));
-    let full = sx.window.is_none() && !sx.locked();
+    let full = p.history && sx.window.is_none() && !sx.locked();
     if let Some(win) = sx.window.filter(|w| *w > 0.0 && w.is_finite()) {
         x0 = x0.max(x1 - win);
     }
@@ -443,7 +466,9 @@ pub fn ranges(p: &Plot) -> Ranges {
     }
     // a vertical range for each axis, from the points in the horizontal range; the y range of
     // the whole run leaves out its start-up transient (the first `SKIP` of it), which would
-    // otherwise flatten the part of the run that matters: the curve is clipped instead
+    // otherwise flatten the part of the run that matters: the curve is clipped instead. A plot
+    // of anything but the run has no start-up: the peak of the suction at the nose of a wing
+    // section and the first value of a study are in the first tenth too
     let yrange = |axis: Axis, a: &AxisStyle| -> Option<(f64, f64)> {
         let on: Vec<usize> = shown.iter().copied().filter(|&i| d[i].axis == axis).collect();
         if on.is_empty() {
@@ -487,7 +512,14 @@ fn layout(p: &Plot, w: f64, h: f64, m: Metrics, parts: Parts) -> Figure {
     let pts: Vec<Vec<(f64, f64)>> = p.series.iter().map(points).collect();
     let rg = ranges(p);
     let empty = rg.empty;
-    let (x0, x1) = rg.x;
+    let (mut x0, mut x1) = rg.x;
+    // some room beside the first and the last point of a plot that is not of a run: on the frame
+    // itself their marks are cut in two, and a curve that rises straight from its first point (the
+    // pressure at a nose) cannot be told from the frame
+    if !p.history && !sx.log && !sx.locked() && sx.window.is_none() {
+        let room = 0.02 * (x1 - x0);
+        (x0, x1) = (x0 - room, x1 + room);
+    }
     let (r1, second) = match (rg.first, rg.second) {
         (Some(a), b) => (a, b),
         // everything shown is on the second axis: it is the only one, on the first's side
@@ -497,12 +529,12 @@ fn layout(p: &Plot, w: f64, h: f64, m: Metrics, parts: Parts) -> Figure {
     let only_second = rg.first.is_none() && rg.second.is_some();
     let (style1, style2) = if only_second { (sy2.clone(), sy1.clone()) } else { (sy1.clone(), sy2.clone()) };
     let tick_list = |lo: f64, hi: f64, a: &AxisStyle, n: usize| if a.log { log_ticks(lo, hi) } else { ticks(lo, hi, n) };
-    let t1: Vec<(f64, String)> = tick_list(r1.0, r1.1, &style1, 5).into_iter().map(|t| (t, tick_label(t, &style1))).collect();
-    let t2: Vec<(f64, String)> = second.map(|(lo, hi)| tick_list(lo, hi, &style2, 5).into_iter().map(|t| (t, tick_label(t, &style2))).collect()).unwrap_or_default();
-    let tx: Vec<(f64, String)> = tick_list(x0, x1, &sx, 7).into_iter().map(|t| (t, tick_label(t, &sx))).collect();
+    let t1 = labelled(tick_list(r1.0, r1.1, &style1, 5), &style1);
+    let t2 = second.map(|(lo, hi)| labelled(tick_list(lo, hi, &style2, 5), &style2)).unwrap_or_default();
+    let labelx = axis_label(p, None);
+    let tx = labelled(if sx.log { log_ticks(x0, x1) } else { ticks_along(&labelx, x0, x1, 7) }, &sx);
     let label1 = axis_label(p, Some(if only_second { Axis::Second } else { Axis::First }));
     let label2 = if second.is_some() { axis_label(p, Some(Axis::Second)) } else { String::new() };
-    let labelx = axis_label(p, None);
     let wide = |t: &[(f64, String)]| t.iter().map(|(_, s)| s.chars().count()).max().unwrap_or(1) as f64 * m.cw;
     // the legend: rows of a sample line and the series' name
     let legend: Vec<(String, Paint, f64, bool)> = if shown.len() > 1 {
@@ -656,8 +688,11 @@ pub fn svg(p: &Plot) -> String {
     o += "</svg>";
     if f.legend.len() > 1 {
         o += "<div class=\"legend\">";
-        for (s, paint, _, _) in &f.legend {
-            let (c, _) = class(paint);
+        for (s, paint, _, dashed) in &f.legend {
+            let (mut c, _) = class(paint);
+            if *dashed {
+                c += " da";
+            }
             let own = match paint {
                 Paint::Series(_, Some(rgb)) => format!(" style=\"background:{}\"", fluidcraft_case::plotstyle::colour_hex(*rgb)),
                 _ => String::new(),
@@ -909,7 +944,7 @@ mod tests {
     }
 
     fn plot(series: Vec<Series>) -> Plot {
-        Plot { title: "Forces".into(), x_label: "Physical time [s]".into(), y_label: String::new(), series, style: PlotStyle::default() }
+        Plot { title: "Forces".into(), x_label: "Physical time [s]".into(), y_label: String::new(), series, history: true, style: PlotStyle::default() }
     }
 
     #[test]
@@ -922,7 +957,38 @@ mod tests {
         assert_eq!(log_ticks(1e-4, 2.0), [1e-4, 1e-3, 1e-2, 1e-1, 1.0]);
         assert_eq!(log_ticks(3.0, 60.0), [5.0, 10.0, 20.0, 50.0]);
         let log = AxisStyle { log: true, ..Default::default() };
-        assert_eq!((tick_label(1e-4, &log), tick_label(0.01, &log), tick_label(1000.0, &log)), ("1e-4".to_string(), "0.01".to_string(), "1000".to_string()));
+        let written = |at: &[f64], a: &AxisStyle| labelled(at.to_vec(), a).into_iter().map(|t| t.1).collect::<Vec<_>>();
+        assert_eq!(written(&[2e-5, 1e-4, 0.01, 0.05, 1000.0, 20_000.0, 1e5], &log), ["2e-5", "1e-4", "0.01", "0.05", "1000", "20000", "1e5"]);
+    }
+
+    /// The wind of eight directions has its marks at them, and an angle of a few degrees the same as other axes.
+    #[test]
+    fn an_axis_in_degrees_goes_by_parts_of_a_turn() {
+        let eighths: Vec<f64> = (0..8).map(|i| 45.0 * f64::from(i)).collect();
+        assert_eq!(ticks_along("Wind from [°]", -6.3, 321.3, 7), eighths);
+        assert_eq!(ticks_along("Wind from [°]", 0.0, 360.0, 4), [0.0, 90.0, 180.0, 270.0, 360.0]);
+        assert_eq!(ticks_along("Angle of attack [°]", -30.0, 30.0, 5), [-30.0, -15.0, 0.0, 15.0, 30.0]);
+        for (label, lo, hi) in [("Angle of attack [°]", -5.0, 15.0), ("Speed [m/s]", 0.0, 315.0), ("Temperature [°C]", 0.0, 315.0)] {
+            assert_eq!(ticks_along(label, lo, hi, 7), ticks(lo, hi, 7), "{label}");
+        }
+    }
+
+    /// The numbers along an axis say where they stand, and are all written the same way.
+    #[test]
+    fn a_tick_has_the_digits_that_tell_it_from_the_next() {
+        let written = |lo: f64, hi: f64, n: usize| labelled(ticks(lo, hi, n), &AxisStyle::default()).into_iter().map(|t| t.1).collect::<Vec<_>>();
+        // (four decimals said 0.0113 and 0.0108 here)
+        assert_eq!(written(0.01, 0.01125, 5), ["0.01", "0.01025", "0.0105", "0.01075", "0.011", "0.01125"]);
+        // a pressure close to that of the air: each of them was 1.01e5
+        assert_eq!(written(101_315.0, 101_335.0, 4), ["101315", "101320", "101325", "101330", "101335"]);
+        assert_eq!(written(0.0, 2e5, 4), ["0", "50000", "100000", "150000", "200000"]);
+        assert_eq!(written(0.0, 2e6, 4), ["0", "5e5", "1e6", "1.5e6", "2e6"]);
+        assert_eq!(written(-1e-4, 1.5e-4, 5), ["-1e-4", "-5e-5", "0", "5e-5", "1e-4", "1.5e-4"]);
+        assert_eq!(written(0.0, 0.002, 4), ["0", "0.0005", "0.001", "0.0015", "0.002"]);
+        // an axis of one value, and one with a format of its own
+        assert_eq!(written(3.25, 3.25, 5), ["3.25"]);
+        let two = AxisStyle { format: NumberFormat::Fixed(2), ..Default::default() };
+        assert_eq!(tick_label(0.01125, 0.00025, 0.012, &two), "0.01");
     }
 
     #[test]
@@ -989,6 +1055,17 @@ mod tests {
     }
 
     #[test]
+    fn only_a_run_has_a_start_up_to_leave_out() {
+        // the suction round a wing section: strongest just behind the nose
+        let mut p = plot(vec![series("Pressure coefficient", "", |x| -3.0 * (-20.0 * x).exp())]);
+        let of_the_run = ranges(&p).first.unwrap();
+        assert!(of_the_run.0 > -0.1, "{of_the_run:?}");
+        p.history = false;
+        let along = ranges(&p).first.unwrap();
+        assert!(along.0 < -3.0, "every point is in view: {along:?}");
+    }
+
+    #[test]
     fn locked_ranges_and_log_axes() {
         let mut p = plot(vec![series("Drag force", "N", |t| 100.0 * t)]);
         p.style.y = AxisStyle { min: Some(50.0), max: Some(150.0), ..Default::default() };
@@ -1040,5 +1117,22 @@ mod tests {
         let d = drawn(&plot((0..10).map(|k| series(&format!("Curve {k}"), "N", |t| t)).collect()));
         let colours: Vec<[u8; 3]> = d.iter().map(|x| x.rgb(false)).collect();
         assert!(colours.iter().enumerate().all(|(i, a)| colours.iter().skip(i + 1).all(|b| a != b)), "{colours:?}");
+    }
+
+    #[test]
+    fn a_curve_that_gets_a_colour_again_is_dashed() {
+        // the drag of a car and of its eight surfaces, the side force, and the lift
+        let mut p = plot((0..11).map(|k| series(&format!("Curve {k}"), "N", |t| t)).collect());
+        let dashed = |p: &Plot| drawn(p).iter().map(|d| d.dashed).collect::<Vec<_>>();
+        let last = [vec![false; 10], vec![true]].concat();
+        assert_eq!(dashed(&p), last);
+        assert_eq!(drawn(&p)[10].rgb(false), PALETTE[0]);
+        // its name in the web page has a dashed sample too, and only that one
+        let page = svg(&p);
+        assert_eq!(page.matches("class=\"sw c0 da\"").count(), 1, "{page}");
+        assert_eq!((page.matches(" da\"").count(), page.matches("stroke-dasharray").count()), (1, 1), "{page}");
+        // a colour of its own needs no dashes
+        p.style.series.insert("Curve 10".into(), SeriesStyle { colour: Some("#123456".into()), ..Default::default() });
+        assert_eq!(dashed(&p), vec![false; 11]);
     }
 }

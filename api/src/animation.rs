@@ -13,10 +13,10 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-/// The moments of `run` (the latest run when None) that can be played, oldest first: one per
+/// The moments of `run` ([`Listing::run_of`] when None) that can be played, oldest first: one per
 /// time step, preferring the fields file over a VTU file over a restart file of the same step.
 pub fn history(l: &Listing, run: Option<u32>) -> Vec<SavedState> {
-    let run = run.or_else(|| l.states.iter().filter_map(|s| s.run).max());
+    let run = l.run_of(run);
     let rank = |s: &SavedState| match s.kind {
         StateKind::Fields => 0,
         StateKind::Vtu => 1,
@@ -205,10 +205,17 @@ mod tests {
             runs: vec![],
             states: vec![st(1, 10, StateKind::Restart), st(1, 10, StateKind::Fields), st(1, 20, StateKind::Restart), st(2, 5, StateKind::Fields)],
             mesh: None,
+            meant: Default::default(),
         };
         let h = history(&l, Some(1));
         assert_eq!(h.iter().map(|s| (s.step.unwrap(), s.kind)).collect::<Vec<_>>(), [(10, StateKind::Fields), (20, StateKind::Restart)]);
-        assert_eq!(history(&l, None).len(), 1, "the latest run by default");
+        assert_eq!(history(&l, None).len(), 1, "the folder's newest run by default");
+        // a study's run is newer than the case's own, which is the one that is meant
+        let own = Listing { meant: crate::states::Meant::Run(1), ..l.clone() };
+        assert_eq!(history(&own, None).len(), 2);
+        // and of a case without one, another case's is not
+        let others = Listing { meant: crate::states::Meant::NotOne, ..l.clone() };
+        assert!(history(&others, None).is_empty());
         assert!(history(&l, Some(9)).is_empty());
     }
 

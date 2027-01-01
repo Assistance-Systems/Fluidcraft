@@ -11,6 +11,7 @@ use fluidcraft::case::RunKind;
 use fluidcraft::preflight::Level;
 use fluidcraft_case::units::Dim;
 use serde_json::json;
+use std::path::PathBuf;
 
 /// What the user asked for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -113,7 +114,21 @@ pub fn step_word(kind: RunKind) -> &'static str {
     }
 }
 
+/// Where the solution is that a run can go on from.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum Kept {
+    /// In memory, once a run has ended ([`State::live`]).
+    #[default]
+    InMemory,
+    /// In the newest restart file of this run, in a case opened again: Run starts afresh there, and
+    /// going on from the file makes a new run.
+    OfRun(u32),
+    /// In this restart file (Saved states…).
+    InFile(PathBuf),
+}
+
 /// Where the case's solution stands, for the buttons' words and hover texts.
+#[derive(Clone)]
 pub struct State {
     pub running: bool,
     /// The latest run has ended with its solution in memory.
@@ -130,6 +145,7 @@ pub struct State {
     pub step_size: usize,
     /// The number of the run whose solution it is.
     pub run: u64,
+    pub kept: Kept,
 }
 
 impl State {
@@ -189,19 +205,21 @@ impl State {
     }
 }
 
-/// A run that Run has nothing left to do for: it has met its stopping criterion.
+/// A run that Run or Continue has nothing left to do for: it has met its stopping criterion.
 struct Done {
     /// The criterion's name ("a and b" for criteria that end the run together).
     why: String,
     /// The steps that "Run more" goes on with.
     more: usize,
+    /// The run.
+    st: State,
 }
 
 /// What to do with a run that is done ([`done_dialog`]).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Next {
-    /// Go on for this many steps, whatever the stopping criteria say.
-    More(usize),
+    /// Go on from there for this many steps, whatever the stopping criteria say.
+    More(usize, Kept),
     /// Run the case at this fidelity.
     At(Level),
     /// Run it again from the initial conditions.
@@ -232,10 +250,10 @@ impl SolutionUi {
         self.clear = Some((true, true));
     }
 
-    /// Ask what to do with the run of `st`, which Run cannot go on with: its criterion `why` is
-    /// met already.
-    pub fn ask_next(&mut self, why: &str, st: &State) {
-        self.done = Some(Done { why: why.to_string(), more: more_steps(st) });
+    /// Ask what to do with the run of `st`, which Run or Continue cannot go on with: its criterion
+    /// `why` is met already.
+    pub fn ask_next(&mut self, why: &str, st: State) {
+        self.done = Some(Done { why: why.to_string(), more: more_steps(&st), st });
     }
 
     /// One of the dialogs is open: it has the keys.
@@ -255,28 +273,32 @@ fn more_steps(st: &State) -> usize {
     n / unit * unit
 }
 
-/// The advisor's rule for a finished run whose forces still change: "Run longer", it says.
-pub const RUN_LONGER: &str = "bp.convergence.settled";
+/// The advisor's rules for a finished run that has not come to rest: its forces still change, or its
+/// residuals have not fallen far enough. To run it longer helps with both.
+pub const RUN_LONGER: [&str; 2] = ["bp.convergence.settled", "bp.convergence.residuals"];
 
 /// The button beside the advice to run longer: it goes on with the finished run, whatever the
-/// criterion that ended it says. Returns for how many steps, once pressed; there is none when Run
-/// would not go on from this solution.
+/// criterion that ended it says. Returns for how many steps, once pressed; there is none when there
+/// is no solution to go on from.
 pub fn longer_button(ui: &mut egui::Ui, st: &State) -> Option<usize> {
-    if st.running || !st.goes_on() {
+    let from_file = st.kept != Kept::InMemory;
+    if st.running || !(st.goes_on() || from_file) {
         return None;
     }
     let n = more_steps(st);
-    let tip = format!("Go on from {} {}, whatever the stopping criteria say", st.what, st.step);
+    let tip =
+        format!("Go on from {} {}{}, whatever the stopping criteria say", st.what, st.step, if from_file { format!(" of run {}, as a new run", st.run) } else { String::new() });
     ui.button(format!("Run {n} more {}", st.words(n))).on_hover_text(tip).clicked().then_some(n)
 }
 
-/// The question what to do with a finished run while it is open: Run was pressed, and its
-/// stopping criterion is met. `finer` is the next fidelity up with what it costs, when the case
+/// The question what to do with a finished run while it is open: Run or Continue was pressed, and
+/// its stopping criterion is met. `finer` is the next fidelity up with what it costs, when the case
 /// has one. Returns what was picked.
-pub fn done_dialog(ctx: &egui::Context, sol: &mut SolutionUi, st: &State, finer: Option<(Level, String)>) -> Option<Next> {
+pub fn done_dialog(ctx: &egui::Context, sol: &mut SolutionUi, finer: Option<(Level, String)>) -> Option<Next> {
     let done = sol.done.as_mut()?;
+    let st = &done.st;
     let (mut picked, mut cancel) = (None, false);
-    let m = crate::modal::new("run is finished").show(ctx, |ui| {
+    let m = crate::modal::new(ctx, "run is finished").show(ctx, |ui| {
         ui.set_width(520.0);
         ui.heading(format!("Run {} is finished", st.run));
         ui.add_space(4.0);
@@ -292,10 +314,11 @@ pub fn done_dialog(ctx: &egui::Context, sol: &mut SolutionUi, st: &State, finer:
                 ui.end_row();
             }
             if button(ui, format!("Run {} more {}", done.more, st.words(done.more))) {
-                picked = Some(Next::More(done.more));
+                picked = Some(Next::More(done.more, st.kept.clone()));
             }
             ui.horizontal(|ui| {
-                ui.label("Go on from here, whatever the criterion says. How many:");
+                let new = if st.kept == Kept::InMemory { "" } else { ", as a new run" };
+                ui.label(format!("Go on from here{new}, whatever the criterion says. How many:"));
                 ui.add(egui::DragValue::new(&mut done.more).range(1..=1_000_000).speed(5));
             });
             ui.end_row();
@@ -321,7 +344,7 @@ pub fn done_dialog(ctx: &egui::Context, sol: &mut SolutionUi, st: &State, finer:
 pub fn clear_dialog(ctx: &egui::Context, sol: &mut SolutionUi, run: u64) -> Option<(bool, bool)> {
     let (mut fields, mut history) = sol.clear?;
     let mut answer = None;
-    let m = crate::modal::new("clear solution").show(ctx, |ui| {
+    let m = crate::modal::new(ctx, "clear solution").show(ctx, |ui| {
         ui.set_width(420.0);
         ui.heading("Clear solution");
         ui.add_space(4.0);
@@ -396,7 +419,7 @@ mod tests {
     }
 
     fn state(live: bool, outdated: Option<&str>) -> State {
-        State { running: false, live, outdated: outdated.map(String::from), step: 40, what: "iteration", blocker: None, step_size: 5, run: 2 }
+        State { running: false, live, outdated: outdated.map(String::from), step: 40, what: "iteration", blocker: None, step_size: 5, run: 2, kept: Kept::InMemory }
     }
 
     #[test]
@@ -422,36 +445,38 @@ mod tests {
 
     #[test]
     fn the_question_about_a_finished_run_offers_a_finer_one() {
-        let texts = |finer: Option<(Level, String)>| {
-            let st = State { step: 250, ..state(true, None) };
+        let texts = |kept: Kept, finer: Option<(Level, String)>| {
             let mut sol = SolutionUi::default();
-            sol.ask_next("Drag coefficient converged", &st);
+            sol.ask_next("Drag coefficient converged", State { step: 250, live: kept == Kept::InMemory, kept, ..state(true, None) });
             assert!(sol.asking());
             let ctx = egui::Context::default();
             let mut out = String::new();
             for _ in 0..3 {
                 let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 700.0))), ..Default::default() };
-                let mut shown = ctx.run_ui(input, |ui| assert_eq!(done_dialog(ui.ctx(), &mut sol, &st, finer.clone()), None));
+                let mut shown = ctx.run_ui(input, |ui| assert_eq!(done_dialog(ui.ctx(), &mut sol, finer.clone()), None));
                 out = texts(&std::mem::take(&mut shown.shapes));
                 shown.drop_without_applying_deltas();
             }
             assert!(sol.asking(), "it stays until it is answered");
             out
         };
-        let t = texts(Some((Level::Standard, "about 160 k cells, 2 to 16 min on the CPU".into())));
+        let t = texts(Kept::InMemory, Some((Level::Standard, "about 160 k cells, 2 to 16 min on the CPU".into())));
         for want in
             ["Run 2 is finished", "\"Drag coefficient converged\" at iteration 250", "Run at Standard", "2 to 16 min on the CPU", "Run 200 more iterations", "Start over", "Cancel"]
         {
             assert!(t.contains(want), "{want}: {t}");
         }
-        assert!(!texts(None).contains("Run at"));
+        assert!(!texts(Kept::InMemory, None).contains("Run at") && !t.contains("new run,"), "{t}");
+        // from a restart file it is another run
+        assert!(texts(Kept::OfRun(2), None).contains("Go on from here, as a new run, whatever the criterion says"));
     }
 
-    /// The advice to run longer has the button that does it, where Run would go on from the solution.
+    /// The advice to run longer has the button that does it, where there is a solution to go on from: in
+    /// memory, or in the restart file of a case opened again.
     #[test]
     fn the_advice_to_run_longer_has_its_button() {
-        let advice = fluidcraft_advisor::plain(RUN_LONGER).expect("a rule of the advisor");
-        assert!(advice.ends_with("Run longer."), "{advice}");
+        let advice = RUN_LONGER.map(|r| fluidcraft_advisor::plain(r).expect("a rule of the advisor"));
+        assert!(advice[0].ends_with("Run longer.") && advice[1].contains("may not be finished"), "{advice:?}");
         let shown = |st: State| {
             let ctx = egui::Context::default();
             let mut shown = ctx.run_ui(egui::RawInput::default(), |ui| assert_eq!(longer_button(ui, &st), None));
@@ -461,6 +486,7 @@ mod tests {
         };
         assert_eq!(shown(state(true, None)), "Run 200 more iterations");
         assert_eq!(shown(State { step: 5160, what: "step", ..state(true, None) }), "Run 1000 more steps");
+        assert_eq!(shown(State { kept: Kept::OfRun(2), ..state(false, None) }), "Run 200 more iterations");
         for st in [State { running: true, ..state(true, None) }, state(true, Some("the mesh changed since run 2 started")), state(false, None)] {
             assert_eq!(shown(st), "");
         }

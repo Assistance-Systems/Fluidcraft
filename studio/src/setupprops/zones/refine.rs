@@ -52,12 +52,12 @@ impl Panel<'_> {
         matches!(self.c.meshes.by_name(&self.c.solver.mesh).map(|m| &m.kind), Some(MeshKind::Polyhedral { source: PolySource::Automated { .. } }))
     }
 
-    /// The base size of the solver's automated mesh, m: yours, else a quarter of the part's
-    /// largest extent as the mesh works it out; `None` before there is a part.
+    /// The base size of the solver's automated mesh, m: yours, else what its fidelity makes of the
+    /// part's largest extent, as the mesh works it out; `None` before there is a part.
     fn mesh_base(&self) -> Option<f64> {
         match self.c.meshes.by_name(&self.c.solver.mesh).map(|m| &m.kind) {
             Some(MeshKind::Polyhedral { source: PolySource::Automated { base_size, .. } }) if *base_size > 0.0 => Some(*base_size),
-            Some(MeshKind::Polyhedral { source: PolySource::Automated { .. } }) => self.size.map(|s| s[0].max(s[1]).max(s[2]) / 4.0),
+            Some(MeshKind::Polyhedral { source: PolySource::Automated { controls, .. } }) => self.size.map(|s| controls.level.base_size(s[0].max(s[1]).max(s[2]))),
             _ => None,
         }
     }

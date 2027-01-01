@@ -36,9 +36,12 @@ pub(crate) fn rules(f: &Facts, v: &mut Vec<Issue>) {
     let node = NodePath::new(&["physics", &x.physics, "broadband_noise"]);
     if f.solver == SolverKind::Lbm {
         v.push(
-            Issue::warning(node, "the lattice Boltzmann method computes the flow alone: the broadband noise sources are worked out by the finite-volume method from its RANS turbulence")
-                .rule("bp.broadband.ignored_by_lbm")
-                .fix("Use the finite-volume method", "solver.set", json!({"method": {"method": "fv_rans", "time": "steady", "turbulence": "k_omega_sst"}})),
+            Issue::warning(
+                node,
+                "the lattice Boltzmann method computes the flow alone: the broadband noise sources are worked out by the finite-volume method from its RANS turbulence",
+            )
+            .rule("bp.broadband.ignored_by_lbm")
+            .fix("Use the finite-volume method", "solver.set", json!({"method": {"method": "fv_rans", "time": "steady"}})),
         );
         return;
     }

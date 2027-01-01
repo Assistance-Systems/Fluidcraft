@@ -187,6 +187,32 @@ fn a_lattice_run_goes_on_with_its_solution() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+/// A stop can come while a run is on its way to its end, or writes its files there: it has nothing
+/// left to stop then, and the run keeps its solution.
+#[test]
+fn a_stop_that_comes_as_a_run_ends_leaves_its_solution() {
+    let dir = std::env::temp_dir().join(format!("fluidcraft-solution-late-stop-{}", std::process::id()));
+    for lattice in [false, true] {
+        let mut s = steady_ball(&dir, 1_000_000);
+        if lattice {
+            execute(&mut s, "solver.set", json!({"method": {"method": "lbm", "collision": "trt", "gpu": false}})).unwrap();
+            execute(&mut s, "case.set", json!({"cells": 8, "flow_throughs": 1000, "device": "cpu"})).unwrap();
+        }
+        execute(&mut s, "run.start", json!({})).unwrap();
+        while execute(&mut s, "run.status", json!({"wait_s": 1})).unwrap().json["step"].as_u64().unwrap_or(0) == 0 {}
+        // the first ends the run, and the second is there before the run has come to its end
+        let run = s.run.as_ref().unwrap();
+        (0..2).for_each(|_| run.request(fluidcraft_api::run::RunRequest::Stop));
+        let st = until_end(&mut s);
+        let n = st["step"].as_u64().unwrap();
+        assert!(st["state"] == "stopped" && n > 0, "{st}");
+        let r = execute(&mut s, "run.step", json!({"n": 2})).unwrap().json;
+        assert_eq!((&r["initialized"], r["from_step"].as_u64()), (&json!(false), Some(n)), "{r}");
+        assert_eq!(until_end(&mut s)["step"].as_u64(), Some(n + 2));
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 /// Clear solution: the flow goes with its history, so the next run starts afresh as a new run,
 /// and the run's folder stays; the history alone goes and the run goes on with its flow.
 #[test]

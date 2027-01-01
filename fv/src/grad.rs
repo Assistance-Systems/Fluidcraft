@@ -1,7 +1,8 @@
 //! Cell gradients.
 //!
 //! * [`least_squares`]: weighted least squares over the face neighbours (and boundary face
-//!   values). Exact for linear fields on any mesh, including warped faces; the default.
+//!   values). Exact for linear fields on any mesh, including warped faces; the default. (In the cells of
+//!   crushed layers it is made from what stands on the faces instead.)
 //! * [`green_gauss`]: Σ φ_f S_f / V with linearly interpolated face values. Cheap, but only
 //!   first-order on skewed meshes.
 
@@ -16,17 +17,20 @@ pub fn least_squares(m: &FvMesh, phi: &ScalarField) -> Vec<V3> {
     let ni = m.n_internal();
     let (own, nb) = (m.mesh.owner(), m.mesh.neighbour());
     let fac = factors(m, phi);
-    crate::team::map(m.n_cells(), crate::par::MIN_LEN, |c| {
-        fit_with(m, &fac, c, |f, _| {
-            if f >= ni {
-                phi.boundary[f - ni] - phi.cells[c]
-            } else if own[f] == c {
-                phi.cells[nb[f]] - phi.cells[c]
-            } else {
-                phi.cells[own[f]] - phi.cells[c]
-            }
-        })
-    })
+    let dphi = |c: usize, f: usize| {
+        if f >= ni {
+            phi.boundary[f - ni] - phi.cells[c]
+        } else if own[f] == c {
+            phi.cells[nb[f]] - phi.cells[c]
+        } else {
+            phi.cells[own[f]] - phi.cells[c]
+        }
+    };
+    let mut g = crate::team::map(m.n_cells(), crate::par::MIN_LEN, |c| fit_with(m, &fac, c, |f, _| dphi(c, f)));
+    for k in &fac.by_faces {
+        g[k.cell] = k.gradient(|f, _| dphi(k.cell, f));
+    }
+    g
 }
 
 /// [`least_squares`] of three fields with the same empty patches (the velocity components) in
@@ -56,6 +60,11 @@ pub fn least_squares3(m: &FvMesh, phi: [&ScalarField; 3]) -> [Vec<V3>; 3] {
         b.push(y);
         d.push(z);
     }
+    for k in &fac.by_faces {
+        for (g, p) in [&mut a, &mut b, &mut d].into_iter().zip(phi) {
+            g[k.cell] = k.gradient(|f, _| at(p, k.cell, f));
+        }
+    }
     [a, b, d]
 }
 
@@ -75,6 +84,25 @@ pub(crate) struct Factors {
     /// Per face `w·delta` with `w = 1/|delta|²` (its negative for the neighbour, which is the
     /// same to the bit: a sign flips exactly).
     wd: std::sync::Arc<Vec<V3>>,
+    /// The cells of crushed stacks, whose gradient is made another way ([`by_faces`]).
+    by_faces: Vec<ByFaces>,
+}
+
+/// A cell whose gradient is `Σ v Δφ` over its faces with these vectors `v` (see [`by_faces`]).
+struct ByFaces {
+    cell: usize,
+    /// Each face with the vector from the cell's centre to its other side and `v`.
+    faces: Vec<(usize, V3, V3)>,
+}
+
+impl ByFaces {
+    /// The gradient from the differences `dphi(f, d)` across the faces.
+    fn gradient(&self, dphi: impl Fn(usize, V3) -> f64) -> V3 {
+        self.faces.iter().fold([0.0; 3], |g, &(f, d, v)| {
+            let x = dphi(f, d);
+            [g[0] + v[0] * x, g[1] + v[1] * x, g[2] + v[2] * x]
+        })
+    }
 }
 
 /// What [`FvMesh`] keeps for the least-squares gradients.
@@ -110,7 +138,8 @@ fn factors_of(m: &FvMesh, empty: Vec<bool>) -> std::sync::Arc<Factors> {
         })
         .clone();
     let (inv, det) = (0..m.n_cells()).into_par_iter().with_min_len(crate::par::MIN_LEN).map(|c| factored(m, &empty, c).unwrap_or(([[0.0; 3]; 3], 0.0))).unzip();
-    let f = std::sync::Arc::new(Factors { empty, inv, det, wd });
+    let by_faces = m.crushed().cells.iter().filter_map(|k| by_faces(m, &empty, k.cell)).collect();
+    let f = std::sync::Arc::new(Factors { empty, inv, det, wd, by_faces });
     // a few patterns at most (velocity, pressure and scalars share most); fields that keep
     // changing their empty patches would otherwise grow it without end
     if cache.factors.len() >= 8 {
@@ -118,6 +147,53 @@ fn factors_of(m: &FvMesh, empty: Vec<bool>) -> std::sync::Arc<Factors> {
     }
     cache.factors.push(f.clone());
     f
+}
+
+/// The gradient of the cell `c` of a crushed stack ([`FvMesh::crushed`]) from what stands on its faces (Gauss):
+/// `Σ φ_f S_f / V`, with a value on each face that lies between the two cells' by the distance to it.
+/// `None` where a rotational period turns the values of the cell across, which `periodic` adds to the plain fit.
+///
+/// The least-squares fit takes the difference to every neighbour as if it stood on a whole side of the cell.
+/// Two things went wrong with that in such a stack. Where the wall folds, the cells beside a thin one lie many
+/// times its height out of its plane, and the steep slope across it went on for the whole way to them: a pressure
+/// that changed by 400 m²/s² through a stack had a slope of 10⁶ m/s² along the wall, where 10³ was right. And where
+/// the wall ends in a strip narrower than the cells beside it, as the snapped wall does at the square edge of a
+/// plate, the way to the next cell is many times the strip's width: a low pressure on the strip drove water of
+/// 0.6 m/s past it at 2.7 m/s, and at 1.5 m/s with this gradient. (Neighbours laid into the plane of the layers help
+/// against the first and make the second run away.) The force on a cell is what stands on its faces, each with the area it has.
+///
+/// The price is that a field that is linear in space gets a slope that is off where the middle of a face is off the
+/// line between the two centres: the cells of a crushed stack at a fold, or beside a thicker one, are of first order.
+fn by_faces(m: &FvMesh, empty: &[bool], c: usize) -> Option<ByFaces> {
+    let (own, sf, ni) = (m.mesh.owner(), m.mesh.face_areas(), m.n_internal());
+    let volume = m.mesh.cell_volumes()[c];
+    let mut faces = vec![];
+    for &f in m.mesh.cell_faces(c) {
+        if f < ni && m.rotation(f).is_some() {
+            return None;
+        }
+        // (an empty face has the cell's own value)
+        let FaceD::To(d) = face_d(m, empty, c, f) else { continue };
+        // how far the value on the face is on the way to the one beyond it
+        let (out, way) = match own[f] == c {
+            true if f < ni => (1.0, 1.0 - m.weight[f]),
+            true => (1.0, 1.0),
+            false => (-1.0, m.weight[f]),
+        };
+        faces.push((f, d, sf[f].map(|s| out * way * s / volume)));
+    }
+    Some(ByFaces { cell: c, faces })
+}
+
+/// The cells whose gradient [`least_squares`] makes from what stands on their faces ([`by_faces`]), for a field that is
+/// empty on the patches `empty`: each with the vector `v` of every one of its faces, in their order. For the graphics card.
+#[cfg(feature = "gpu")]
+pub(crate) fn cells_by_faces(m: &FvMesh, empty: &[bool]) -> Vec<(usize, Vec<V3>)> {
+    let of_faces = |k: ByFaces| {
+        let v = |f: &usize| k.faces.iter().find(|(g, ..)| g == f).map_or([0.0; 3], |&(.., v)| v);
+        (k.cell, m.mesh.cell_faces(k.cell).iter().map(v).collect())
+    };
+    m.crushed().cells.iter().filter_map(|k| by_faces(m, empty, k.cell)).map(of_faces).collect()
 }
 
 /// The cofactors and the determinant of the least-squares matrix of cell `c` for a field that is empty on
@@ -285,7 +361,7 @@ fn apply(inv: &[[f64; 3]; 3], det: f64, b: [f64; 3]) -> V3 {
 pub(crate) fn least_squares_at(m: &FvMesh, phi: &ScalarField, c: usize) -> V3 {
     let ni = m.n_internal();
     let (own, nb) = (m.mesh.owner(), m.mesh.neighbour());
-    fit(m, phi, c, |f, _| {
+    let dphi = |f: usize, _: V3| {
         if f >= ni {
             phi.boundary[f - ni] - phi.cells[c]
         } else if own[f] == c {
@@ -293,7 +369,12 @@ pub(crate) fn least_squares_at(m: &FvMesh, phi: &ScalarField, c: usize) -> V3 {
         } else {
             phi.cells[own[f]] - phi.cells[c]
         }
-    })
+    };
+    let empty = || phi.bcs.iter().map(|b| *b == Bc::Empty).collect::<Vec<bool>>();
+    match m.crushed().holds(c).then(|| by_faces(m, &empty(), c)).flatten() {
+        Some(k) => k.gradient(dphi),
+        None => fit(m, phi, c, dphi),
+    }
 }
 
 /// The cell vectors that [`least_squares`] gives for a field with the gradient `face[f]` on every
@@ -303,11 +384,17 @@ pub(crate) fn least_squares_at(m: &FvMesh, phi: &ScalarField, c: usize) -> V3 {
 pub(crate) fn least_squares_of_faces(m: &FvMesh, phi: &ScalarField, face: &[V3]) -> Vec<V3> {
     let own = m.mesh.owner();
     let fac = factors(m, phi);
-    crate::team::map(m.n_cells(), crate::par::MIN_LEN, |c| fit_with(m, &fac, c, |f, d| dot(if own[f] == c { face[f] } else { m.from_owner(f, face[f]) }, d)))
+    let across = |c: usize, f: usize, d: V3| dot(if own[f] == c { face[f] } else { m.from_owner(f, face[f]) }, d);
+    let mut g = crate::team::map(m.n_cells(), crate::par::MIN_LEN, |c| fit_with(m, &fac, c, |f, d| across(c, f, d)));
+    for k in &fac.by_faces {
+        g[k.cell] = k.gradient(|f, d| across(k.cell, f, d));
+    }
+    g
 }
 
-/// The gradient of [`least_squares`] with the difference across every face, from its owner to the other side (`phi` on
-/// the two sides, the boundary value on the boundary), changed by `change(f, difference)` first.
+/// The least-squares fit of [`least_squares`] with the difference across every face, from its owner to the other side (`phi` on
+/// the two sides, the boundary value on the boundary), changed by `change(f, difference)` first. (The cells of crushed layers
+/// are fitted as all others here.)
 pub(crate) fn least_squares_with(m: &FvMesh, phi: &ScalarField, change: impl Fn(usize, f64) -> f64 + Sync) -> Vec<V3> {
     let ni = m.n_internal();
     let (own, nb) = (m.mesh.owner(), m.mesh.neighbour());
@@ -478,7 +565,7 @@ const OWN_SHARE: f64 = 0.4;
 
 /// The cells that overreach (see [`FvMesh::overreaching`]), `None` where there are none.
 ///
-/// The least-squares gradient of a cell is `Σ v_j (φ_j − φ)` over its faces, so at a face a way `x` from
+/// The gradient of a cell is `Σ v_j (φ_j − φ)` over its faces, so at a face a way `x` from
 /// its centre the cell's value goes on to `φ + Σ s_j (φ_j − φ)` with `s_j = v_j·x`: `s_j` is how many times
 /// over the value of neighbour `j` counts there, and `1 − Σ s_j` how much of its own value the cell sends on.
 /// A cell overreaches where a neighbour counts more than once over, or where it sends on less than
@@ -491,18 +578,24 @@ const OWN_SHARE: f64 = 0.4;
 pub(crate) fn overreaching_cells(m: &FvMesh) -> Option<Vec<bool>> {
     let empty: Vec<bool> = m.mesh.patches().iter().map(|p| p.kind == PatchKind::Empty).collect();
     let (cc, ni) = (m.mesh.cell_centres(), m.n_internal());
+    let too_far = |shares: &mut dyn Iterator<Item = f64>| {
+        let (most, sum) = shares.fold((0.0f64, 0.0), |(most, sum), s| (most.max(s.abs()), sum + s));
+        most > 1.0 || 1.0 - sum < OWN_SHARE
+    };
     let over = crate::team::map(m.n_cells(), crate::par::MIN_LEN, |c| {
-        let Some((inv, det)) = factored(m, &empty, c) else { return false };
         let faces = m.mesh.cell_faces(c);
-        faces.iter().filter(|f| **f < ni).any(|&f| {
+        let mut ways = faces.iter().filter(|f| **f < ni).map(|&f| sub(m.mesh.face_centre_seen_by(f, c), cc[c]));
+        if let Some(k) = m.crushed().holds(c).then(|| by_faces(m, &empty, c)).flatten() {
+            return ways.any(|x| too_far(&mut k.faces.iter().map(|(.., v)| dot(*v, x))));
+        }
+        let Some((inv, det)) = factored(m, &empty, c) else { return false };
+        ways.any(|x| {
             // v_j·x = w_j d_j·(A⁻¹ x) with w_j = 1/|d_j|², as the matrix A is symmetric
-            let q = apply(&inv, det, sub(m.mesh.face_centre_seen_by(f, c), cc[c]));
-            let shares = faces.iter().map(|&j| match face_d(m, &empty, c, j) {
+            let q = apply(&inv, det, x);
+            too_far(&mut faces.iter().map(|&j| match face_d(m, &empty, c, j) {
                 FaceD::To(d) => dot(d, q) / dot(d, d),
                 FaceD::Empty(..) => 0.0,
-            });
-            let (most, sum) = shares.fold((0.0f64, 0.0), |(most, sum), s| (most.max(s.abs()), sum + s));
-            most > 1.0 || 1.0 - sum < OWN_SHARE
+            }))
         })
     });
     over.contains(&true).then_some(over)
@@ -513,7 +606,7 @@ pub(crate) fn overreaching_cells(m: &FvMesh) -> Option<Vec<bool>> {
 /// [`FvMesh::mismatch`]).
 ///
 /// The velocity of a cell counts at its face `f` with the share `a_f = w_f S_f` of the face's area, and the pressure beyond the
-/// face counts in the cell's gradient with the coefficient `g_f` of the least-squares fit. Where `g_f = a_f / V` the two answer
+/// face counts in the cell's gradient ([`least_squares`]) with the coefficient `g_f`. Where `g_f = a_f / V` the two answer
 /// each other, and the pressure that closes the flow only ever takes energy from what does not fit (Felten and Lund, J. Comput.
 /// Phys. 215, 2006, 465). Where they do not, some patterns `y` of pressure differences give energy: the
 /// least of `(Σ a_f y_f)·(Σ g_f y_f)` is below zero. With what a difference does through its face, `K_f = |S|²/(2 S·d)`, as
@@ -528,26 +621,43 @@ pub(crate) fn mismatch(m: &FvMesh) -> Vec<f64> {
     let (own, ni) = (m.mesh.owner(), m.n_internal());
     let geometry = m.diffusion();
     crate::team::map(m.n_cells(), crate::par::MIN_LEN, |c| {
-        // the pressure on a wall is the cell's own and what its gradient adds along the wall
+        // the pressure on a wall is the cell's own and what its gradient adds along the wall: with the part `n` of the way
+        // to the wall that goes straight at it, the difference there is `g·(d − n)`
+        let straight = |f: usize, d: V3| {
+            let s = m.mesh.face_areas()[f];
+            s.map(|x| dot(d, s) / dot(s, s) * x)
+        };
+        let crushed = m.crushed().holds(c).then(|| by_faces(m, &empty, c)).flatten();
         let mut a = [[0.0f64; 3]; 3];
+        (0..3).for_each(|i| a[i][i] = if crushed.is_some() { 1.0 } else { 0.0 });
         let mut add = |w: f64, x: V3, y: V3| (0..3).for_each(|i| (0..3).for_each(|j| a[i][j] += w * x[i] * y[j]));
-        for &f in m.mesh.cell_faces(c) {
-            match face_d(m, &empty, c, f) {
-                FaceD::Empty(n, _) => add(1.0, n, n),
-                FaceD::To(d) if f < ni => add(1.0 / dot(d, d), d, d),
-                FaceD::To(d) => {
-                    let s = m.mesh.face_areas()[f];
-                    let k = dot(d, s) / dot(s, s);
-                    add(1.0 / dot(d, d), d, s.map(|x| k * x));
+        // the faces inside the mesh, each with the vector the difference across it counts with
+        let mut across: Vec<(usize, V3)> = vec![];
+        if let Some(k) = &crushed {
+            for &(f, d, v) in &k.faces {
+                if f < ni {
+                    across.push((f, v));
+                } else {
+                    add(-1.0, v, sub(d, straight(f, d)));
+                }
+            }
+        } else {
+            for &f in m.mesh.cell_faces(c) {
+                match face_d(m, &empty, c, f) {
+                    FaceD::Empty(n, _) => add(1.0, n, n),
+                    FaceD::To(d) if f < ni => {
+                        add(1.0 / dot(d, d), d, d);
+                        across.push((f, d.map(|x| x / dot(d, d))));
+                    }
+                    FaceD::To(d) => add(1.0 / dot(d, d), d, straight(f, d)),
                 }
             }
         }
         let Some((inv, det)) = factor3(a) else { return 0.0 };
         let (mut aa, mut gg, mut ag) = (0.0, 0.0, 0.0);
-        for &f in m.mesh.cell_faces(c).iter().filter(|f| **f < ni) {
-            let FaceD::To(d) = face_d(m, &empty, c, f) else { continue };
+        for (f, v) in across {
             let share = if own[f] == c { m.weight[f] } else { m.weight[f] - 1.0 };
-            let (g, s) = (apply(&inv, det, d.map(|x| x / dot(d, d))), m.area_seen_by(f, c).map(|x| share * x));
+            let (g, s) = (apply(&inv, det, v), m.area_seen_by(f, c).map(|x| share * x));
             let k = 0.5 * geometry[f][0] / geometry[f][1];
             aa += dot(s, s) / k;
             gg += dot(g, g) / k;
@@ -603,4 +713,56 @@ pub(crate) fn barth_jespersen_among(m: &FvMesh, phi: &ScalarField, g: V3, c: usi
         psi = psi.min(r.min(1.0));
     }
     [g[0] * psi, g[1] * psi, g[2] * psi]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fluidcraft_mesh::block::BlockMesh;
+
+    /// The gradient of one field, of three at once, of one cell and of given differences is the same, in the
+    /// cells of a crushed stack on a wall that folds too, where it is made another way than elsewhere.
+    #[test]
+    fn every_way_to_a_least_squares_gradient_gives_the_same_over_a_fold() {
+        // 8 x 4 cells, of which the lowest row is 0.1 mm high, on a floor with a ridge in the middle
+        let mut m = FvMesh::new(BlockMesh::new_2d(8, 4, [0.0, 0.0], [2.0, 1.0], 0.1).build().unwrap());
+        let points = m.mesh.points().iter().map(|&[x, y, z]| {
+            let y = if (y - 0.25).abs() < 1e-9 { 1e-4 } else { y };
+            [x, y + 0.4 * (1.0 - (x - 1.0).abs()) * (1.0 - y), z]
+        });
+        let points = points.collect();
+        m.set_points(points);
+        let mut phi = ScalarField::uniform(&m, "phi", 0.0, Bc::ZeroGradient);
+        for (v, x) in phi.cells.iter_mut().zip(m.mesh.cell_centres()) {
+            *v = (3.0 * x[0]).sin() + 1e3 * x[1];
+        }
+        phi.update_boundary(&m, None);
+        let fac = factors(&m, &phi);
+        assert!(m.crushed().cells.len() == 8 && fac.by_faces.len() == 8, "{} of {} cells", fac.by_faces.len(), m.crushed().cells.len());
+
+        let g = least_squares(&m, &phi);
+        let close = |a: V3, b: V3| (0..3).all(|i| (a[i] - b[i]).abs() <= 1e-9 * (norm(b) + 1.0));
+        for h in least_squares3(&m, [&phi; 3]) {
+            assert!(h.iter().zip(&g).all(|(a, b)| close(*a, *b)));
+        }
+        assert!((0..m.n_cells()).all(|c| close(least_squares_at(&m, &phi, c), g[c])));
+        // the differences of a linear field across the faces, given as its gradient there
+        let slope = [2.0, -7.0, 0.0];
+        for (v, x) in phi.cells.iter_mut().zip(m.mesh.cell_centres()) {
+            *v = dot(slope, *x);
+        }
+        for (f, v) in phi.boundary.iter_mut().enumerate() {
+            let f = f + m.n_internal();
+            *v = phi.cells[m.mesh.owner()[f]] + dot(slope, m.delta[f]);
+        }
+        let of_faces = least_squares_of_faces(&m, &phi, &vec![slope; m.mesh.n_faces()]);
+        let linear = least_squares(&m, &phi);
+        assert!(of_faces.iter().zip(&linear).all(|(a, b)| close(*a, *b)));
+        // exact away from the stack, and off by no more than the slope itself in it
+        for (c, g) in linear.iter().enumerate() {
+            let off = norm(sub(*g, slope)) / norm(slope);
+            println!("cell {c}: {g:.3?}, off by {off:.1e}");
+            assert!(off < if m.crushed().holds(c) { 0.6 } else { 1e-9 }, "cell {c}: {g:?}");
+        }
+    }
 }

@@ -3,10 +3,10 @@
 //! wind from each direction on the case turned on a [`Turntable`], measured at the same places on the ground, and
 //! what it is like to be there when the winds of all the directions are put together.
 
-use crate::case::Case;
+use crate::case::{Case, Scene, SceneKind};
 use crate::geometry::{Grid, Shape, V3};
-use crate::parts::PartSource;
 use crate::turntable::Turntable;
+use fluidcraft_case::scene::{ColorBy, ColorScaleSpec, Displayer, FieldRef, FieldScene, RangeSpec, Shape as Drawn, View};
 use fluidcraft_case::setup::turned_by;
 use fluidcraft_case::wind::WindProfile;
 use fluidcraft_case::wind_comfort::{at_bearing, bearings, gust_equivalent, round_up, GroundMap, PointWind, WindComfort, WindStandard};
@@ -42,15 +42,6 @@ pub struct WindPlan {
     table: Turntable,
 }
 
-/// The bearing the y axis of `case` points to, as its parts say: buildings from a map lie with y to the north, or
-/// turned for the wind they were imported for. None when no part says. No part stands in a frame ([`Turntable::case`]).
-fn y_axis_of(case: &Case) -> Option<f64> {
-    case.tunnel.parts.iter().find_map(|p| match p.source {
-        PartSource::Buildings { wind_from, .. } => Some(wind_from.map_or(0.0, |b| b + 90.0) + p.placement.rotate[2]),
-        _ => None,
-    })
-}
-
 impl WindPlan {
     /// The plan of the study `settings` says, on `case`. The parts are made once, to see where they stand.
     pub fn new(case: &Case, settings: &WindComfort) -> Result<WindPlan, String> {
@@ -67,7 +58,8 @@ impl WindPlan {
         if faces.free_stream[1].abs() + faces.free_stream[2].abs() > 1e-6 * faces.free_stream[0].abs() || faces.free_stream[0] <= 0.0 {
             return Err("the wind must come in along +X: the study turns the buildings, not the wind (boundary.set on the inlet)".into());
         }
-        let y_axis = settings.y_axis.or_else(|| y_axis_of(case)).unwrap_or(0.0).rem_euclid(360.0);
+        // (as the inlet says where its wind comes from)
+        let y_axis = settings.y_axis.or_else(|| crate::site::turned(case)).unwrap_or(0.0).rem_euclid(360.0);
         let bearings = bearings(settings.directions);
 
         // the domain round the parts turned for each direction
@@ -144,6 +136,24 @@ impl WindPlan {
         c.study = Default::default();
         c.meshes.0.iter_mut().for_each(|m| m.generated = None);
         c
+    }
+
+    /// What the case of `bearing` shows of its flow first: the speed of the wind at the height it is judged at, seen
+    /// from above and the way round the map is, whichever way the case has been turned.
+    pub fn scene(&self, bearing: f64) -> Scene {
+        let (from, to) = (self.map.point(0), self.map.point(self.map.len() - 1));
+        let height = self.level(&self.settings).map_or(self.heights[0], |i| self.heights[i]);
+        let by = turn(bearing, self.y_axis);
+        let middle = turned_by([0.5 * (from[0] + to[0]), 0.5 * (from[1] + to[1]), self.ground + height], by);
+        let speed = ColorBy::Field { field: FieldRef::new("Velocity"), scale: ColorScaleSpec { range: RangeSpec::Visible, ..Default::default() } };
+        let displayers = vec![
+            Displayer::new("Buildings", Drawn::Surfaces { names: vec![] }, ColorBy::Solid { rgb: [0.75; 3] }),
+            Displayer::new("Where people walk", Drawn::Section { origin: middle, normal: [0.0, 0.0, 1.0] }, speed),
+        ];
+        // far enough away for all of the map
+        let away = 2.1 * (to[0] - from[0]).max(to[1] - from[1]);
+        let view = View::Custom { eye: [middle[0], middle[1], middle[2] + away], target: middle, up: turned_by([0.0, 1.0, 0.0], by) };
+        Scene::new("Wind where people walk", SceneKind::Field(FieldScene { displayers, view, outline: false, axes: true, ..Default::default() }))
     }
 
     /// Where the wind is measured in [`WindPlan::case`], m: the points of the map at the first height, then at the
@@ -329,7 +339,7 @@ pub fn turn(bearing: f64, y_axis: f64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::parts::{Part, Placement};
+    use crate::parts::{Part, PartSource, Placement};
     use fluidcraft_case::setup::{BoundaryKind, Domain, DomainUnit, Frame, SetupEdit};
     use fluidcraft_case::wind_comfort::{WindClimate, WindSector};
 
@@ -389,6 +399,13 @@ mod tests {
         // turned as a whole, 30° clockwise on the map
         let y30 = WindPlan::new(&windy(town(), 200.0), &WindComfort { directions: 12, y_axis: Some(30.0), ..Default::default() }).unwrap();
         assert_eq!(hall(&y30.case(300.0)), [33.0, 0.0]);
+        // a town that stands turned for the wind from 300° is told so by its parts, and by its inlet
+        let mut turned = windy(town(), 200.0);
+        turned.turn_to_wind_from(300.0, &|_| Ok([0.0; 3])).unwrap();
+        let told = WindPlan::new(&turned, &WindComfort { directions: 12, ..Default::default() }).unwrap();
+        assert_eq!((told.y_axis, turned.wind_from()), (30.0, Some(300.0)));
+        assert_eq!(told.case(300.0).tunnel.parts, turned.tunnel.parts, "as it stands");
+        assert_eq!(plan.bearings.iter().map(|b| hall(&told.case(*b))).collect::<Vec<_>>(), plan.bearings.iter().map(|b| hall(&plan.case(*b))).collect::<Vec<_>>());
         // the south of the model comes to the inlet with the wind from there
         assert_eq!((turn(300.0, 30.0), turn(120.0, 30.0), turn(210.0, 30.0), turn(30.0, 30.0)), (0.0, 180.0, -90.0, 90.0));
     }
@@ -429,6 +446,28 @@ mod tests {
         let y_axis = WindPlan::new(&c, &WindComfort { directions: 8, ..Default::default() }).unwrap().y_axis;
         assert!(near(y_axis.min(360.0 - y_axis), 0.0, 1e-9), "{y_axis}");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_case_of_a_direction_shows_the_wind_where_people_walk_the_way_round_the_map_is() {
+        for y_axis in [None, Some(30.0)] {
+            let plan = WindPlan::new(&windy(town(), 200.0), &WindComfort { directions: 8, y_axis, ..Default::default() }).unwrap();
+            let (m, first) = (&plan.map, plan.level(&plan.settings).unwrap() * plan.map.len());
+            // the place in the middle of the map, and one ten rows further on
+            let (from, to) = (m.point(0), m.point(m.len() - 1));
+            let middle = m.nearest(0.5 * (from[0] + to[0]), 0.5 * (from[1] + to[1])).unwrap();
+            for b in &plan.bearings {
+                let SceneKind::Field(f) = plan.scene(*b).kind else { panic!("no field scene") };
+                let (Drawn::Section { origin, normal }, View::Custom { eye, target, up }) = (&f.displayers[1].shape, f.view) else { panic!("{f:?}") };
+                let places = plan.points(*b);
+                let (at, on) = (places[first + middle], places[first + middle + 10 * m.count[0]]);
+                assert!((*origin, *normal, eye[0], eye[1]) == (target, [0.0, 0.0, 1.0], target[0], target[1]) && target[2] == 1.75, "{b}: {f:?}");
+                assert!((target[0] - at[0]).hypot(target[1] - at[1]) < m.spacing, "{b}: {target:?} and {at:?}");
+                assert!((0..3).all(|k| near(on[k] - at[k], 10.0 * m.spacing * up[k], 1e-9)), "{b}: {up:?}, {at:?} to {on:?}");
+                // seen 30° wide, all of the map is in the picture
+                assert!((eye[2] - target[2]) * 15f64.to_radians().tan() > 0.5 * (to[0] - from[0]).max(to[1] - from[1]), "{b}: {eye:?}");
+            }
+        }
     }
 
     #[test]
