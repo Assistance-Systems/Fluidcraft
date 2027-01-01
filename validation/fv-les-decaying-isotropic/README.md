@@ -104,18 +104,18 @@ same for the shells 1–3 and 1–8, and the decay over the measured decay):
 
 | Variant of the quick run | energy 98 / 171 | shells 1–3 | shells 1–8 | decay 98 → 171 |
 |---|---|---|---|---|
-| WALE, plain central (the default) | 1.358 / 1.160 | 0.950 / 0.680 | 1.130 / 0.807 | 0.854 |
-| another seed of the phases | 1.345 / 1.155 | 0.949 / 0.686 | 1.111 / 0.817 | 0.859 |
-| half the time step | 1.371 / 1.173 | 0.950 / 0.678 | 1.134 / 0.806 | 0.856 |
-| Smagorinsky (C_s 0.17), plain central | 1.241 / 1.071 | 0.973 / 0.760 | 1.125 / 0.898 | 0.863 |
+| WALE, plain central (the default) | 1.407 / 1.208 | 0.955 / 0.681 | 1.152 / 0.815 | 0.859 |
+| another seed of the phases | 1.395 / 1.200 | 0.951 / 0.677 | 1.133 / 0.821 | 0.861 |
+| half the time step | 1.422 / 1.224 | 0.955 / 0.679 | 1.156 / 0.814 | 0.860 |
+| Smagorinsky (C_s 0.17), plain central | 1.225 / 1.054 | 0.969 / 0.756 | 1.115 / 0.890 | 0.860 |
 | no explicit model (C_s 0.001: the scheme alone), plain central | 1.717 / 1.729 | 0.920 / 0.520 | 1.164 / 0.705 | 1.007 |
-| WALE, bounded central (LES until 2026-12-18) | 0.914 / 0.927 | 1.054 / 0.969 | 1.093 / 1.115 | 1.014 |
-| Smagorinsky, bounded central | 0.879 / 0.889 | 1.052 / 0.970 | 1.066 / 1.085 | 1.011 |
-| no explicit model, bounded central | 0.994 / 1.012 | 1.070 / 0.982 | 1.160 / 1.189 | 1.018 |
+| WALE, bounded central (LES until 2026-12-18) | 0.932 / 0.928 | 1.037 / 0.930 | 1.089 / 1.089 | 0.996 |
+| Smagorinsky, bounded central | 0.872 / 0.864 | 1.025 / 0.924 | 1.040 / 1.035 | 0.990 |
+| no explicit model, bounded central | 0.982 / 0.970 | 1.039 / 0.924 | 1.123 / 1.115 | 0.987 |
 
 The result does not depend on the seed or the time step (about 1 % in the energies). The scheme alone, without a model, piles up 72 % too
 much energy at station 98 and its shells 1–3 hold only 0.52 of the measured energy at station 171: the model has to dissipate, and WALE, whose eddy
-viscosity vanishes in pure shear and decays with the turbulence (ν_t/ν falls from 6.6 to 3.5), dissipates less than Smagorinsky does
+viscosity vanishes in pure shear and decays with the turbulence (ν_t/ν falls from 6.6 to 3.7), dissipates less than Smagorinsky does
 here, which is why Smagorinsky is the closer of the two on this box. The bounded central scheme turns to upwind at every local extremum of the
 velocity, adds its own dissipation to the model's and so lands within 10 % of the experiment on the energy-containing shells, which is the
 agreement the case had before; but it drains eddies by the speed of the mean flow, not by their own size, and this box has none (see

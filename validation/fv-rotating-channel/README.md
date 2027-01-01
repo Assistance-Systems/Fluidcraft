@@ -46,8 +46,8 @@ numbers of the two walls:
 | 0.15 | 1044 | 1107 | −5.7 % | 776 | 825 | −6.0 % | 0.67 |
 | 0.45 | 919 | 964 | −4.7 % | 579 | 594 | −2.5 % | 1.00 |
 | 0.65 | 796 | 851 | −6.4 % | 499 | 505 | −1.2 % | 1.00 |
-| 0.9 | 629 | 677 | −7.1 % | 411 | 365 | +12.5 % | 0.99 |
-| 1.2 | 436 | 501 | −12.9 % | 315 | 326 | −3.2 % | 0.96 |
+| 0.9 | 628 | 677 | −7.2 % | 410 | 365 | +12.3 % | 0.98 |
+| 1.2 | 435 | 501 | −13.2 % | 316 | 326 | −3.1 % | 0.96 |
 
 Up to 0.65 both walls are within 6.5 % of the simulations. At 0.9 the stable wall, where only
 patches of the simulated flow are turbulent, keeps too much friction, and at 1.2 the unstable wall

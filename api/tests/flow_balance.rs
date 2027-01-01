@@ -8,6 +8,9 @@ use fluidcraft_mesh::block::{BlockMesh, CellShape};
 use fluidcraft_mesh::PatchKind;
 use serde_json::{json, Value};
 
+/// The sides of the duct, one boundary each, for a free surface asks that a wall with slip is plane.
+const SIDES: [&str; 4] = ["left", "right", "floor", "lid"];
+
 /// A duct of 1 m × 0.2 m × 0.2 m between the boundaries `in` and `out`, on an imported mesh, and a folder to run in.
 struct Duct {
     s: Session,
@@ -20,7 +23,7 @@ impl Duct {
         let _ = std::fs::remove_dir_all(&dir);
         let mesh = BlockMesh::new([15, 4, 4], [0.0; 3], [1.0, 0.2, 0.2]).shape(shape);
         let mesh = mesh.side(0, "in", PatchKind::Patch).side(1, "out", PatchKind::Patch);
-        let mesh = (2..6).fold(mesh, |m, k| m.side(k, "walls", PatchKind::Wall)).build().unwrap();
+        let mesh = SIDES.iter().zip(2..).fold(mesh, |m, (name, k)| m.side(k, name, PatchKind::Wall)).build().unwrap();
         let folder = dir.join("polyMesh");
         std::fs::create_dir_all(&folder).unwrap();
         fluidcraft_mesh::foam::write(&folder, &mesh).unwrap();
@@ -63,6 +66,13 @@ impl Duct {
         params["region"] = json!(self.region());
         params["name"] = json!(name);
         self.ok(command, params);
+    }
+
+    /// Set something of all four sides of the duct.
+    fn on_the_sides(&mut self, command: &str, params: Value) {
+        for side in SIDES {
+            self.on(command, side, params.clone());
+        }
     }
 
     /// Runs `steps` steps, and gives what the reports say of the boundaries `in` and `out`.
@@ -118,7 +128,7 @@ fn duct(kind: &str, shape: CellShape) -> Duct {
     let heated = |density: Value| {
         let mut d = Duct::new(kind, shape, rans("steady"));
         d.set("energy.set", json!({"energy": {"initial_temperature": 300.0}}));
-        d.on("boundary.thermal", "walls", json!({"thermal": {"type": "temperature", "value": 600.0}}));
+        d.on_the_sides("boundary.thermal", json!({"thermal": {"type": "temperature", "value": 600.0}}));
         d.on("boundary.thermal", "in", json!({"thermal": {"type": "temperature", "value": 300.0}}));
         d.set("density.set", json!({ "density": density }));
         d
@@ -133,7 +143,7 @@ fn duct(kind: &str, shape: CellShape) -> Duct {
             let mut d = Duct::new(kind, shape, rans("steady"));
             d.ok("case.set", json!({"speed": 60.0}));
             d.with_physics(json!({"equation_of_state": {"type": "ideal_gas"}}));
-            d.on("boundary.thermal", "walls", json!({"thermal": {"type": "temperature", "value": 600.0}}));
+            d.on_the_sides("boundary.thermal", json!({"thermal": {"type": "temperature", "value": 600.0}}));
             d
         }
         "gas on the density-based solver" => {
@@ -159,8 +169,8 @@ fn duct(kind: &str, shape: CellShape) -> Duct {
             let phases = json!({"type": "free_surface", "liquid": "Water", "gas": "Air", "compressible_gas": false});
             d.with_physics(json!({"time": "transient", "gravity": [0.0, 0.0, -9.81], "phases": phases, "initial": {"type": "calm_water", "level": 0.1}}));
             d.on("boundary.water_level", "in", json!({"level": 0.1}));
-            d.on("boundary.type", "out", json!({"type": "calm_sea", "level": 0.1}));
-            d.on("boundary.type", "walls", json!({"type": "slip_wall"}));
+            d.on("boundary.set", "out", json!({"kind": {"type": "calm_sea", "level": 0.1, "pressure": 0.0}}));
+            d.on_the_sides("boundary.type", json!({"type": "slip_wall"}));
             d
         }
         _ => panic!("no kind called {kind}"),

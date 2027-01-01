@@ -8,10 +8,10 @@ gas. An age that is right in these limits is solved with the right source, inlet
 conditions and time term; what is left for a real room is the flow itself, which the
 `fv-ventilation-annex20` and `fv-ventilation-displacement-office` cases check.
 
-**Status: verified** (December 2026): the duct converges on its exact values with cells and time
+**Status: verified** (January 2027): the duct converges on its exact values with cells and time
 steps halved together. In a room whose air goes round the areas under the decay curves come to within
-0.6 % of the time constant of the age the same run counts. They come to within 2.2 % of a steady run's
-age, and to 0.2 % on average over the cells.
+0.6 % of the time constant of the age the same run counts. They come to within 1.1 % of a steady run's
+age, and to 0.1 % on average over the cells.
 
 ## Reference
 Exact results (verification), from Sandberg (1981), *What is ventilation efficiency?*, Building
@@ -87,25 +87,28 @@ The room, in shares of τn:
 
 | | 12 × 10 | 24 × 20 | 48 × 40 |
 |---|---|---|---|
-| area under the exhaust's decay curve (exact: 1, less what spreads out through the supply) | 0.9976 | 0.9961 | 0.9953 |
-| area under a cell's decay curve against its steady age, worst cell | 0.093 | 0.040 | 0.022 |
-| the same, mean over the cells | 0.035 | 0.013 | 0.0018 |
-| the worst cell in 0.13.0 | 0.044 | 0.026 | 0.0072 |
-| area under a cell's decay curve against the age the transient run counted, worst cell | 0.014 | 0.015 | 0.0055 |
-| mean age (no reference: it is the flow's) | 1.24 | 1.38 | 1.44 |
+| area under the exhaust's decay curve (exact: 1, less what spreads out through the supply) | 0.9977 | 0.9964 | 0.9955 |
+| area under a cell's decay curve against its steady age, worst cell | 0.12 | 0.030 | 0.011 |
+| the same, mean over the cells | 0.038 | 0.008 | 0.0009 |
+| the worst cell in 0.14.0 (0.13.0) | 0.093 (0.044) | 0.040 (0.026) | 0.022 (0.0072) |
+| area under a cell's decay curve against the age the transient run counted, worst cell | 0.012 | 0.014 | 0.0057 |
+| mean age (no reference: it is the flow's; 1.457 on 96 × 80 cells) | 1.40 | 1.40 | 1.44 |
 
 A mean age above 1 is a room that air crosses without stirring it well, with an air exchange
-efficiency of 35 % on the finest cells (100 % is piston flow, 50 % full mixing). It still grows with
-the cells: the step-down identities hold for the flow a mesh gives, whichever it is, and do not
+efficiency of 35 % on the finest cells (100 % is piston flow, 50 % full mixing). It still grows a little
+with the cells: the step-down identities hold for the flow a mesh gives, whichever it is, and do not
 say how well that flow is resolved.
 
 What the areas are off the steady age is the flow and not the age. A steady run and a run in time that
 has come to rest stop at flows that differ a little on every mesh, as the pressure smooths the two by
 different amounts. Since 0.13.0 runs in time smooth less, so that they keep their small eddies
-([`fv-les-decaying-isotropic`](../fv-les-decaying-isotropic/README.md)), and the two flows are further
-apart. Neither is the better one here. Against a steady run on 96 × 80 cells the velocities of the steady
-run are 7.3, 4.0 and 1.1 % of the supply's speed off on the three meshes (root mean square), and those of
-the run in time 7.1, 3.9 and 1.2 %.
+([`fv-les-decaying-isotropic`](../fv-les-decaying-isotropic/README.md)), and the two flows were further
+apart in 0.14.0. They are nearer again on all but the coarsest mesh since the fall of the speed to a wall no
+longer counts as a slope of the flow in the cells beside it (`fv/src/grad/walls.rs`). Neither is the better one
+here. Against a steady run on 96 × 80 cells the velocities of the steady run are 7.1, 4.3 and 1.3 % of the
+supply's speed off on the three meshes (root mean square), and those of the run in time 8.7, 4.3 and 1.4 %. The
+age on the coarsest mesh is off by 0.11 of τn in the steady run and by 0.12 in the one in time, and the mean age
+of the room by 4 and 3 %; in 0.14.0 it was 0.30, 0.26 and 15 %.
 
 ## Tolerances
 None in tolerances.toml: the tests assert their own bounds (listed there and above), set from
@@ -120,11 +123,11 @@ clean air in the first steps.
 The study in the duct asks for an order above 0.9 from the last halving. In the room the exhaust's
 area must be within 1 % of τn on every mesh, as the supply is slow enough for half a per cent of
 the tracer to spread out against it, and the worst cell's area within 2 % of τn of the age that the
-same run counts. The worst cell's area must be within 10 % of τn of its steady age on the coarsest
-cells, at most 0.7 times as far on the next, and within 3 % on the finest. In 0.13.0 that was 5 % and
-1 %. It is wider since the flows of the two runs are further apart (see Results), and the mean over the
-cells is held as well: within 5 % on the coarsest cells, at most half as far on the next, and within
-0.4 % on the finest.
+same run counts. The worst cell's area must be within 13 % of τn of its steady age on the coarsest
+cells, at most 0.4 times as far on the next, and within 1.8 % on the finest. In 0.14.0 that was 10 %, 0.7 times
+and 3 %, in 0.13.0 5 % and 1 %: the flows of the two runs differ more on the coarsest cells (see Results), and
+come together faster. The mean over the cells is held as well: within 4.5 % on the coarsest cells, at most 0.3
+times as far on the next, and within 0.2 % on the finest.
 
 ## Known limitations
 * The room is laminar and in 2D. The age in a turbulent room also depends on the turbulent

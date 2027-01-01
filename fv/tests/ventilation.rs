@@ -530,7 +530,7 @@ fn areas_off_the_steady_age(k: usize) -> [f64; 2] {
 
 #[test]
 fn the_decay_of_a_tracer_in_a_room_gives_the_age_everywhere() {
-    // 0.117 and 0.037, of the flow and not of the age: a steady run and one in time that has come to rest differ in how much the pressure
+    // 0.12 and 0.030, of the flow and not of the age: a steady run and one in time that has come to rest differ in how much the pressure
     // smooths the flow, and since runs in time keep their small eddies they differ more (0.044 and 0.026 in 0.13.0, whose limit was 0.05; 0.093
     // and 0.040 in 0.14.0). With the pressure on a wall that turns the flow in the cells beside it, it was 0.176 and 0.041. The
     // rule for the fall of the speed to a wall (`fv/src/grad/walls.rs`) brings the two nearer to each other and to the age on 96 x 80 cells: by the root
@@ -538,14 +538,14 @@ fn the_decay_of_a_tracer_in_a_room_gives_the_age_everywhere() {
     // the two are less than 0.09 from each other, but 0.15 and 0.17 from that age
     let (coarse, fine) = (areas_off_the_steady_age(1), areas_off_the_steady_age(2));
     assert!(coarse[0] < 0.13 && fine[0] < 0.4 * coarse[0], "{coarse:?} and {fine:?}");
-    // (0.040 and 0.009)
+    // (0.038 and 0.008)
     assert!(coarse[1] < 0.045 && fine[1] < 0.3 * coarse[1], "mean over the cells: {coarse:?} and {fine:?}");
 }
 
 #[test]
 #[ignore = "8 minutes on 4 busy cores"]
 fn the_decay_of_a_tracer_in_a_room_on_fine_cells() {
-    // 0.013, for the same reason (0.022 before the fall to the walls no longer counted; 0.0072 in 0.13.0, whose limit was 0.01)
+    // 0.011, for the same reason (0.022 before the fall to the walls no longer counted; 0.0072 in 0.13.0, whose limit was 0.01)
     let e = areas_off_the_steady_age(4);
     assert!(e[0] < 0.018 && e[1] < 0.002, "{e:?}");
 }

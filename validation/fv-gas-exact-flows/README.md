@@ -21,9 +21,9 @@ Full write-up: [VALIDATION.md, compressible flow in the pressure-based solver](.
   The duct: 1 m, 20, 40 and 80 cells, a uniform heat of 7 400 K/s (about 8.7 MW/m³; 18 000 K/s for the fast one) added to
   gas that enters at 100 m/s (200 m/s) and 300 K; the pressure at the outlet is the reference pressure and the exact
   flow is the one with the same outlet pressure.
-* **Result:** see VALIDATION.md. At rest |u| 5·10⁻¹⁴ m/s; Rayleigh flow's speed error (rms over the inlet speed)
-  2.0·10⁻³, 7.2·10⁻⁴, 2.6·10⁻⁴ at 20, 40, 80 cells (a factor of 2.8 for each doubling: the end cells are first order), and 4.0·10⁻³, 1.6·10⁻³, 6.6·10⁻⁴ from Mach 0.58 to 0.8;
-  Couette temperature within 5·10⁻⁴ of the rise, speed 2·10⁻⁷, wall shear 1·10⁻⁵; tube period +0.13 %; absorption +0.03 %.
+* **Result:** see VALIDATION.md. At rest |u| 6·10⁻¹⁴ m/s; Rayleigh flow's speed error (rms over the inlet speed)
+  1.5·10⁻³, 5.5·10⁻⁴, 1.9·10⁻⁴ at 20, 40, 80 cells (a factor of 2.8 for each doubling: the end cells are first order), and 3.2·10⁻³, 1.4·10⁻³, 5.9·10⁻⁴ from Mach 0.58 to 0.8;
+  Couette temperature within 5·10⁻⁴ of the rise, speed 2·10⁻⁷, wall shear 1·10⁻⁵; tube period +0.13 %; absorption +0.01 %.
 * **Tolerances:** tolerances.toml (the tests assert them).
 
 `cargo xtask validate fv-gas-exact-flows`.

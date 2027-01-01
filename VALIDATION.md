@@ -135,7 +135,7 @@ redraws the charts.
 | Cylinder, Re = 100, finite-volume solver | Transient (PIMPLE, BDF2) | max C_D 3.2218 and St 0.3006, both inside the benchmark band; max C_L −1.2 % below it (input h = D/20) |
 | Lid-driven cavity, Re = 100, finite-volume solver | SIMPLEC against Ghia et al. | Centreline velocity within 0.005 of the reference on quads, polygons and triangles |
 | Flat plate, finite-volume RANS (NASA TMR) | Turbulent skin friction with four RANS models and three wall treatments, against NASA's codes (k-ε, which TMR lacks, against TMR's SST and SA) | C_f at x = 0.97 with the sublayer resolved: k-ω SST −0.04 to −1.05 % (y+ 0.05 to 2; +1.4 % on the plate from the inlet), Spalart–Allmaras +0.3 to +2.3 %, realizable k-ε −1.3 to −3.4 %, Wilcox k-ω −0.6 to −2.8 %. First cell in the log layer (all y+, wall functions): SST +1.0 and +1.5 %, k-ε 0.0 to −2.4 %, k-ω +0.6 to +2.8 %, Spalart–Allmaras +0.7 to +0.9 %. In the buffer layer (first cell at y+ 3–10) up to +8 % for Spalart–Allmaras. k-ω SST validated since 2026-12-19 (the cell mean of its ω sources next to walls, section below); the other three partial |
-| Backward-facing step, Re_H = 36 000, finite-volume solver | k-ω SST on separated flow: reattachment, C_f, C_p, velocity profiles (TMR case) | x_r/H 6.36 (coarse) to 6.40 (fine): 2.2–2.8 % short of CFL3D SST, 1.6–2.2 % past the experiment (CFL3D: 4.5 % past); C_f within 4 % of CFL3D on the attached walls (within 0.4 % ahead of the step) |
+| Backward-facing step, Re_H = 36 000, finite-volume solver | k-ω SST on separated flow: reattachment, C_f, C_p, velocity profiles (TMR case) | x_r/H 6.38 (coarse) to 6.41 (fine): 2.0–2.6 % short of CFL3D SST, 1.8–2.4 % past the experiment (CFL3D: 4.5 % past); C_f within 4 % of CFL3D on the attached walls (within 0.3 % ahead of the step) |
 | Flat plate transition, ERCOFTAC T3A and T3A− (finite-volume RANS) | k-ω SST with Menter's γ transition model under decaying free-stream turbulence: transition against the measured places, skin friction against the station data (not shipped; the user fetches them) | T3A: transition ends at Re_x 2.6e5 (measured 2.7e5), starts 13 % late; turbulent C_f within 3 %, laminar C_f up to 12 % high. T3A−: starts 7 % early, then turns turbulent far quicker than measured. Partial |
 | Ahmed body (a simple car) with slants of 25° and 35°, finite-volume RANS | The wind tunnel template and the automated mesh as they come, k-ω SST, against Meile et al. | Drag −1.4 and +1.9 %. Lift 15 % low at 25° (3 % with half the base size) and right at 35°, but on the finest mesh the flow stays on the 35° slant. **Partial** |
 | Disc, half balls and cubes in the wind, finite-volume RANS | The same against Hoerner's handbook, with 2 and 5 lengths of room | With 5 lengths +2 to +7 %, and −23 % for half a ball with its round side first. With the template's 2 lengths a cube has 37 % too much drag. **Partial** |
@@ -149,7 +149,7 @@ redraws the charts.
 | Oblique shock on a 10° ramp at Mach 2, density-based solver | A steady attached shock against the θ-β-M relation | Wall pressure behind the shock +0.01 % (HLLC) and +0.02 % (HLLE) |
 | Bow shock on a cylinder at Mach 3, density-based solver | A blunt body: detached shock and stagnation point | Stagnation pressure within 0.6 % and temperature within 0.2 % (HLLE, HLLC, AUSM+-up); stand-off +7.5 % from Billig's correlation on both grids. **Partial** |
 | Heat flux at the stagnation point of a cylinder at Mach 3.5, density-based solver | Laminar thermal boundary layer against the stagnation-point similarity solution (Rudolph's nose, R = 5.5 cm) | −0.3 % with HLLC (−0.5 % on a finer mesh), +14 % with HLLE. A body ten times as large does not settle: its heat flux wanders ±3 % around the theory. **Partial** |
-| Heated duct (Rayleigh flow), sound in a tube and Couette heating, pressure-based gas | Mass, momentum and energy of an ideal gas against exact solutions | Rayleigh-flow speed within 2.6·10⁻⁴ of the inlet speed at 80 cells (Mach 0.29; 6.6·10⁻⁴ from Mach 0.58 to 0.8); tube period +0.13 %; sound absorption +0.03 % |
+| Heated duct (Rayleigh flow), sound in a tube and Couette heating, pressure-based gas | Mass, momentum and energy of an ideal gas against exact solutions | Rayleigh-flow speed within 1.9·10⁻⁴ of the inlet speed at 80 cells (Mach 0.29; 5.9·10⁻⁴ from Mach 0.58 to 0.8); tube period +0.13 %; sound absorption +0.01 % |
 | Converging nozzle, Mach 0.3 to 0.8, pressure-based gas | The isentropic area–Mach relation with a viscous wall | Mach number within 1.75 % (40 × 16 cells) and 0.42 % (80 × 24) |
 | DFG cylinders at low Mach number, pressure-based gas | The gas against the incompressible solver and Schäfer & Turek | Drag and pressure difference equal to 10⁻⁶ at Mach 0.001, the vortex street to 10⁻⁴ at Mach 0.004; at Mach 0.06 and 0.2 the forces rise by the compressibility, as the square of the Mach number (+1 % and +12 % in drag) |
 | Turbulent flat plate with k-ω SST and the gas, Mach 0.2 to 0.8 | Skin friction against the Turbulence Modeling Resource and van Driest II | −1.0 % of the Resource at Mach 0.2; −2.7, −2.8 and −3.1 % of van Driest II at Mach 0.2, 0.5 and 0.8. **Partial:** the two faster plates have no published value |
@@ -500,7 +500,8 @@ linear upwind as a deferred correction on an upwind matrix.
 ## Finite-volume solver: laminar flow with SIMPLEC
 
 SIMPLEC with Rhie–Chow face fluxes, linear upwind convection, least-squares gradients and
-skewness-corrected face interpolation (exact for linear fields on any mesh).
+skewness-corrected face interpolation (exact for linear fields on any mesh). The pressure pushes
+on a cell through its faces.
 `cargo test --release -p fluidcraft-fv --test simple -- --nocapture` prints these numbers.
 
 **Plane Poiseuille flow**, 2D channel L = 2, H = 1, parabolic inlet, ν = 0.1 (Re = 10), mesh
@@ -1041,28 +1042,28 @@ model and wall treatment.
 
 | Mesh | Cells | y+ | Wall treatment | x_r/H | vs experiment | vs CFL3D SST | C_f vs CFL3D ahead of the step |
 |---|---|---|---|---|---|---|---|
-| coarse | 11 744 | 1.00 | LowYPlus | 6.360 | +0.10 (+1.6 %) | −0.18 (−2.8 %) | −0.4 to +0.1 % |
-| coarse | 11 744 | 1.00 | AllYPlus | 6.360 | +0.10 (+1.6 %) | −0.18 (−2.8 %) | −0.4 to +0.1 % |
-| fine | 46 976 | 0.50 | LowYPlus | 6.397 | +0.14 (+2.2 %) | −0.15 (−2.2 %) | −0.3 to +0.2 % |
+| coarse | 11 744 | 1.00 | LowYPlus | 6.375 | +0.12 (+1.8 %) | −0.17 (−2.6 %) | −0.3 to +0.1 % |
+| coarse | 11 744 | 1.00 | AllYPlus | 6.375 | +0.12 (+1.8 %) | −0.17 (−2.6 %) | −0.3 to +0.1 % |
+| fine | 46 976 | 0.50 | LowYPlus | 6.409 | +0.15 (+2.4 %) | −0.13 (−2.0 %) | −0.2 to +0.2 % |
 | CFL3D SSTm, TMR's second-finest grid | ≈ 320 000 | | | 6.543 | +0.28 (+4.5 %) | | |
 
-Against CFL3D the reattachment is 2.2–2.8 % short (0.15–0.18 H), C_p agrees within 0.02 and
-the velocity profiles within 0.010 rms. **C_f agrees with CFL3D's within 0.4 % ahead of the
-step, within 3 % at the strongest backflow and within 3 % (coarse grid) and 4 % (fine grid) in
-the recovery.** Before 2026-12-19 it was 6 % low ahead of the step and 8–10 % low in the
+Against CFL3D the reattachment is 2.0–2.6 % short (0.13–0.17 H), C_p agrees within 0.02 and
+the velocity profiles within 0.007 rms. **C_f agrees with CFL3D's within 0.3 % ahead of the
+step, within 1 % at the strongest backflow and within 3 % (coarse grid) and 4 % (fine grid) in
+the recovery** (run again on 2027-01-01). Before 2026-12-19 it was 6 % low ahead of the step and 8–10 % low in the
 recovery at y+ ≈ 1 (3 % and 4–7 % at y+ ≈ 0.5): the flat plate's dependence on the height of
 the wall cells (above), closed by the cell mean of the ω sources next to walls. The same
 change moved the reattachment 0.09 H (coarse) and 0.04 H (fine) shorter, from +0.19 and
 +0.17 H past the experiment to +0.10 and +0.14 H (the measured band is ±0.10 H), and farther
-from CFL3D's 6.54; the shortfall against CFL3D has not been looked into (TMR's grid, its
+from CFL3D's 6.54 (the corrections of January 2027 moved it 0.01 H longer again); the shortfall against CFL3D has not been looked into (TMR's grid, its
 time-accurate run and the details of its SST variant differ from ours). SST in CFL3D
-reattaches +0.28 H late. Both give a backflow about a third stronger than measured (+36 %
+reattaches +0.28 H late. Both give a backflow about 40 % stronger than measured (+39 %
 here, +40 % in CFL3D), and the velocity profiles differ from the measured ones by as much as
 CFL3D's do.
 
-SIMPLEC with α_u = 0.8, α_p = 1.0 settles the coarse grid in about 1 900 iterations and the
-fine grid in about 6 100; the run stops once the reattachment point and the recovery's wall
-shear have stopped changing, with every residual below 3.3e-5 (the limit is 1e-3). The recovery
+SIMPLEC with α_u = 0.8, α_p = 1.0 settles the coarse grid in about 1 700 iterations and the
+fine grid in about 5 900; the run stops once the reattachment point and the recovery's wall
+shear have stopped changing, with every residual below 4e-5 (the limit is 1e-3). The recovery
 settles last, and more slowly the finer the grid: the coarse run leaves 1.4 % in C_f at
 x/H = 32 and 2.1 % at x/H = 36 (found by continuing it to 4 000 iterations, where x_r stays at
 6.360 and the recovery lies within 1.3 % of CFL3D's), the fine run's remainder has not been
@@ -1072,7 +1073,7 @@ cycle and the residuals level off at 1e-2, and no relaxation short of α_u = 0.5
 removes it. With a 0.002 H column the limit cycle is gone. On TMR's second-finest grid SST does
 not converge readily to a steady state in CFL3D or FUN3D either; TMR's results come from a
 time-accurate run. Status: partial. The target for validated (the fine grid within 0.05 H of
-CFL3D's reattachment and within 5 % of its C_f) is met for C_f and missed for x_r (−0.15 H).
+CFL3D's reattachment and within 5 % of its C_f) is met for C_f and missed for x_r (−0.13 H).
 
 ### k-ω SST with γ transition: ERCOFTAC T3A and T3A− flat plates
 
@@ -1819,14 +1820,14 @@ Six closed-form answers, before any wall layer or body: air at 101 325 Pa and 30
 
 | Test | Reference | Result |
 |---|---|---|
-| Gas at rest | nothing in the equations may make a flow | speed 4.9·10⁻¹⁴ m/s; pressure 2.3·10⁻¹¹ and temperature 2.8·10⁻¹³ K from the start values |
-| Rayleigh flow at Mach 0.29: a duct of 1 m with a uniform heat of 8.7 MW/m³, 100 m/s and 300 K in, the reference pressure out | the exact solution of mass, momentum and total enthalpy (Shapiro 1953, ch. 8): inlet pressure 104 585 Pa, outlet 126.84 m/s and 368.67 K | rms error over the cells, as a share of the inlet speed, T₀ and the pressure drop, with 20, 40 and 80 cells: speed 2.0·10⁻³, 7.2·10⁻⁴, 2.6·10⁻⁴; temperature 2.4·10⁻⁴, 8.2·10⁻⁵, 2.9·10⁻⁵; pressure 1.0·10⁻², 3.9·10⁻³, 1.6·10⁻³ |
-| Rayleigh flow from Mach 0.58 to 0.8 (200 m/s in, 21 MW/m³) | exact: inlet pressure 131 195 Pa, outlet 298.03 m/s | speed 4.0·10⁻³, 1.6·10⁻³, 6.6·10⁻⁴; temperature 6.4·10⁻⁴, 2.7·10⁻⁴, 1.2·10⁻⁴; pressure 2.8·10⁻², 1.3·10⁻², 6.3·10⁻³ |
-| Couette flow with friction heating: plates 2 mm apart at 300 K, one moving at 300 m/s (4 × 40 cells) | White (2006, §3-4.1): speed U y/H, a temperature parabola with 7.93 K at the centre, wall shear 2.7 Pa, wall heat μU²/(2H) = 405 W/m² on each plate | temperature 5.2·10⁻⁴ of the rise, speed 2.2·10⁻⁷ of the wall speed, wall shear 1.1·10⁻⁵, wall heat 1.2 % (the flux is taken over half a cell of 40) |
+| Gas at rest | nothing in the equations may make a flow | speed 6.3·10⁻¹⁴ m/s; pressure 8.1·10⁻¹² and temperature 3.4·10⁻¹³ K from the start values |
+| Rayleigh flow at Mach 0.29: a duct of 1 m with a uniform heat of 8.7 MW/m³, 100 m/s and 300 K in, the reference pressure out | the exact solution of mass, momentum and total enthalpy (Shapiro 1953, ch. 8): inlet pressure 104 585 Pa, outlet 126.84 m/s and 368.67 K | rms error over the cells, as a share of the inlet speed, T₀ and the pressure drop, with 20, 40 and 80 cells: speed 1.5·10⁻³, 5.5·10⁻⁴, 1.9·10⁻⁴; temperature 2.3·10⁻⁴, 8.1·10⁻⁵, 2.8·10⁻⁵; pressure 6.9·10⁻³, 2.9·10⁻³, 1.3·10⁻³ |
+| Rayleigh flow from Mach 0.58 to 0.8 (200 m/s in, 21 MW/m³) | exact: inlet pressure 131 195 Pa, outlet 298.03 m/s | speed 3.2·10⁻³, 1.4·10⁻³, 5.9·10⁻⁴; temperature 5.7·10⁻⁴, 2.5·10⁻⁴, 1.1·10⁻⁴; pressure 2.6·10⁻², 1.3·10⁻², 6.2·10⁻³ |
+| Couette flow with friction heating: plates 2 mm apart at 300 K, one moving at 300 m/s (4 × 40 cells) | White (2006, §3-4.1): speed U y/H, a temperature parabola with 7.93 K at the centre, wall shear 2.7 Pa, wall heat μU²/(2H) = 405 W/m² on each plate | temperature 5.2·10⁻⁴ of the rise, speed 2.2·10⁻⁷ of the wall speed, wall shear 1.0·10⁻⁵, wall heat 1.2 % (the flux is taken over half a cell of 40) |
 | First standing sound mode of a closed tube (1 m, 100 cells, 0.1 % of the pressure) | period 2L/c = 5.7626 ms (Kinsler & Frey 2000, §9.2) | 5.7704 ms: **+0.13 %** |
-| Decay of that mode in a viscous, heat-conducting gas (tube 1 cm, 40 cells, viscosity 900 times air's) | Stokes–Kirchhoff rate Γ = k²/(2ρ) [4μ/3 + μ(γ−1)/Pr] = 1303.4 s⁻¹ (Kinsler & Frey §8.2) | 1303.7 s⁻¹: **+0.03 %** |
+| Decay of that mode in a viscous, heat-conducting gas (tube 1 cm, 40 cells, viscosity 900 times air's) | Stokes–Kirchhoff rate Γ = k²/(2ρ) [4μ/3 + μ(γ−1)/Pr] = 1303.4 s⁻¹ (Kinsler & Frey §8.2) | 1303.5 s⁻¹: **+0.01 %** |
 
-The error of the duct flows falls by 2.8 for each doubling of the cells at Mach 0.29 and by 2.1 to 2.5 from Mach 0.58 to 0.8: the cells at the inlet and the outlet take first-order boundary values, which keeps the order between one and two. The temperature of the duct is compared after a (1, 2, 1)/4 filter over the cells that are not at an end: the limited-linear scheme of the scalars leaves a constant ±0.6 K odd–even pattern in a flow with no diffusion at all (a half of a per cent of the rise), as it does in the solver's variable-density mode of low Mach number, and it does not reach the speed or the pressure. The steady Mach 0.8 run settles only with the pseudo-time term of the pressure equation (a sound transit time over five), which is why the solver has it. The absorption test is the check of the viscous stress: without the dilatation's share of it (1.56 in place of 1.90 in the bracket) the rate would be 18 % low, without the conduction of the temperature wave 30 % low. Status: verified.
+The error of the duct flows falls by 2.8 for each doubling of the cells at Mach 0.29 and by 2.3 from Mach 0.58 to 0.8: the cells at the inlet and the outlet take first-order boundary values, which keeps the order between one and two. The temperature of the duct is compared after a (1, 2, 1)/4 filter over the cells that are not at an end: the limited-linear scheme of the scalars leaves a constant ±0.6 K odd–even pattern in a flow with no diffusion at all (a half of a per cent of the rise), as it does in the solver's variable-density mode of low Mach number, and it does not reach the speed or the pressure. The steady Mach 0.8 run settles only with a pseudo-time term in the pressure equation, which is why the solver has one. It is the one of the velocity's equation. The absorption test is the check of the viscous stress: without the dilatation's share of it (1.56 in place of 1.90 in the bracket) the rate would be 18 % low, without the conduction of the temperature wave 30 % low. Status: verified.
 
 ### Compressible, pressure-based: converging nozzle (Mach 0.3 to 0.8)
 
@@ -4232,8 +4233,8 @@ k-ω SST with the curvature correction, friction Reynolds numbers u_τ h/ν:
 | 0.15 | 1044 | 1107 | −5.7 % | 776 | 825 | −6.0 % |
 | 0.45 | 919 | 964 | −4.7 % | 579 | 594 | −2.5 % |
 | 0.65 | 796 | 851 | −6.4 % | 499 | 505 | −1.2 % |
-| 0.9 | 629 | 677 | −7.1 % | 411 | 365 | +12.5 % |
-| 1.2 | 436 | 501 | −12.9 % | 315 | 326 | −3.2 % |
+| 0.9 | 628 | 677 | −7.2 % | 410 | 365 | +12.3 % |
+| 1.2 | 435 | 501 | −13.2 % | 316 | 326 | −3.1 % |
 
 From 0.45 up the velocity in the middle has the slope 2Ω within 4 %, as in the simulations. At 0.45 the
 friction on 100 and on 200 cells is the same within 0.3 %. Status: partial, for the two highest rotation
@@ -4342,7 +4343,7 @@ since.
 | Particle erosion | `erosion-elbow-sand` | Mazumder, Shirazi & McLaury (2008), J. Pressure Vessel Technol. 130; Chen, McLaury & Shirazi (2004) | Erosion rate and its location in a 90° elbow with sand | Not validated yet: data to be digitised |
 | Droplet evaporation | `droplet-evaporation-single` | d² law (exact); wet-bulb temperature (Stull 2011, J. Appl. Meteor. Climatol. 50) | Diameter squared against time and the droplet's temperature | Not validated yet (exact test passes: d² slope within 0.8 %) |
 | Droplet breakup | `droplet-breakup-regimes` | Pilch & Erdman (1987), Int. J. Multiphase Flow 13; Hsiang & Faeth (1992) | Breakup regimes and times against the Weber number | Not validated yet: values to be entered |
-| Ventilation (age of air) | `fv-ventilation-tracer-decay` | Exact (piston flow and full mixing; Sandberg 1981, Etheridge & Sandberg 1996) | Age of air and the nominal time constant in a duct, and against the decay of a tracer in a room | **Verified** (duct: τn 3.99990 s against 4 s, orders 1.2 to 1.4 on 20 to 80 cells; room, 48 × 40 cells: the areas under the decay curves within 0.6 % of τn of the age the same run counts, and within 2.2 % of a steady run's age, 0.2 % on average over the cells) |
+| Ventilation (age of air) | `fv-ventilation-tracer-decay` | Exact (piston flow and full mixing; Sandberg 1981, Etheridge & Sandberg 1996) | Age of air and the nominal time constant in a duct, and against the decay of a tracer in a room | **Verified** (duct: τn 3.99990 s against 4 s, orders 1.2 to 1.4 on 20 to 80 cells; room, 48 × 40 cells: the areas under the decay curves within 0.6 % of τn of the age the same run counts, and within 1.1 % of a steady run's age, 0.1 % on average over the cells) |
 | Ventilation | `fv-ventilation-annex20` | Nielsen (1990), IEA Annex 20; Restivo (1979) | Velocity profiles in a mechanically ventilated room | Not validated yet: data to be digitised |
 | Ventilation and comfort | `fv-ventilation-displacement-office` | Yuan, Chen, Glicksman, Hu & Yang (1999), ASHRAE Transactions 105(1) | Temperature, velocity and contaminant profiles in a displacement-ventilated office | Not validated yet: data to be digitised |
 | Mixing plane | `fv-mixing-plane-annulus` | Exact (Denton 1992, ASME J. Turbomach. 114) | Swirling flow passed unchanged, every band's mass kept, mixing loss | **Verified** (swirling flow unchanged to 1e-12, every band's mass to 1e-13) |

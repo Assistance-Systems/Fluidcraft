@@ -199,7 +199,7 @@ fn heated_duct_follows_the_exact_rayleigh_flow() {
         errors.push(e);
     }
     // the cells at the two ends take first-order boundary values: the error falls to 0.4 per
-    // refinement (measured 2.0e-3, 7.2e-4 and 2.6e-4 in the speed), and is below these limits at 80 cells
+    // refinement (measured 1.5e-3, 5.5e-4 and 1.9e-4 in the speed), and is below these limits at 80 cells
     assert!(errors[2][0] < 4e-4 && errors[2][1] < 5e-5 && errors[2][2] < 2.5e-3, "{errors:?}");
     for k in 0..3 {
         assert!(errors[2][k] < 0.2 * errors[0][k], "the error does not fall with the mesh: {errors:?}");
