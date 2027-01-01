@@ -31,8 +31,10 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 mod prepare;
+mod since;
 pub(crate) use prepare::of_template;
 pub use prepare::{Prepare, StudySolver};
+pub use since::Basis;
 
 fn bad(m: impl Into<String>) -> ApiError {
     crate::commands::bad(m)
@@ -66,6 +68,16 @@ pub struct Measured {
     /// Its standard deviation there, for the same wind: how gusty it is. None when the run had no measure of it.
     #[serde(default)]
     pub swings: Option<Vec<Vec<Option<f32>>>>,
+    /// The case it was run for, to say what was changed since. Not known of one that FluidCraft 0.14.0 ran.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub basis: Option<Basis>,
+}
+
+impl Measured {
+    /// Each version has its own cells and its own solver, so a map from the runs of two of them says so.
+    fn is_of_another_version(&self) -> bool {
+        !self.version.is_empty() && self.version != env!("CARGO_PKG_VERSION")
+    }
 }
 
 /// The folder a case with the output folder `out` keeps its study in.
@@ -77,8 +89,13 @@ pub fn folder(out: &Path) -> PathBuf {
 /// of its digest ([`key`]): a case with other buildings that shares the folder, or this one before a change, keeps files
 /// of its own there.
 fn file_stem(from: f64, key: &str) -> String {
+    format!("{}-{}", first_stem(from), key.get(..8).unwrap_or(key))
+}
+
+/// What FluidCraft 0.14.0 called them: `from_030`, `from_022.5`.
+fn first_stem(from: f64) -> String {
     let s = format!("from_{from:05.1}");
-    format!("{}-{}", s.strip_suffix(".0").unwrap_or(&s), key.get(..8).unwrap_or(key))
+    s.strip_suffix(".0").map(str::to_string).unwrap_or(s)
 }
 
 /// The list of the other folders a study is kept in, in its own.
@@ -122,14 +139,15 @@ impl Session {
 }
 
 /// A digest of all the flow of the wind from `from` is made from, and of where it is measured: the turned case but for
-/// what only shows or stores results, the surfaces of its parts, and the points.
-fn key(plan: &WindPlan, from: f64) -> String {
+/// what only shows or stores results, the surfaces of its parts, and the points. `d` is a new one.
+fn key(plan: &WindPlan, from: f64, mut d: Digest) -> String {
     let mut c = plan.case(from);
     // the settings a run takes: the tunnel's own copies of the grid, the collisions and the length may be old, and
     // the finite volumes read none of them
     c.tunnel = c.tunnel_opts();
     if c.solver.method.is_fv() {
         (c.tunnel.cells, c.tunnel.flow_throughs, c.tunnel.collision) = (0, 0.0, Default::default());
+        c.tunnel.init.disturbance = 0.0;
     }
     c.tunnel.out = PathBuf::new();
     c.tunnel.parts.clear();
@@ -137,8 +155,10 @@ fn key(plan: &WindPlan, from: f64) -> String {
         p.file = PathBuf::new();
     }
     (c.solver.autosave, c.solver.save_fields, c.solver.step_size) = (None, None, None);
-    let mut d = Digest::default();
-    d.json(&c.tunnel).json(&c.setup).json(&c.solver).json(&c.active_mesh()).tris(&plan.surface);
+    // a setting that has come since the first studies were run is left out where it does nothing, or they would no longer be
+    // found (`a_study_that_an_older_version_ran_is_found`)
+    let tunnel = as_json(&c.tunnel).replace(r#","disturbance":0.0"#, "");
+    d.text(&tunnel).json(&c.setup).json(&c.solver).json(&c.active_mesh()).tris(&plan.surface);
     followed(&c, &mut d);
     stopped_by(&c, &mut d);
     for p in plan.points(from) {
@@ -189,6 +209,14 @@ fn as_json<T: Serialize + ?Sized>(v: &T) -> String {
     serde_json::to_string(v).unwrap_or_default()
 }
 
+/// Whether the parts face the same way in the case `was` that a direction was run in as in `now`: turned half round, they
+/// have the digest they had in FluidCraft 0.14.0 ([`Digest::f64`]).
+fn turned_alike(was: &Path, now: &Case) -> bool {
+    let faces = |c: &Case| c.tunnel.parts.iter().map(|p| p.placement.rotate[2]).collect::<Vec<_>>();
+    let was = std::fs::read_to_string(was).ok().and_then(|text| Case::from_toml(&text).ok());
+    was.is_some_and(|was| faces(&was).iter().zip(faces(now)).all(|(a, b)| (a - b).to_radians().cos() > 0.0))
+}
+
 /// The wind at each point of the map from one direction, for each height.
 pub type Wind<'a> = Cow<'a, [Vec<Option<f32>>]>;
 
@@ -200,6 +228,8 @@ pub struct Known {
     pub measured: Vec<Option<Arc<Measured>>>,
     /// The case each of those was measured in.
     cases: Vec<Option<PathBuf>>,
+    /// The folders they are kept in ([`folders`]).
+    folders: Vec<PathBuf>,
 }
 
 impl Known {
@@ -207,24 +237,55 @@ impl Known {
     pub fn of(case: &Case, out: &Path) -> Result<Known, String> {
         let settings = case.wind_comfort.as_ref().ok_or("the case has no wind comfort study (wind_comfort.set makes one)")?;
         let plan = Arc::new(WindPlan::new(case, settings)?);
-        let keys: Vec<String> = plan.bearings.iter().map(|b| key(&plan, *b)).collect();
+        let keys: Vec<String> = plan.bearings.iter().map(|b| key(&plan, *b, Digest::default())).collect();
         let folders = folders(out);
-        let read = |(from, key): (&f64, &String)| {
-            let all = |v: &[Vec<Option<f32>>]| v.len() == plan.heights.len() && v.iter().all(|s| s.len() == plan.map.len());
-            folders.iter().map(|f| f.join(file_stem(*from, key))).find_map(|stem| {
-                let file = |ending: &str| PathBuf::from(format!("{}{ending}", stem.display()));
-                let m: Measured = serde_json::from_slice(&std::fs::read(file(".json")).ok()?).ok()?;
-                let whole = m.key == *key && m.heights == plan.heights && all(&m.share) && m.swings.as_deref().is_none_or(all);
-                whole.then(|| (Arc::new(m), file(".fluidcraft.toml")))
+        let all = |v: &[Vec<Option<f32>>]| v.len() == plan.heights.len() && v.iter().all(|s| s.len() == plan.map.len());
+        // what the files called `stem` have measured, if it is of a case with the digest `key`
+        let kept = |stem: PathBuf, key: &dyn Fn() -> String| {
+            let file = |ending: &str| PathBuf::from(format!("{}{ending}", stem.display()));
+            let m: Measured = serde_json::from_slice(&std::fs::read(file(".json")).ok()?).ok()?;
+            let whole = m.heights == plan.heights && all(&m.share) && m.swings.as_deref().is_none_or(all) && m.key == key();
+            whole.then(|| (Arc::new(m), file(".fluidcraft.toml")))
+        };
+        let read = |(from, now): (&f64, &String)| {
+            folders.iter().find_map(|f| {
+                let by_0_14 = || kept(f.join(first_stem(*from)), &|| key(&plan, *from, Digest::as_in_0_14())).filter(|(_, was)| turned_alike(was, &plan.case(*from)));
+                kept(f.join(file_stem(*from, now)), &|| now.clone()).or_else(by_0_14)
             })
         };
         let (measured, cases) = plan.bearings.iter().zip(&keys).map(read).map(Option::unzip).unzip();
-        Ok(Known { plan, keys, measured, cases })
+        Ok(Known { plan, keys, measured, cases, folders })
     }
 
     /// The directions that have been run, each with its case: that opens as any case and has the flow in it.
     pub fn flows(&self) -> impl Iterator<Item = (f64, &Path)> {
         self.plan.bearings.iter().zip(&self.cases).filter_map(|(from, case)| Some((*from, case.as_deref()?)))
+    }
+
+    /// The directions that another version of FluidCraft has run.
+    pub fn of_other_versions(&self) -> impl Iterator<Item = &Measured> {
+        self.measured.iter().flatten().map(|m| &**m).filter(|m| m.is_of_another_version())
+    }
+
+    /// Which versions those are and how many directions each has run, in words; None when this one ran them all.
+    pub fn other_versions(&self, lang: Lang) -> Option<String> {
+        let mut by: Vec<(&str, usize)> = vec![];
+        for m in self.of_other_versions() {
+            match by.iter_mut().find(|v| v.0 == m.version) {
+                Some(v) => v.1 += 1,
+                None => by.push((&m.version, 1)),
+            }
+        }
+        let (all, own) = (self.measured.len(), env!("CARGO_PKG_VERSION"));
+        let each = |(version, n): &(&str, usize)| match lang {
+            Lang::En => format!("{n} of {all} directions {} run by FluidCraft {version}.", if *n == 1 { "was" } else { "were" }),
+            Lang::Nb => format!("{n} av {all} retninger ble kjørt av FluidCraft {version}."),
+        };
+        let last = match lang {
+            Lang::En => format!("This is {own}, and its cells and solver can give a slightly different wind."),
+            Lang::Nb => format!("Dette er {own}, og cellene og løseren der kan gi en litt annen vind."),
+        };
+        (!by.is_empty()).then(|| by.iter().map(each).chain([last]).collect::<Vec<_>>().join(" "))
     }
 
     /// The bearings that have no measurement, by their number in the plan.
@@ -343,14 +404,14 @@ fn update(sh: &Shared, f: impl FnOnce(&mut StudyProgress)) {
 
 impl StudyHandle {
     /// Run the directions `todo` of `known` (their numbers in its plan) in the background, on copies of the case, and keep
-    /// what they measure in `out`. `notify` is called at every change.
-    fn start(known: &Known, todo: Vec<usize>, out: &Path, notify: Option<Arc<dyn Fn() + Send + Sync>>) -> StudyHandle {
+    /// what they measure in `out`, with the `basis` of the study. `notify` is called at every change.
+    fn start(known: &Known, basis: Basis, todo: Vec<usize>, out: &Path, notify: Option<Arc<dyn Fn() + Send + Sync>>) -> StudyHandle {
         let bearings: Vec<f64> = todo.iter().map(|i| known.plan.bearings[*i]).collect();
         let first = StudyProgress { todo: bearings, ended: vec![], step: (0, None), state: "running", elapsed_s: 0.0, seq: 0 };
         let shared: Shared = Arc::new((Mutex::new(first), Condvar::new()));
         let stop = Arc::new(AtomicBool::new(false));
         let jobs: Vec<(f64, String)> = todo.iter().map(|i| (known.plan.bearings[*i], known.keys[*i].clone())).collect();
-        let job = Job { plan: known.plan.clone(), dir: folder(out), shared: shared.clone(), stop: stop.clone(), started: Instant::now(), notify };
+        let job = Job { plan: known.plan.clone(), basis, dir: folder(out), shared: shared.clone(), stop: stop.clone(), started: Instant::now(), notify };
         // there from now on, for a case that is saved while the first direction runs ([`go_along`]); `run_one` says what is
         // wrong when it cannot be made
         let _ = std::fs::create_dir_all(&job.dir);
@@ -383,6 +444,7 @@ impl StudyHandle {
 /// A study as its thread has it.
 struct Job {
     plan: Arc<WindPlan>,
+    basis: Basis,
     /// The folder what it finds is kept in.
     dir: PathBuf,
     shared: Shared,
@@ -461,7 +523,19 @@ impl Job {
         // four decimals: a part in a thousand of the wind at a head's height
         let kept = |v: &[f32]| self.plan.shares(v).into_iter().map(|s| s.into_iter().map(|v| v.map(|v| (v * 1e4).round() / 1e4)).collect()).collect();
         let (share, swings) = (kept(&wind.speed), wind.deviation.as_deref().map(kept));
-        let m = Measured { from, key: key.into(), version: env!("CARGO_PKG_VERSION").into(), ended: ended.unwrap_or_default(), drift: wind.drift, samples: wind.samples, seconds, heights: self.plan.heights.clone(), share, swings };
+        let m = Measured {
+            from,
+            key: key.into(),
+            version: env!("CARGO_PKG_VERSION").into(),
+            ended: ended.unwrap_or_default(),
+            drift: wind.drift,
+            samples: wind.samples,
+            seconds,
+            heights: self.plan.heights.clone(),
+            share,
+            swings,
+            basis: Some(self.basis.clone()),
+        };
         let file = self.dir.join(stem + ".json");
         let text = serde_json::to_string(&m).map_err(|e| e.to_string())?;
         std::fs::write(&file, text).map_err(|e| format!("{}: {e}", file.display()))?;
@@ -513,7 +587,7 @@ pub fn commands() -> Vec<CommandSpec> {
         cmd(
             "wind_comfort.plan",
             true,
-            "What the study will run: the directions with the cells, the memory and the time of each, those that have been run already, the points of the map, and how the case is turned. Check it before wind_comfort.start.",
+            "What the study will run: the directions with the cells, the memory and the time of each, those that have been run already, the points of the map, and how the case is turned. changed_since: what was changed in the case since the directions were run, so that they are to be run again. Check it before wind_comfort.start.",
             plan,
         ),
         cmd(
@@ -815,7 +889,11 @@ fn plan(s: &mut Session, _: NoParams) -> Result<Output, ApiError> {
     if let Some(note) = without_gusts(&s.case) {
         r["note"] = json!(note);
     }
+    let changed = tell_changes(s, &k, &mut r);
     r["next"] = json!(match (k.missing().is_empty(), s.case.wind_comfort.as_ref().is_some_and(|w| w.climate.is_some())) {
+        (false, _) if changed => {
+            "wind_comfort.start runs the directions for the case as it stands. Those from before are kept, and count again when what changed_since names is set back"
+        }
         (false, _) => "wind_comfort.start runs the directions that are left",
         (true, true) => "wind_comfort.results says what it is like on the ground, wind_comfort.report draws the maps",
         (true, false) => "every direction has been run: give the study the wind of the place (wind_comfort.climate)",
@@ -866,7 +944,7 @@ fn start(s: &mut Session, p: Start) -> Result<Output, ApiError> {
         return Ok(json!({"started": false, "note": "every direction has been run for the case as it stands (again: true runs them once more)"}).into());
     }
     let r = json!({"started": true, "directions": todo.iter().map(|i| bearings[*i]).collect::<Vec<_>>(), "kept_in": folder(&s.output_dir()), "next": "call wind_comfort.status (with wait_s to wait) until state is finished"});
-    s.wind_comfort = Some(StudyHandle::start(&k, todo, &s.output_dir(), Some(s.notifier())));
+    s.wind_comfort = Some(StudyHandle::start(&k, Basis::of(&k.plan, &s.case, s.case_path.as_deref()), todo, &s.output_dir(), Some(s.notifier())));
     Ok(r.into())
 }
 
@@ -900,12 +978,38 @@ fn status(s: &mut Session, p: Status) -> Result<Output, ApiError> {
         });
     }
     r["done"] = json!(k.measured.iter().flatten().map(|m| measured_json(m)).collect::<Vec<_>>());
+    tell_other_versions(&k, &mut r);
+    tell_changes(s, &k, &mut r);
     Ok(r.into())
+}
+
+/// Have the answer `r` on the study `k` of the session's case say what was changed since its directions were run, when that is
+/// why they are to be run again. Whether it is.
+fn tell_changes(s: &Session, k: &Known, r: &mut Value) -> bool {
+    if s.wind_comfort.as_ref().is_some_and(|h| h.running()) {
+        return false;
+    }
+    let changed = k.changed(&s.case, s.case_path.as_deref());
+    if !changed.is_empty() {
+        r["changed_since"] = json!(changed);
+    }
+    !changed.is_empty()
+}
+
+/// Have the answer `r` on the study `k` say which directions another version of FluidCraft ran, and what to do about it.
+fn tell_other_versions(k: &Known, r: &mut Value) {
+    if let Some(t) = k.other_versions(Lang::En) {
+        r["other_versions"] = json!(format!("{t} wind_comfort.start with those directions and again: true runs them with this version."));
+    }
 }
 
 /// A direction that has been run, without its points.
 fn measured_json(m: &Measured) -> Value {
-    json!({"from": m.from, "ended": m.ended, "drift_percent": m.drift.map(|d| tidy(100.0 * d, 2)), "samples": m.samples, "seconds": m.seconds.round()})
+    let mut v = json!({"from": m.from, "ended": m.ended, "drift_percent": m.drift.map(|d| tidy(100.0 * d, 2)), "samples": m.samples, "seconds": m.seconds.round()});
+    if m.is_of_another_version() {
+        v["run_by_version"] = json!(m.version);
+    }
+    v
 }
 
 fn stop(s: &mut Session, _: NoParams) -> Result<Output, ApiError> {
@@ -1037,6 +1141,7 @@ fn results(s: &mut Session, p: Results) -> Result<Output, ApiError> {
             false => "Mean wind: gusts are not in it (wind_comfort.set gusts).",
         }),
     });
+    tell_other_versions(&k, &mut r);
     if !at.is_empty() {
         r["at"] = json!(at);
     }
@@ -1060,7 +1165,7 @@ pub fn page(case: &Case, k: &Known, lang: Lang, title: String) -> Result<String,
     let w = case.wind_comfort.clone().unwrap_or_default();
     let (points, winds, level) = (k.judged(&w)?, k.winds(&w)?, k.plan.level(&w)?);
     let open = k.plan.wind.speed(1.0, k.plan.ground + w.height()) as f32;
-    let mut notes = vec![];
+    let mut notes: Vec<String> = k.other_versions(lang).into_iter().collect();
     if matches!(case.solver.method, SolverMethod::Lbm { .. }) && k.plan.wind.gusts.is_none() {
         notes.push(match lang {
             Lang::Nb => "Vinden kom inn uten vindkast, og da bremser ikke bakken den i Lattice Boltzmann-løseren. Dette er derfor et raskt overslag. Slå på vindkast på innløpet, eller kjør studien med volummetoden (finite volume), før du avgjør noe etter den.".to_string(),
@@ -1153,9 +1258,33 @@ mod folder_tests {
         let Known { plan, keys, .. } = known_of(s);
         let (from, heights) = (plan.bearings[i], plan.heights.clone());
         let share = vec![vec![Some(share); plan.map.len()]; heights.len()];
-        let m = Measured { from, key: keys[i].clone(), version: String::new(), ended: String::new(), drift: None, samples: 1, seconds: 1.0, heights, share, swings: None };
+        let m = Measured {
+            from,
+            key: keys[i].clone(),
+            version: env!("CARGO_PKG_VERSION").into(),
+            ended: String::new(),
+            drift: None,
+            samples: 1,
+            seconds: 1.0,
+            heights,
+            share,
+            swings: None,
+            basis: Some(Basis::of(&plan, &s.case, s.case_path.as_deref())),
+        };
         std::fs::create_dir_all(study).unwrap();
         std::fs::write(study.join(file_stem(from, &keys[i]) + ".json"), serde_json::to_string(&m).unwrap()).unwrap();
+    }
+
+    /// The same with the names and the digest of FluidCraft 0.14.0, and the case that was run, as from `version`: a half.
+    fn keep_as_0_14(s: &Session, study: &Path, i: usize, version: &str) {
+        keep(s, study, i, 0.5);
+        let Known { plan, keys, .. } = known_of(s);
+        let (from, file) = (plan.bearings[i], study.join(file_stem(plan.bearings[i], &keys[i]) + ".json"));
+        let was = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        let m = Measured { version: version.into(), key: key(&plan, from, Digest::as_in_0_14()), basis: None, ..was };
+        std::fs::remove_file(&file).unwrap();
+        std::fs::write(study.join(first_stem(from) + ".json"), serde_json::to_string(&m).unwrap()).unwrap();
+        plan.case(from).save(&study.join(first_stem(from) + ".fluidcraft.toml")).unwrap();
     }
 
     /// The directions of the case that have been run, with the share of the inlet's wind each has.
@@ -1210,6 +1339,91 @@ mod folder_tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// The digests are those of FluidCraft 0.14.0 and of this version for the same case. When this fails, a setting has come
+    /// into the case since, and every study that has been run would have to be run anew: leave it out in [`key`] where it does
+    /// nothing.
+    #[test]
+    fn a_study_that_an_older_version_ran_is_found() {
+        let dir = dir_for("older");
+        let s = house(&dir, 6.0);
+        let Known { plan, keys, .. } = known_of(&s);
+        // (the wind from 270° leaves the house as it stands)
+        assert_eq!((plan.bearings[3], &*key(&plan, 270.0, Digest::as_in_0_14()), &*keys[3]), (270.0, "4a31817cac43d01e", "9138ec91ed7a60a7"));
+
+        let study = folder(&s.output_dir());
+        keep_as_0_14(&s, &study, 1, env!("CARGO_PKG_VERSION"));
+        keep_as_0_14(&s, &study, 3, "0.1.0");
+        let k = known_of(&s);
+        assert_eq!(found(&s), vec![(90.0, 0.5), (270.0, 0.5)]);
+        assert_eq!(k.flows().map(|(_, case)| case.to_path_buf()).collect::<Vec<_>>(), ["from_090", "from_270"].map(|f| study.join(format!("{f}.fluidcraft.toml"))));
+        // it says so of the one that another version ran
+        assert_eq!(k.of_other_versions().map(|m| m.from).collect::<Vec<_>>(), [270.0]);
+        let told = k.other_versions(Lang::En).unwrap();
+        assert!(told.starts_with("1 of 4 directions was run by FluidCraft 0.1.0. This is "), "{told}");
+
+        // run once more, it is this version's
+        keep(&s, &study, 3, 0.75);
+        assert_eq!((found(&s)[1], known_of(&s).other_versions(Lang::En)), ((270.0, 0.75), None));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// When a change of the case asks for every direction again, the study says what it was. Set back, they count again.
+    #[test]
+    fn what_was_changed_since_the_directions_were_run_is_told() {
+        let dir = dir_for("since");
+        let mut s = house(&dir, 6.0);
+        let told = |s: &Session| known_of(s).changed(&s.case, s.case_path.as_deref()).iter().map(|c| c.text()).collect::<Vec<_>>();
+        run(&mut s, "case.save", json!({"path": dir.join("town/house.fluidcraft.toml")}));
+        assert_eq!(told(&s), [""; 0], "none has been run");
+        let study = folder(&s.output_dir());
+        (0..3).for_each(|i| keep(&s, &study, i, 0.5));
+        assert_eq!(told(&s), [""; 0], "the case is as it was, and one is left");
+        let was = s.case.clone();
+        for (id, p, says) in [
+            ("case.set", json!({"speed": 12.0}), &["Speed 10 → 12 m/s"][..]),
+            ("wind_comfort.prepare", json!({"level": "standard"}), &["Fidelity Draft → Standard"]),
+            (
+                "wind_comfort.prepare",
+                json!({"solver": "lattice"}),
+                &["Solver Finite volume RANS, steady, k-ω SST → Lattice Boltzmann, cumulant (D3Q27)", "Wind gusts of boundary \"Inlet\" switched on"],
+            ),
+            ("wind_comfort.set", json!({"y_axis": 20.0}), &["Y axis points to automatic → 20°"]),
+            ("wind_comfort.set", json!({"height": 2.0}), &["Height above the ground automatic → 2 m"]),
+            ("parts.set", json!({"name": "House", "values": {"rotate.z": 15.0}}), &["Part \"House\" turned about Z 0° → 15°"]),
+            ("parts.set", json!({"name": "House", "values": {"size.z": 7.0}}), &["Part \"House\" size along Z 6 → 7 m"]),
+        ] {
+            run(&mut s, id, p);
+            assert_eq!((found(&s), told(&s)), (vec![], says.iter().map(|x| x.to_string()).collect()), "{id}");
+            s.case = was.clone();
+            assert_eq!((found(&s).len(), told(&s).len()), (3, 0), "{id}");
+        }
+
+        // agents are told too; and it is not said of another case that keeps its study in the same folder
+        run(&mut s, "case.set", json!({"speed": 12.0}));
+        for id in ["wind_comfort.plan", "wind_comfort.status"] {
+            assert_eq!(run(&mut s, id, json!({}))["changed_since"], json!(["Speed 10 → 12 m/s"]), "{id}");
+        }
+        run(&mut s, "case.save", json!({"path": dir.join("town/other.fluidcraft.toml")}));
+        assert_eq!((folder(&s.output_dir()), told(&s).len()), (study, 0));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Turned half round, the house and the points stand as they did but for the sign of every x and y.
+    #[test]
+    fn a_y_axis_that_points_the_other_way_leaves_no_direction_run() {
+        let dir = dir_for("round");
+        let mut s = house(&dir, 6.0);
+        let study = folder(&s.output_dir());
+        for by_0_14 in [false, true] {
+            run(&mut s, "wind_comfort.set", json!({"y_axis": 0.0}));
+            (0..4).for_each(|i| if by_0_14 { keep_as_0_14(&s, &study, i, "0.14.0") } else { keep(&s, &study, i, 0.5) });
+            assert_eq!(found(&s).len(), 4, "{by_0_14}");
+            run(&mut s, "wind_comfort.set", json!({"y_axis": 180.0}));
+            assert_eq!(found(&s), [], "{by_0_14}");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     /// A case without a study, or with one that has run nothing, leaves no folder behind when it is saved.
     #[test]
     fn a_case_that_has_run_no_direction_gets_no_folder_for_them() {
@@ -1228,7 +1442,7 @@ mod tests {
 
     /// What the wind from the north has to be measured on, for `c` as it stands.
     fn made_from(c: &Case) -> String {
-        key(&WindPlan::new(c, c.wind_comfort.as_ref().unwrap()).unwrap(), 0.0)
+        key(&WindPlan::new(c, c.wind_comfort.as_ref().unwrap()).unwrap(), 0.0, Digest::default())
     }
 
     /// A house in the finite volumes. The air behind it follows a parameter and the warmth of the wind a table, and the run

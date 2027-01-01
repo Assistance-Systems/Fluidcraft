@@ -295,7 +295,12 @@ impl TwoFluid {
     /// `alpha` the dispersed fraction of each cell at the start, `uc` the continuous phase's
     /// velocity of each cell at the start (the dispersed phase starts with it), and the
     /// continuous phase's `turbulence` model, built on the same mesh.
-    pub fn new(m: FvMesh, bcs: &[(String, PatchBc)], settings: Settings, alpha: Vec<f64>, uc: &dyn Fn(V3) -> V3, turbulence: Option<Turbulence>) -> Result<TwoFluid, String> {
+    pub fn new(m: FvMesh, bcs: &[(String, PatchBc)], settings: Settings, alpha: Vec<f64>, uc: &dyn Fn(V3) -> V3, mut turbulence: Option<Turbulence>) -> Result<TwoFluid, String> {
+        // its equations are solved once in a time step: an under-relaxation left in would let through a part
+        // of the step's change only, and the turbulence would live more slowly than the flow
+        if let Some(t) = turbulence.as_mut() {
+            t.model.set_relaxation(1.0);
+        }
         let n = m.n_cells();
         let nf = m.mesh.n_faces();
         let ni = m.n_internal();

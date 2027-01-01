@@ -23,8 +23,10 @@ tests = "Free surface of a closed tank turning as a solid body against the exact
 doc = ""
 runner = "cargo-test"
 
-# Both quick runs assert themselves: the ring-averaged water heights within 3 % (frozen rotor)
-# and 5 % (sliding mesh) of the paraboloid's rise from the inner to the outer wall.
+# The quick runs assert themselves: the ring-averaged water heights within 3 % (frozen rotor) and 5 %
+# (sliding mesh) of the paraboloid's rise from the inner to the outer wall, and 4 % where the whole mesh
+# turns; in the full tank the pressure's rise from ring to ring within 3 %; and the water of a full box
+# that turns with its whole mesh within 5 mm/s of the box.
 [[harness.run]]
 grid = "frozen-rotor-4x24x8"
 tier = "quick"
@@ -33,8 +35,29 @@ test = "vof_rotation"
 filter = "a_tank_turning_as_a_frozen_rotor_takes_the_paraboloid_surface"
 
 [[harness.run]]
-grid = "sliding-ring-2x16-2x20x8"
+grid = "sliding-ring-3x24-3x30x12"
 tier = "quick"
 package = "fluidcraft-fv"
 test = "vof_rotation"
 filter = "a_tank_with_a_sliding_inner_ring_takes_the_paraboloid_surface"
+
+[[harness.run]]
+grid = "full-tank-sliding-ring-4x32-4x40x16"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "vof_rotation"
+filter = "a_full_tank_with_a_sliding_inner_ring_turns_as_one_body"
+
+[[harness.run]]
+grid = "whole-mesh-4x24x8"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "vof_rotation"
+filter = "a_tank_that_turns_with_its_whole_mesh_takes_the_paraboloid_surface"
+
+[[harness.run]]
+grid = "full-box-whole-mesh-16x16"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "vof_rotation"
+filter = "a_full_box_that_turns_with_its_whole_mesh_takes_the_water_with_it"

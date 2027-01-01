@@ -41,6 +41,30 @@ test = "propeller_open_water"
 filter = "the_open_water_curve_on_217_000_cells"
 ignored = true
 
+[[harness.run]]
+grid = "blade-74324-four-ratios-curvature-correction"
+tier = "full"
+package = "fluidcraft-fv"
+test = "propeller_open_water"
+filter = "the_open_water_curve_with_the_curvature_correction"
+ignored = true
+
+[[harness.run]]
+grid = "blade-74324-transition"
+tier = "full"
+package = "fluidcraft-fv"
+test = "propeller_open_water"
+filter = "the_transition_equation_lifts_the_thrust_and_lowers_the_torque"
+ignored = true
+
+[[harness.run]]
+grid = "blade-three-grids"
+tier = "full"
+package = "fluidcraft-fv"
+test = "propeller_open_water"
+filter = "the_design_point_does_not_hang_on_the_grid"
+ignored = true
+
 [setup]
 geometry = "three blades without skew or rake, D = 0.3048 m, hub 0.2 D: NACA 66 (DTMB modified) thickness on an a = 0.8 mean line; chord, pitch, thickness and camber at ten radii; the blade ends at 99 % of the radius, where its chord closes"
 flow = "water at 10 revolutions a second; advance ratio J = V / (n D) = 0.5, 0.833 (design), 0.889 and 1.1; 0.5 % turbulence"

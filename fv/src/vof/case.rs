@@ -573,6 +573,13 @@ fn build(setup: &Setup, region: &str, mesh: PolyMesh, overset: Option<OversetPar
         Some(note) => Some(note),
         None => super::scale_case::attach(&mut s, reg, phys, &bcs, &inlet_turbulence, nu, &pnode)?,
     };
+    // the curvature correction of SST and Spalart–Allmaras, with the frames of the frozen rotors
+    let n = s.m.n_cells();
+    if let Some(t) = s.turbulence.as_mut() {
+        let zones = s.rotation.iter().flat_map(|r| &r.zones);
+        let frames = zones.filter(|z| z.treatment == super::rotation::Treatment::FrozenRotor).map(|z| (z.spin.vector(), &z.cells[..]));
+        crate::turbulence::curvature::switch_on(t, n, phys.curvature_correction.as_ref(), frames);
+    }
     // the turbulence that plants make and break up
     if let Some(z) = s.zones.as_mut() {
         z.join_turbulence(s.turbulence.as_mut());

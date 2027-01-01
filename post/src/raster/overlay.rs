@@ -399,7 +399,8 @@ pub(super) fn draw(img: &mut Image, d: &Drawing, cam: &Camera, opts: &RenderOpti
     }
 
     // the scene's own text, placed by fractions of the picture from its first pixel, centred on
-    // its point; smaller when it would not fit across the picture, on a soft panel of the
+    // its point; smaller when it would not fit across the picture, or beside the colour bars at its
+    // end (which only a line that is placed there lies over), on a soft panel of the
     // background's colour so it reads over any field. A line that would lie over the title goes
     // below its strip, and the next one below that when it is in its way. Placeholders are filled
     // in from the drawing's live values.
@@ -417,14 +418,15 @@ pub(super) fn draw(img: &mut Image, d: &Drawing, cam: &Camera, opts: &RenderOpti
     texts.sort_by(|a, b| a.y.total_cmp(&b.y));
     for a in texts {
         let words = crate::live::expand(&a.text, d.live.as_ref());
+        let at = (a.x.clamp(0.0, 1.0) * pw as f32).round() as i32;
+        let end = if at < sx1 { sx1 } else { pw };
         let mut ka = ((a.size / 6.0 * ui).round() as u32).clamp(1, 12);
-        while ka > 1 && font::width(&words, ka) as i32 > pw - 2 * m {
+        while ka > 1 && font::width(&words, ka) as i32 > end - 2 * m {
             ka -= 1;
         }
         let (w, h, pad) = (font::width(&words, ka) as i32, line_height(ka), 2 * ka as i32);
-        let x = (a.x.clamp(0.0, 1.0) * pw as f32).round() as i32 - w / 2;
         let y = (a.y.clamp(0.0, 1.0) * ph as f32).round() as i32 - h / 2;
-        let (x, said) = (x.clamp(0, (pw - w).max(0)), y.clamp(0, (ph - h).max(0)));
+        let (x, said) = ((at - w / 2).clamp(0, (end - w).max(0)), y.clamp(0, (ph - h).max(0)));
         let mut y = said;
         while let Some(t) = taken.iter().find(|t| x - pad < t[2] && x + w + pad > t[0] && y - pad < t[3] && y + h > t[1]) {
             y = t[3] + pad;

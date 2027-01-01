@@ -502,7 +502,8 @@ pub struct LocalNu {
 }
 
 /// What a time step changes in a [`Turbulence`]: the model's fields with their old time levels
-/// and boundary values, its eddy viscosity and per-cell state, and the wall state. Saved before
+/// and boundary values, its eddy viscosity and per-cell state, the wall state and the curvature
+/// correction's strain rates. Saved before
 /// a step by [`Turbulence::save_state`] and put back by [`Turbulence::restore_state`], so that a
 /// step redone in an outer coupling iteration advances the turbulence once, from where the first
 /// try started, and gives the same result bit for bit.
@@ -512,6 +513,7 @@ pub struct TurbulenceState {
     nut: Vec<f64>,
     state: Vec<Vec<f64>>,
     wall: WallValues,
+    curvature: Option<curvature::Curvature>,
 }
 
 impl Turbulence {
@@ -717,14 +719,14 @@ impl Turbulence {
         }
     }
 
-    /// The state a time step changes ([`TurbulenceState`]). The curvature correction's factor
-    /// is not part of it (the free-surface solver, the one that redoes steps, has none).
+    /// The state a time step changes ([`TurbulenceState`]).
     pub fn save_state(&self) -> TurbulenceState {
         TurbulenceState {
             fields: self.model.fields().into_iter().cloned().collect(),
             nut: self.model.nut().to_vec(),
             state: self.model.state().into_iter().map(|(_, v)| v.to_vec()).collect(),
             wall: self.wall.values(),
+            curvature: self.curvature.clone(),
         }
     }
 
@@ -741,6 +743,7 @@ impl Turbulence {
             v.clone_from(s);
         }
         self.wall.set_values(&saved.wall);
+        self.curvature.clone_from(&saved.curvature);
     }
 
     /// Write what the next iteration goes on from besides the model's own fields and state: the wall treatment's

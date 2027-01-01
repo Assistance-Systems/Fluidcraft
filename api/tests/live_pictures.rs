@@ -45,7 +45,22 @@ fn pictures_on_their_steps(gpu: bool) {
         }
     }
     let stopping: ObjectList<StopCriterion> = [StopCriterion::new(StopKind::Steps { steps: 30 })].into_iter().collect();
-    let spec = RunSpec { opts: case.tunnel_opts(), gpu, stopping, reports: case.reports.clone(), live_slices: true, scenes, live_fields: false, record: None, fv: None, resume: None, surface_part: None, budget: Default::default(), normalisation: Default::default() };
+    let spec = RunSpec {
+        opts: case.tunnel_opts(),
+        gpu,
+        stopping,
+        reports: case.reports.clone(),
+        live_slices: true,
+        scenes,
+        live_fields: false,
+        record: None,
+        fv: None,
+        resume: None,
+        earlier: None,
+        surface_part: None,
+        budget: Default::default(),
+        normalisation: Default::default(),
+    };
     let evs = Arc::new(Mutex::new(vec![]));
     let e2 = evs.clone();
     let tx = spawn(spec, move |e| {
@@ -111,6 +126,7 @@ fn a_busy_computer_gives_the_same_results() {
             record: None,
             fv: None,
             resume: None,
+            earlier: None,
             surface_part: None,
             budget: Default::default(),
             normalisation: Default::default(),

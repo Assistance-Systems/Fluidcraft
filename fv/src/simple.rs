@@ -127,9 +127,10 @@ pub struct Settings {
     /// On by default since 2026-12-25; off, the solver takes the steps it took before.
     pub fresh_boundary: bool,
     /// Green-Gauss pressure gradient in the cells on either side of a face where one of them takes under a tenth of the
-    /// way between the centres (a crushed prism stack under a core cell: [`Simple::pressure_gradient`]). Off by default: it
-    /// keeps a run with prism layers of a hundredth of a millimetre at sharp edges from breaking down, but it makes the
-    /// force on smooth bodies with layers clearly wrong (a sphere's drag half of the right one).
+    /// way between the centres (a crushed prism stack under a core cell: [`Simple::pressure_gradient`]). Off by default:
+    /// runs with prism layers of a hundredth of a millimetre at sharp edges hold without it, as the cells of such a stack
+    /// take their gradients from what stands on their faces ([`grad::least_squares`]), and it makes the force on smooth
+    /// bodies with layers clearly wrong (a sphere's drag coefficient 0.055 against 0.126, on finer cells 0.033 against 0.259).
     pub thin_layer_gradient: bool,
 }
 
@@ -942,19 +943,21 @@ impl Simple {
         cells
     }
 
-    /// Pressure gradient for the momentum equation: least squares. (The conservative
-    /// skew-corrected Green–Gauss gradient diverged on triangles; see the notes in VALIDATION.md.)
+    /// Pressure gradient for the momentum equation: least squares, and in the cells of a crushed stack from what stands on
+    /// their faces ([`grad::least_squares`]). (The conservative skew-corrected Green–Gauss gradient diverged on triangles; see
+    /// the notes in VALIDATION.md.)
     fn pressure_gradient(&self) -> Vec<V3> {
         let mut g = grad::least_squares(&self.m, &self.p);
         // At a face where one cell takes under a tenth of the way between the centres (the top of a crushed
-        // stack under a core cell, [`ops::LOPSIDED`] and a little beyond) the least-squares gradient of the
+        // stack under a core cell, [`ops::LOPSIDED`] and a little beyond) a least-squares gradient of the
         // pressure weights the thin cell by its distance, as any neighbour, though the face it shares with
         // the core cell is a hundredth of the core cell's section. A flux through the face moves the pressure
         // of the stack, the pressure moves the core cell's velocity through that gradient, and the velocity
         // moves the flux: the loop doubled the flux through the face at every outer iteration (a wing's
         // trailing edge from the third iteration, a car's roof edges; steady runs broke down at step 30 to
-        // 60, 2026-12-31). The two cells' gradients come from the sum of the pressure on their faces instead,
-        // where the thin cell counts by its face.
+        // 60, 2026-12-31). With the cells of the stack taking what stands on their faces those runs hold. With
+        // the setting on, both cells of such a face take the sum of the pressure on their faces instead, where
+        // the thin cell counts by its face.
         let cells = if self.settings.thin_layer_gradient { self.green_gauss_cells() } else { Vec::new() };
         if !cells.is_empty() {
             let gg = grad::green_gauss(&self.m, &self.p);

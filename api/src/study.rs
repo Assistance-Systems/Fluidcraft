@@ -6,18 +6,18 @@
 //! every report of a run gives (the last one, or the mean of one that swings), read back from the
 //! run's folder, so a study, a report and `results.get` share one source.
 
-use crate::changes::shown;
+use crate::changes::{shown, Changed};
 use crate::commands::{execute, resolve, stl_part, stl_part_name_of, stl_part_placeable};
 use crate::guard::lock;
 use crate::labels::field_words;
-use crate::report_table::{on_its_way, Row};
+use crate::report_table::{constant, on_its_way, Row};
 use crate::run::{RunState, RunWatch};
-use crate::runs::{self, CaseRun};
+use crate::runs::{self, CaseRun, Files};
 use crate::session::{Part, Session};
 use fluidcraft::case::{shown_as, values_in, Case, MeshKind, RefArea, ReportKind, RunKind, StopCriterion, StopKind};
 use fluidcraft::parts::PartSource;
 use fluidcraft::preflight::{duration, flow_throughs_of, level_of, takes_level, Level};
-use fluidcraft_case::restart::write_atomic;
+use fluidcraft_case::restart::{write_atomic, RestartFile};
 use fluidcraft_case::setup::Continuum;
 use fluidcraft_case::units::{self, Quantity};
 use fluidcraft_case::wind::named_bearing;
@@ -758,6 +758,8 @@ pub struct Planned {
     pub is_the_case: bool,
     /// The run the case has of it already.
     pub run: Option<u32>,
+    /// The run of it that ended before it had its values, and the step the variant goes on from.
+    pub goes_on: Option<(u32, u64)>,
     /// Its part has been made, so what `run` says is certain. A run of a part that has not been made had
     /// the same parts from the same files; the study looks again when it has made them.
     pub made: bool,
@@ -765,24 +767,36 @@ pub struct Planned {
 }
 
 /// Look at variant `v` before it runs: whether it can, what it costs, and whether the case has a
-/// run of it. `before`: the case's runs, newest first ([`finished`]).
+/// run of it. `before`: the case's runs, newest first ([`runs_before`]).
 pub fn look_at(s: &Session, params: &[Parameter], v: &Variant, before: &[Arc<CaseRun>]) -> Planned {
     let session = variant_session(s, params, v);
     let vs = match &session {
         Ok(vs) => vs,
-        Err(e) => return Planned { cannot: Some(e.clone()), session, is_the_case: false, run: None, made: false, cost: Cost::default() },
+        Err(e) => return Planned { cannot: Some(e.clone()), session, is_the_case: false, run: None, goes_on: None, made: false, cost: Cost::default() },
     };
     let cannot = vs.missing_for_run().or_else(|| vs.case.check().into_iter().find(|i| i.error).map(|i| i.message));
     let is_the_case = same_case(&vs.case, &s.case);
     // (the shape of a part that has not been made is not known)
-    let made = vs.case.tunnel.parts == s.case.tunnel.parts && vs.case.tunnel.stl == s.case.tunnel.stl;
-    let run = if made { run_from_before(vs, before) } else { run_of_the_parts(vs, before) }.map(|r| r.run);
-    let cost = match (vs.estimate(), vs.fv_estimate(None)) {
-        (Some(e), _) => Cost { cells: Some(e.cells), seconds: e.seconds.map(|s| (s, s)) },
-        (_, Some(e)) => Cost { cells: Some(e.cells), seconds: e.seconds.map(|most| (e.seconds_at_least.unwrap_or(most), most)) },
-        _ => Cost::default(),
+    let made = has_its_part(vs, s);
+    let (run, goes_on) = match there(vs, before, made) {
+        Some(There::Done(r)) => (Some(r.run), None),
+        Some(There::Begun(r, from)) => (None, Some((r.run, from.step))),
+        None => (None, None),
     };
-    Planned { cannot, is_the_case, run, made, cost, session }
+    // (the time of one step tells how much of it has been done)
+    let (cells, time, step) = match (vs.estimate(), vs.fv_estimate(None)) {
+        (Some(e), _) => (Some(e.cells), e.seconds.map(|s| (s, s)), e.seconds.zip(e.steps).map(|(t, n)| t / n.max(1) as f64)),
+        (_, Some(e)) => (Some(e.cells), e.seconds.map(|most| (e.seconds_at_least.unwrap_or(most), most)), e.seconds_per_step),
+        _ => (None, None, None),
+    };
+    let done = goes_on.zip(step).map_or(0.0, |((_, n), t)| n as f64 * t);
+    let cost = Cost { cells, seconds: time.map(|(least, most)| ((least - done).max(0.0), (most - done).max(0.0))) };
+    Planned { cannot, is_the_case, run, goes_on, made, cost, session }
+}
+
+/// Whether the part of `vs`, a variant of the case of `s` whose own part is not made ([`variant_session`]), is the one `s` has.
+fn has_its_part(vs: &Session, s: &Session) -> bool {
+    vs.case.tunnel.parts == s.case.tunnel.parts && vs.case.tunnel.stl == s.case.tunnel.stl
 }
 
 fn same_case(a: &Case, b: &Case) -> bool {
@@ -794,39 +808,54 @@ fn same_case(a: &Case, b: &Case) -> bool {
     of(a) == of(b)
 }
 
-/// The case's runs that ended by their own stopping criteria and were made by this version, newest
-/// first: what a study may take a variant's values from.
-pub fn finished(s: &Session) -> Vec<Arc<CaseRun>> {
+/// The case's runs that were made by this version and have their values from the start of the flow, newest
+/// first: what a study may take a variant's values from, or go on with.
+pub fn runs_before(s: &Session) -> Vec<Arc<CaseRun>> {
     let runs = s.runs_of_case();
-    runs.iter()
-        .rev()
-        .filter_map(|(n, d)| runs::stored(s, *n, d).ok())
-        .filter(|r| r.manifest.state == "finished" && r.manifest.resumed_from.is_none() && r.manifest.fluidcraft_version == env!("CARGO_PKG_VERSION"))
-        .collect()
+    runs.iter().rev().filter_map(|(n, d)| runs::stored(s, *n, d).ok()).filter(|r| r.whole() && r.of_this_version()).collect()
 }
 
-/// The run among `before` that had the set-up `vs` has, with a value of each of its reports.
-fn run_from_before(vs: &Session, before: &[Arc<CaseRun>]) -> Option<Arc<CaseRun>> {
-    let shape = vs.shape();
-    before.iter().find(|r| answers(r, vs, shape.as_deref())).cloned()
+/// What the case has of a variant before it runs.
+enum There {
+    /// A run that has the answer, with a value of each of its reports.
+    Done(Arc<CaseRun>),
+    /// One that came part of the way, and the restart file to go on from.
+    Begun(Arc<CaseRun>, RestartFile),
 }
 
-/// [`run_from_before`] for a variant whose part has not been made: one with the same parts, made from
-/// files that have not been written since.
-fn run_of_the_parts(vs: &Session, before: &[Arc<CaseRun>]) -> Option<Arc<CaseRun>> {
-    let parts = parts_read(&vs.case);
-    let written = parts.iter().filter_map(|p| file_of(&p.source)).map(|f| std::fs::metadata(f).and_then(|m| m.modified()).ok()).collect::<Option<Vec<_>>>()?;
-    let since = |r: &CaseRun| written.iter().any(|t| *t > std::time::UNIX_EPOCH + Duration::from_millis(r.manifest.started_ms));
-    before.iter().find(|r| parts_read(&r.case) == parts && !since(r) && answers(r, vs, r.manifest.shape.as_deref())).cloned()
+/// What there is of the variant `vs` among the runs `before`, newest first. `made`: its part has been made. One whose part has
+/// not is held against the runs that had the same parts, made from files that have not been written since.
+fn there(vs: &Session, before: &[Arc<CaseRun>], made: bool) -> Option<There> {
+    let had: Vec<(&Arc<CaseRun>, Files)> = if made {
+        let files = vs.files();
+        before.iter().map(|r| (r, files.clone())).collect()
+    } else {
+        let parts = parts_read(&vs.case);
+        let written = parts.iter().filter_map(|p| file_of(&p.source)).map(|f| std::fs::metadata(f).and_then(|m| m.modified()).ok()).collect::<Option<Vec<_>>>()?;
+        let since = |r: &CaseRun| written.iter().any(|t| *t > std::time::UNIX_EPOCH + Duration::from_millis(r.manifest.started_ms));
+        let others = runs::other_files(&vs.case);
+        let same = before.iter().filter(|r| parts_read(&r.case) == parts && !since(r));
+        same.map(|r| (r, Files { shape: r.manifest.shape.clone(), others: others.clone() })).collect()
+    };
+    // one that has settled, and otherwise the one that came farthest; the newest of those that are alike
+    let answered = had.iter().filter(|(r, files)| answers(r, vs, files)).map(|(r, _)| *r);
+    if let Some(r) = answered.min_by_key(|r| (!r.settled(), std::cmp::Reverse(r.manifest.steps))) {
+        return Some(There::Done(r.clone()));
+    }
+    let names = report_names(vs);
+    let begun = had.iter().filter_map(|(r, files)| Some((*r, r.left_off(vs, files, &names)?)));
+    begun.min_by_key(|(_, from)| std::cmp::Reverse(from.step)).map(|(r, from)| There::Begun(r.clone(), from))
 }
 
-/// Whether run `r` had the set-up of `vs`, whose part has the digest `shape`, and has a value of each
-/// of its reports.
-fn answers(r: &CaseRun, vs: &Session, shape: Option<&str>) -> bool {
-    let reports = &vs.case.reports;
-    let names: Vec<&str> = reports.iter().map(|r| r.name.as_str()).collect();
-    let has_all = reports.iter().filter(|x| x.needs_run()).all(|x| r.rows.iter().any(|y| y.name == x.name && runs::value(y).is_some()));
-    has_all && r.had(&vs.case, shape, &names)
+fn report_names(vs: &Session) -> Vec<&str> {
+    vs.case.reports.iter().map(|r| r.name.as_str()).collect()
+}
+
+/// Whether run `r` has the answer of `vs`, which has `files`: it had the same set-up, came as far as it should, and has a value
+/// of each of the reports.
+fn answers(r: &CaseRun, vs: &Session, files: &Files) -> bool {
+    let has_all = vs.case.reports.iter().filter(|x| x.needs_run()).all(|x| r.rows.iter().any(|y| y.name == x.name && runs::value(y).is_some()));
+    has_all && r.came_far_enough(vs) && r.had(&vs.case, files, &report_names(vs))
 }
 
 /// The case's parts, each with the full path of the file it is read from. The case's one STL file is a
@@ -913,9 +942,8 @@ impl StudyProgress {
 
     /// How long the rest takes, s, at least and at most: what was expected of each variant that is
     /// left, and of them all together as much more or less as those that are done took. Until one is
-    /// done, the one that runs tells how fast it goes. `now`: the step it is at, the step it ends at
-    /// the latest, and how long it has run, s. None when nothing tells.
-    pub fn left(&self, now: Option<(usize, Option<usize>, f64)>) -> Option<(f64, f64)> {
+    /// done, the one that runs (`now`) tells how fast it goes. None when nothing tells.
+    pub fn left(&self, now: Option<Now>) -> Option<(f64, f64)> {
         if self.state != "running" {
             return None;
         }
@@ -927,25 +955,54 @@ impl StudyProgress {
         let took = done.fold((0.0, 0.0), |a, d| (a.0 + d.0, a.1 + d.1));
         // (its first steps also have the time it took to get ready)
         let pace = || {
-            let (step, last, gone) = now.filter(|n| n.0 >= 20)?;
+            let n = now.filter(|n| n.done() >= 20)?;
             let most = (*self.expected.get(self.current?)?)?.1;
-            (most > 0.0).then_some(gone / step as f64 * last? as f64 / most)
+            (most > 0.0).then_some(n.seconds / n.done() as f64 * n.in_all()? as f64 / most)
         };
         let k = if took.1 > 0.0 { took.0 / took.1 } else { pace().unwrap_or(1.0) };
         let (mut least, mut most) = (0.0, 0.0);
         for (i, (_, e)) in self.variants.iter().zip(&self.expected).enumerate().filter(|(_, (v, _))| out(v).is_none()) {
             let (a, b) = (*e)?;
             let (mut a, mut b) = (k * if took.1 > 0.0 { b } else { a }, k * b);
-            if let Some((step, last, gone)) = now.filter(|_| self.current == Some(i)) {
-                (a, b) = ((a - gone).max(0.0), b - gone);
+            if let Some(n) = now.filter(|_| self.current == Some(i)) {
+                (a, b) = ((a - n.seconds).max(0.0), b - n.seconds);
                 if b <= 0.0 {
                     // longer than it should take: it can last as long as its steps
-                    b = last.filter(|_| step > 0).map_or(0.0, |l| gone / step as f64 * l.saturating_sub(step) as f64);
+                    let to_go = n.in_all().filter(|_| n.done() > 0).map(|all| all.saturating_sub(n.done()));
+                    b = to_go.map_or(0.0, |k| n.seconds / n.done() as f64 * k as f64);
                 }
             }
             (least, most) = (least + a, most + b);
         }
         (most > 0.0).then_some((least, most))
+    }
+}
+
+/// How far the run of a study that goes has come.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Now {
+    pub step: usize,
+    /// The step it began at: 0, or where the run that it goes on from ended.
+    pub from: usize,
+    /// The step it ends at, at the latest.
+    pub last: Option<usize>,
+    /// How long it has gone, s.
+    pub seconds: f64,
+}
+
+impl Now {
+    /// The steps it has done, and those it does at most.
+    fn done(&self) -> usize {
+        self.step.saturating_sub(self.from)
+    }
+
+    fn in_all(&self) -> Option<usize> {
+        Some(self.last?.saturating_sub(self.from))
+    }
+
+    /// The share of its steps that it has done, 0 to 1.
+    pub fn part(&self) -> f64 {
+        self.in_all().filter(|n| *n > 0).map_or(0.0, |n| (self.done() as f64 / n as f64).min(1.0))
     }
 }
 
@@ -1001,7 +1058,7 @@ impl StudyHandle {
     /// ([`look_at`]). What the case has a run of is there at once, where that is certain.
     pub fn start(base: &Session, spec: StudySpec, variants: Vec<Variant>, planned: &[Planned]) -> StudyHandle {
         let units: BTreeMap<String, String> = base.case.reports.iter().map(|r| (r.name.clone(), r.unit().to_string())).collect();
-        let before = finished(base);
+        let before = runs_before(base);
         let expected = planned.iter().map(|x| if x.run.is_some() { Some((0.0, 0.0)) } else { x.cost.seconds }).collect();
         let to_pick_one = unsure_which_is_best(&base.case, &spec.parameters).then(|| PICK_ONE.to_string());
         let mut progress = StudyProgress { spec: spec.clone(), variants: variants.clone(), state: "running".into(), units, expected, to_pick_one, ..Default::default() };
@@ -1071,9 +1128,9 @@ impl StudyHandle {
         self.stop.store(true, Ordering::SeqCst);
     }
 
-    /// The step of the run going on, the step it ends at the latest, and how long it has gone, s.
-    pub fn run_now(&self) -> Option<(usize, Option<usize>, f64)> {
-        lock(&self.now).as_ref().map(|w| w.progress(|p| (p.step, p.total_steps, p.elapsed_s)))
+    /// How far the run that goes has come.
+    pub fn run_now(&self) -> Option<Now> {
+        lock(&self.now).as_ref().map(|w| w.progress(|p| Now { step: p.step, from: p.first_step, last: p.total_steps, seconds: p.elapsed_s }))
     }
 
     /// How long the rest takes, s, at least and at most ([`StudyProgress::left`]).
@@ -1169,36 +1226,23 @@ impl Work {
         }
     }
 
-    /// Run a variant to its end, or take the run the case has of it. Its values, and the goals the
-    /// case is run for.
+    /// Run a variant to its end, or take the run the case has of it: its values when it came to its end,
+    /// and where it left off when it did not. The variant's values, and the goals the case is run for.
     fn run_one(&self, mut s: Session, v: &Variant) -> (Outcome, Vec<String>) {
-        if let Some(r) = run_from_before(&s, &self.before) {
-            return outcome(v, &r, &self.params, true);
-        }
+        let from = match there(&s, &self.before, true) {
+            Some(There::Done(r)) => return outcome(v, &r, &self.params, true),
+            // (the newest of its restart files that reads back whole)
+            Some(There::Begun(r, _)) => r.restarts().latest().map(|(info, ..)| info.path),
+            None => None,
+        };
         // what was varied goes with the run, but one that is the case as it is is its ordinary run
         s.variant = (!same_case(&s.case, &self.base.case)).then(|| words(v, &self.params));
-        if let Err(e) = s.start_run() {
-            return (failed(v, e), vec![]);
-        }
-        lock(&self.made).extend(s.run_dir.clone());
-        let r = s.run.as_ref().expect("started");
-        let w = r.watch();
-        *lock(&self.now) = Some(r.watch());
-        while r.progress(|p| p.state.active()) {
-            if self.stop.load(Ordering::SeqCst) {
-                r.request(crate::run::RunRequest::Stop);
-            }
-            w.wait_end(Duration::from_millis(500));
-        }
-        let (state, error, seconds) = r.progress(|p| {
-            let state = match p.state {
-                RunState::Finished => "finished",
-                RunState::Stopped => "stopped",
-                _ => "failed",
-            };
-            (state, p.error.clone(), p.elapsed_s)
-        });
-        s.keep_run_facts();
+        // one that cannot go on is made from the start
+        let went_on = from.and_then(|file| self.go(&mut s, Some(file)).ok()).filter(|e| e.steps > 0 || e.state != "failed");
+        let Ended { state, error, seconds, .. } = match went_on.map_or_else(|| self.go(&mut s, None), Ok) {
+            Ok(e) => e,
+            Err(e) => return (failed(v, e), vec![]),
+        };
         // Values come from the run folder (one source with reports and results.get); a session
         // that records nothing falls back to the samples in memory.
         let stored = s.run_dir.clone().and_then(|d| runs::stored(&s, folder_number(&d)?, &d).ok());
@@ -1209,6 +1253,40 @@ impl Work {
         (out.state, out.error, out.seconds) = (state.into(), error.or(out.error), Some(seconds));
         (out, first)
     }
+
+    /// Run the case of `s` until it ends, on from the restart file `from` when there is one.
+    fn go(&self, s: &mut Session, from: Option<PathBuf>) -> Result<Ended, String> {
+        s.start_run_from(from)?;
+        lock(&self.made).extend(s.run_dir.clone());
+        let r = s.run.as_ref().expect("started");
+        let w = r.watch();
+        *lock(&self.now) = Some(r.watch());
+        while r.progress(|p| p.state.active()) {
+            if self.stop.load(Ordering::SeqCst) {
+                r.request(crate::run::RunRequest::Stop);
+            }
+            w.wait_end(Duration::from_millis(500));
+        }
+        let ended = r.progress(|p| {
+            let state = match p.state {
+                RunState::Finished => "finished",
+                RunState::Stopped => "stopped",
+                _ => "failed",
+            };
+            Ended { state, error: p.error.clone(), seconds: p.elapsed_s, steps: p.step.saturating_sub(p.first_step) }
+        });
+        s.keep_run_facts();
+        Ok(ended)
+    }
+}
+
+/// How a run of the study ended.
+struct Ended {
+    state: &'static str,
+    error: Option<String>,
+    seconds: f64,
+    /// The steps it did.
+    steps: usize,
 }
 
 /// The number of the run in folder `dir`.
@@ -1229,6 +1307,9 @@ fn outcome(v: &Variant, r: &CaseRun, params: &[Parameter], from_before: bool) ->
     // (the values of a wrong flow are none to compare: one of them would be the lowest or the highest)
     let wrong = m.energy_spot.as_ref().map(|e| crate::report_table::wrong_in_words(e, false));
     let sound = |_: &&Row| wrong.is_none();
+    // a run too short to tell has settled on nothing: its flow has only started
+    let short = !r.rows.iter().any(|x| x.trend.is_some());
+    let started = |x: &Row| short && x.samples > 0 && !constant(x) && reports.by_name(&x.name).is_some_and(|r| !r.of_the_run());
     let out = Outcome {
         id: v.id.clone(),
         state: m.state.clone(),
@@ -1236,7 +1317,7 @@ fn outcome(v: &Variant, r: &CaseRun, params: &[Parameter], from_before: bool) ->
         error: wrong.clone(),
         run: (r.run > 0).then_some(r.run),
         folder: (r.run > 0).then(|| crate::session::absolute(&r.folder)),
-        still_changing: r.rows.iter().filter(sound).filter(|x| on_its_way(x)).map(|x| x.name.clone()).collect(),
+        still_changing: r.rows.iter().filter(sound).filter(|x| on_its_way(x) || started(x)).map(|x| x.name.clone()).collect(),
         seconds: m.finished_ms.map(|t| t.saturating_sub(m.started_ms) as f64 / 1000.0),
         from_before,
     };
@@ -1345,6 +1426,59 @@ impl Session {
     }
 }
 
+impl Session {
+    /// The runs of the session's study that can be read, each with what the study has of it and its variant.
+    fn runs_of_study(&self) -> Vec<(Arc<CaseRun>, Outcome, Variant)> {
+        let Some((outcomes, variants)) = self.study.as_ref().map(|h| h.progress(|p| (p.outcomes.clone(), p.variants.clone()))) else { return vec![] };
+        let read = |o: Outcome| {
+            let v = variants.iter().find(|v| v.id == o.id)?.clone();
+            Some((runs::stored(self, o.run?, o.folder.as_deref()?).ok()?, o, v))
+        };
+        outcomes.into_iter().filter_map(read).collect()
+    }
+
+    /// What was changed in the case since the runs of its study were made, besides what the study varies: the values it
+    /// has are of the case as it was then. Empty where nothing was but how a run goes ([`Changed::how`]), as for the answer
+    /// of a single run.
+    pub fn since_study(&self) -> Vec<Changed> {
+        let Some(params) = self.study.as_ref().map(|h| h.progress(|p| p.spec.parameters.clone())) else { return vec![] };
+        // the runs were made of one case, so any of them tells: the one most like the case as it is, whose part the case
+        // is likely to have (nothing is known of the shape of one that would have to be made first)
+        let now: Vec<Option<Setting>> = params.iter().map(|p| input(&self.case, &p.key, None).ok().and_then(|i| i.now)).collect();
+        let unlike = |v: &Variant| v.values.iter().zip(&now).filter(|(v, now)| now.as_ref() != Some(*v)).count();
+        let Some((run, o, v)) = self.runs_of_study().into_iter().min_by_key(|(.., v)| unlike(v)) else { return vec![] };
+        let vs = match variant_session(self, &params, &v) {
+            Ok(vs) => vs,
+            // (what it varies is gone from the case, or a file of it)
+            Err(e) => return vec![Changed::said(e)],
+        };
+        let goals: Vec<&str> = o.goals.keys().map(String::as_str).filter(|g| self.case.reports.by_name(g).is_some()).collect();
+        let changed = if has_its_part(&vs, self) {
+            run.changed_in(&vs.case, &vs.files(), &goals)
+        } else {
+            let parts = parts_read(&vs.case);
+            let shape = run.manifest.shape.clone().filter(|_| parts == parts_read(&run.case));
+            let mut all = run.changed_in(&vs.case, &Files { shape, others: runs::other_files(&vs.case) }, &goals);
+            let began = std::time::UNIX_EPOCH + Duration::from_millis(run.manifest.started_ms);
+            let again = parts.iter().filter_map(|p| file_of(&p.source)).filter(|f| std::fs::metadata(f).and_then(|m| m.modified()).is_ok_and(|t| t > began));
+            all.extend(again.filter_map(|f| Some(Changed::said(format!("File \"{}\" written again", f.file_name()?.to_string_lossy())))));
+            all
+        };
+        if changed.iter().all(Changed::how) {
+            return vec![];
+        }
+        changed
+    }
+
+    /// How fine the runs of the session's study are, where they are alike in that; of a study without a run, how fine the
+    /// case is.
+    pub fn fidelity_of_study(&self) -> Option<Level> {
+        let mut levels = self.runs_of_study().into_iter().map(|(r, ..)| level_of(&r.case));
+        let first = levels.next().unwrap_or_else(|| level_of(&self.case));
+        first.filter(|_| levels.all(|l| l == first))
+    }
+}
+
 /// More time for the runs of a study whose values still changed when a limit of the case ended them: that
 /// limit, twice as long.
 #[derive(Clone, Debug, PartialEq)]
@@ -1354,9 +1488,11 @@ pub struct Longer {
     /// The limit in words, as it is and as it would be: "2000 iterations", "4000 iterations".
     pub was: String,
     pub to: String,
-    /// How many runs the study makes again then. The others have the answer already: they would end where
+    /// How many runs get more time then. The others have the answer already: they would end where
     /// they did, or are steady and had settled.
     pub runs: usize,
+    /// Each of them goes on from where it ended. Otherwise some are made again from the start.
+    pub go_on: bool,
 }
 
 impl Session {
@@ -1369,16 +1505,17 @@ impl Session {
             let folder = o.folder.as_deref()?;
             let run = runs::stored(self, o.run?, folder).ok()?;
             let ended = run.manifest.reason.as_deref()?;
-            self.case.stopping.by_name(ended).filter(|now| run.case.stopping.by_name(ended) == Some(*now)).cloned()
+            let it = self.case.stopping.by_name(ended).filter(|now| run.case.stopping.by_name(ended) == Some(*now))?.clone();
+            Some((run, it))
         };
-        let ended: Vec<Option<StopCriterion>> = outcomes.iter().map(limit).collect();
-        let now = outcomes.iter().zip(&ended).filter(|(o, _)| !o.still_changing.is_empty()).find_map(|(_, c)| c.as_ref().filter(|c| twice(&c.kind).is_some()))?;
+        let ended: Vec<(&Outcome, Arc<CaseRun>, StopCriterion)> = outcomes.iter().filter_map(|o| limit(o).map(|(r, c)| (o, r, c))).collect();
+        let now = ended.iter().find(|(o, _, c)| !o.still_changing.is_empty() && twice(&c.kind).is_some()).map(|x| &x.2)?;
         let criterion = StopCriterion { kind: twice(&now.kind)?, ..now.clone() };
         let kind = self.case.solver.method.run_kind();
         let words = |c: &StopCriterion| c.kind.describe_for(kind);
-        let again = |o: &Outcome| kind != RunKind::Steady || !o.still_changing.is_empty();
-        let runs = outcomes.iter().zip(&ended).filter(|(o, c)| c.as_ref() == Some(now) && again(o)).count();
-        Some(Longer { was: words(now), to: words(&criterion), criterion, runs })
+        let short: Vec<&CaseRun> = ended.iter().filter(|(o, _, c)| c == now && (kind != RunKind::Steady || !o.still_changing.is_empty())).map(|x| &*x.1).collect();
+        let go_on = short.iter().all(|r| r.whole() && r.of_this_version() && !r.restarts().list().is_empty());
+        Some(Longer { was: words(now), to: words(&criterion), runs: short.len(), go_on, criterion })
     }
 }
 

@@ -236,7 +236,10 @@ impl MeshStatuses {
             self.job.is_none() && st.up_to_date
                 && self.sig == Some(signature(&s.case, s.case_path.as_deref()))
         });
-        s.advice_with_status(status)
+        let (mut issues, facts) = s.advice_with_status(status);
+        // (known by the cells, also of a mesh that is not made yet)
+        issues.extend(self.get(&s.case.solver.mesh).and_then(|st| s.mesh_memory_issue(st)));
+        (issues, facts)
     }
 
     pub fn get(&self, mesh: &str) -> Option<&MeshStatus> {

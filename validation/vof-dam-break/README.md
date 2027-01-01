@@ -43,7 +43,7 @@ Courant number 0.5, interface Courant number 0.25. No surface tension, no wall f
 
 See VALIDATION.md (section "Dam break, Martin & Moyce (1952)") for the table per grid. In short:
 the front stays within 4.1 % of the experiment on the gated grid (16 cells per a) all the way to
-Z = 14 (5.4 % on 32 cells at the last records), and the column
+Z = 14 (within 4.6 % on 32 cells), and the column
 height follows the measurement to H ≈ 0.45, then falls a little more slowly than measured
 (about 0.07 of the initial height at τ ≈ 3).
 

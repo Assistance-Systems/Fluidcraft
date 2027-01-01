@@ -4,7 +4,7 @@
 //! that a study's variants are ordinary runs of the case, which are not made twice, are there when
 //! the case is opened again, and give the case their set-up (`version.restore`).
 
-use fluidcraft_api::study::{time_words, StudyProgress};
+use fluidcraft_api::study::{time_words, Now, StudyProgress};
 use fluidcraft_api::{execute, Session};
 use fluidcraft_report::study::{Outcome, Variant};
 use serde_json::{json, Value};
@@ -58,10 +58,11 @@ fn study(s: &mut Session, p: Value) -> Value {
     ended(s)
 }
 
-/// The status of the study once it has ended.
+/// The status of the study once it has ended. (Its values are of the case as it is: these tests change nothing while it runs.)
 fn ended(s: &mut Session) -> Value {
     for _ in 0..200 {
         let st = ok(s, "study.status", json!({"wait_s": 5}));
+        assert_eq!(st["changed_since"], json!([]), "{st}");
         if st["state"] != "running" {
             return st;
         }
@@ -76,8 +77,9 @@ fn runs(s: &mut Session) -> Vec<(u64, String)> {
     l["runs"].as_array().unwrap().iter().filter(|r| r.get("of_case").is_none()).map(of).collect()
 }
 
-/// The runs of a study that a limit ended before they had settled get twice the time, and the others are not made
-/// again. (Until 2026-12-25 another limit meant that every run was.)
+/// The runs of a study that a limit ended before they had settled go on for twice the time, and the others are not made
+/// again. (Until 2026-12-25 another limit meant that every run was, and until 2026-12-31 a run that went on began from the
+/// start.)
 #[test]
 fn the_runs_that_had_not_settled_get_more_time() {
     let dir = tmp("longer");
@@ -101,18 +103,25 @@ fn the_runs_that_had_not_settled_get_more_time() {
     assert!(st["outcomes"][0]["still_changing"].as_array().is_some_and(|v| v.contains(&json!("Drag force"))), "{st}");
 
     let l = s.study_longer().expect("the limit that ended the first run, twice as long");
-    assert_eq!((l.was.as_str(), l.to.as_str(), l.runs), ("60 iterations", "120 iterations", 1));
+    assert_eq!((l.was.as_str(), l.to.as_str(), l.runs, l.go_on), ("60 iterations", "120 iterations", 1, true));
     let next = st["next"].as_str().unwrap();
-    assert!(next.contains("make the run that \"Maximum steps\" ended at 60 iterations again, with 120 iterations"), "{next}");
+    assert!(next.contains("go on with the run that \"Maximum steps\" ended at 60 iterations, to 120 iterations"), "{next}");
     ok(&mut s, "object.set", json!({"kind": "stop", "name": l.criterion.name, "object": l.criterion}));
     assert_eq!(s.study_longer(), None, "the case has another limit now: running the study again does it");
     let again = s.study.as_ref().unwrap().progress(|p| p.spec.given());
     let plan = ok(&mut s, "study.plan", again.clone());
     assert_eq!((&plan["to_run"], &plan["variants"][1]["already_run"]), (&json!(1), &json!(2)), "{plan}");
-    let st = study(&mut s, again);
+    assert_eq!(plan["variants"][0]["goes_on_from"], json!({"run": 1, "step": 60}), "{plan}");
+    let st = study(&mut s, again.clone());
     assert_eq!((&st["name"], &st["outcomes"][0]["run"], &st["outcomes"][1]["run"]), (&json!("Two angles"), &json!(3), &json!(2)), "{st}");
     let now = ended_by(&mut s);
     assert_eq!((now.len(), now[2].2), (3, 120), "{now:?}");
+    // it did the 60 iterations that were left, and has the values of all 120
+    let of = |s: &mut Session, run: u64| ok(s, "results.get", json!({"run": run, "samples": true, "max_rows": 1000}));
+    let (first, g) = (of(&mut s, 1), of(&mut s, 3));
+    assert!(g["manifest"]["resumed_from"].as_str().is_some_and(|f| f.contains("restart-0000000060")), "{g}");
+    let rows = |g: &Value| g["rows"].as_array().unwrap().clone();
+    assert!(rows(&g).len() == 120 && rows(&g).starts_with(&rows(&first)), "{g}");
 
     // the case has the answer of a run that would have ended there all the same, and not of the one that would not
     let has = |s: &mut Session, angle: f64| {
@@ -120,6 +129,81 @@ fn the_runs_that_had_not_settled_get_more_time() {
         fluidcraft_api::runs::as_now(s).map(|r| r.run)
     };
     assert_eq!((has(&mut s, 8.0), has(&mut s, 0.0)), (Some(2), Some(3)));
+
+    // one that was let go on past its limit until it settled is the study's, whatever the limit
+    ok(&mut s, "run.resume", json!({"run": 3, "steps": 330}));
+    ok(&mut s, "run.status", json!({"wait_s": 300, "until_end": true}));
+    for most in [120, 500] {
+        ok(&mut s, "object.set", json!({"kind": "stop", "name": "Maximum steps", "object": {"name": "Maximum steps", "type": "steps", "steps": most}}));
+        let plan = ok(&mut s, "study.plan", again.clone());
+        let of = |i: usize| &plan["variants"][i]["already_run"];
+        assert_eq!((&plan["to_run"], of(0), of(1)), (&json!(0), &json!(4), &json!(2)), "{most}: {plan}");
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// Have the folder of a run of 40 iterations as it is when the power goes at iteration 35, without what it saves at its end.
+fn cut(folder: &Path) {
+    say(folder, "running");
+    let file = folder.join("samples.csv");
+    let text = std::fs::read_to_string(&file).unwrap();
+    // (in the middle of a line)
+    std::fs::write(&file, text.lines().take(35).collect::<Vec<_>>().join("\n") + "\n35,0.3").unwrap();
+    std::fs::remove_file(folder.join("restart/restart-0000000040.fcck")).unwrap();
+}
+
+/// Write in the folder of a run how it stands.
+fn say(folder: &Path, state: &str) {
+    let file = folder.join("run.json");
+    let mut m: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    (m["state"], m["reason"], m["finished_ms"]) = (json!(state), Value::Null, Value::Null);
+    if state == "running" {
+        // (known when it ends)
+        (m["steps"], m["time"]) = (json!(0), json!(0.0));
+    }
+    std::fs::write(&file, m.to_string()).unwrap();
+}
+
+/// A study goes on with a run that was cut off, or stopped, from the last state it saved, and gives what a run that was
+/// left alone gives. One that did only the steps it was asked for is no answer either, and goes on in the same way.
+#[test]
+fn a_study_goes_on_with_a_run_that_was_cut_off() {
+    let dir = tmp("cut");
+    let mut s = session(&dir);
+    ok(&mut s, "mesh.airfoil", json!({"naca": "0012", "points_around": 40, "radius_chords": 10}));
+    ok(&mut s, "object.set", json!({"kind": "stop", "name": "Maximum steps", "object": {"name": "Maximum steps", "type": "steps", "steps": 40}}));
+    ok(&mut s, "run.autosave", json!({"every_steps": 15, "every_minutes": 0, "keep": 2}));
+    let given = json!({"parameters": [{"key": "angle_of_attack", "values": [2, 4]}]});
+    let first = study(&mut s, given.clone())["outcomes"][1].clone();
+    let folder = |n: u64| Path::new(first["folder"].as_str().unwrap()).with_file_name(format!("{n:03}"));
+    assert_eq!(folder(2).as_os_str().to_str(), first["folder"].as_str());
+    for (state, n) in [("running", 3), ("stopped", 4)] {
+        if state == "stopped" {
+            // the run made of it was cut off before it saved anything, so the one that was stopped is what there is
+            say(&folder(2), state);
+            cut(&folder(3));
+        } else {
+            cut(&folder(2));
+        }
+        let plan = ok(&mut s, "study.plan", given.clone());
+        assert_eq!((&plan["to_run"], &plan["variants"][0]["already_run"]), (&json!(1), &json!(1)), "{state}: {plan}");
+        assert_eq!(plan["variants"][1]["goes_on_from"], json!({"run": 2, "step": 30}), "{state}: {plan}");
+        let st = study(&mut s, given.clone());
+        let now = &st["outcomes"][1];
+        assert_eq!((&now["run"], drag(now)), (&json!(n), drag(&first)), "{state}: {st}");
+        let g = ok(&mut s, "results.get", json!({"run": n, "samples": true, "max_rows": 100}));
+        assert_eq!((g["rows"].as_array().unwrap().len(), &g["manifest"]["steps"]), (40, &json!(40)), "{state}: {g}");
+    }
+
+    ok(&mut s, "case.set", json!({"angle_of_attack": 6}));
+    ok(&mut s, "run.step", json!({"n": 5}));
+    ok(&mut s, "run.status", json!({"wait_s": 300, "until_end": true}));
+    let given = json!({"parameters": [{"key": "angle_of_attack", "values": [6]}]});
+    let plan = ok(&mut s, "study.plan", given.clone());
+    assert_eq!((plan["variants"][0].get("already_run"), &plan["variants"][0]["goes_on_from"]), (None, &json!({"run": 5, "step": 5})), "{plan}");
+    let st = study(&mut s, given);
+    let g = ok(&mut s, "results.get", json!({"run": 6, "samples": true, "max_rows": 100}));
+    assert_eq!((&st["outcomes"][0]["run"], g["rows"].as_array().unwrap().len()), (&json!(6), 40), "{st}");
     std::fs::remove_dir_all(&dir).ok();
 }
 
@@ -248,6 +332,8 @@ fn a_study_makes_ordinary_runs_of_the_case() {
     assert_eq!((st["state"].as_str(), o.len()), (Some("finished"), 2), "{st}");
     assert_eq!(o.iter().map(|o| o["in_words"].as_str().unwrap()).collect::<Vec<_>>(), ["Part turned about Y 0°", "Part turned about Y 60°"]);
     assert!(drag(&o[1]) < 0.9 * drag(&o[0]), "a plate turned away from the wind has less drag: {st}");
+    // five iterations are too few to tell where the flow ends, so neither has settled
+    assert!(o.iter().all(|o| o["still_changing"].as_array().is_some_and(|v| v.contains(&json!("Drag force")))), "{st}");
     // each angle has a frontal area of its own: the force says more than the coefficient
     assert_eq!(st["goals"], json!(["Drag force", "Drag coefficient"]), "{st}");
     // the case is as it was, and the run of it as it was is its own
@@ -346,6 +432,113 @@ fn values_from_before_a_point_was_moved_are_not_taken() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A mesh made elsewhere is written to the same file again, and a table that an inlet follows is read again with other numbers:
+/// the case names what it did, and holds something else. Runs from before are not taken then, and the next one says what is new.
+#[test]
+fn files_that_hold_something_else_make_other_runs() {
+    use fluidcraft_mesh::{block::BlockMesh, foam, PatchKind};
+    let dir = tmp("same-name");
+    let (mesh, ramp) = (dir.join("channel"), dir.join("ramp.csv"));
+    let make_mesh = |high: f64| {
+        let block = BlockMesh::new([8, 4, 4], [0.0; 3], [4.0, high, 1.0]);
+        let sides = fluidcraft_case::setup::DOMAIN_SURFACES.iter().enumerate();
+        foam::write(&mesh, &sides.fold(block, |b, (i, n)| b.side(i, n, PatchKind::Patch)).build().unwrap()).unwrap();
+    };
+    make_mesh(1.0);
+    let mut s = session(&dir);
+    ok(&mut s, "case.new", json!({}));
+    ok(&mut s, "mesh.add", json!({"mesh": {"name": "Channel", "type": "polyhedral", "source": "file", "path": mesh}}));
+    ok(&mut s, "solver.set", json!({"method": {"method": "fv_rans", "time": "steady", "turbulence": "laminar"}}));
+    ok(&mut s, "solver.use_mesh", json!({"mesh": "Channel"}));
+    ok(&mut s, "physics.set", json!({"name": "Fluid", "time": "steady", "turbulence": "laminar"}));
+    ok(&mut s, "boundary.set", json!({"region": "Tunnel", "name": "Tunnel sides", "kind": {"type": "wall", "slip": false}}));
+    ok(&mut s, "object.set", json!({"kind": "stop", "name": "Maximum steps", "object": {"name": "Maximum steps", "type": "steps", "steps": 5}}));
+    ok(&mut s, "report.add", json!({"report": {"name": "Pressure drop", "type": "pressure_drop", "from": ["Inlet"], "to": ["Outlet"]}}));
+    ok(&mut s, "case.save", json!({ "path": dir.join("channel.fluidcraft.toml") }));
+
+    let thick = || json!({"parameters": [{"key": "nu", "values": [0.01, 0.02]}], "name": "Thicker"});
+    let already = |s: &mut Session| -> Vec<Option<u64>> { ok(s, "study.plan", thick())["variants"].as_array().unwrap().iter().map(|v| v["already_run"].as_u64()).collect() };
+    let runs = |st: &Value| -> Vec<u64> { st["outcomes"].as_array().unwrap().iter().map(|o| o["run"].as_u64().unwrap()).collect() };
+    // what was changed from run `with` to run `run`
+    let changed = |s: &Session, run: u32, with: u32| -> Vec<String> {
+        let (lines, _) = fluidcraft_api::runs::table(s, Some(with), None);
+        let line = lines.iter().find(|l| l.run == run).unwrap();
+        line.beside.as_ref().unwrap().changed.iter().map(|c| c.text()).collect()
+    };
+    assert_eq!((runs(&study(&mut s, thick())), already(&mut s)), (vec![1, 2], vec![Some(1), Some(2)]));
+    make_mesh(0.5);
+    assert_eq!(already(&mut s), [None, None]);
+    assert_eq!(runs(&study(&mut s, thick())), [3, 4]);
+    assert_eq!(changed(&s, 3, 1), ["Mesh \"channel\": other contents than before, under the same name"]);
+    // the mesh of before again
+    make_mesh(1.0);
+    assert_eq!(already(&mut s), [Some(1), Some(2)]);
+
+    let numbers = |u: f64| std::fs::write(&ramp, format!("t [s],U [m/s]\n0,{u}\n2,{u}\n")).unwrap();
+    numbers(3.0);
+    ok(&mut s, "table.import", json!({"path": ramp, "name": "Ramp"}));
+    ok(&mut s, "boundary.table", json!({"region": "Tunnel", "name": "Inlet", "quantity": "speed", "table": {"name": "Ramp", "time": "t", "value": "U"}}));
+    assert_eq!((runs(&study(&mut s, thick())), already(&mut s)), (vec![5, 6], vec![Some(5), Some(6)]));
+    numbers(4.0);
+    // (the case has the numbers it read, until it reads them again)
+    assert_eq!(already(&mut s), [Some(5), Some(6)]);
+    ok(&mut s, "table.reload", json!({"name": "Ramp"}));
+    assert_eq!(already(&mut s), [None, None]);
+    assert_eq!(runs(&study(&mut s, thick())), [7, 8]);
+    assert_eq!(changed(&s, 7, 5), ["Table \"Ramp\": other contents than before, under the same name"]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The values of a study are of the case as it was when it ran. One that was changed since says so, for as long as it is,
+/// but not for what the study varies itself.
+#[test]
+fn what_was_changed_since_a_study_is_told() {
+    let dir = tmp("since");
+    let (stl, file) = (dir.join("plate.stl"), dir.join("plate.fluidcraft.toml"));
+    write_box(&stl, [0.4, 2.0, 2.0]);
+    let mut s = session(&dir);
+    set_up(&mut s, &stl);
+    ok(&mut s, "case.save", json!({ "path": file }));
+    let since = |s: &mut Session| -> Vec<String> {
+        let st = ok(s, "study.status", json!({}));
+        st["changed_since"].as_array().unwrap().iter().map(|c| c.as_str().unwrap().to_string()).collect()
+    };
+    study(&mut s, json!({"parameters": [{"key": "speed", "values": [1, 2]}], "name": "Speeds"}));
+    // the speed is what it varies, and how long a run goes at most does not make another case of it
+    let turn = |s: &mut Session, by: f64| ok(s, "part.set", json!({"name": "Part", "placement": {"rotate": [0.0, by, 0.0]}}));
+    let most = |s: &mut Session, n: usize| ok(s, "object.patch", json!({"kind": "stop", "name": "Maximum steps", "path": "/steps", "value": n}));
+    ok(&mut s, "case.set", json!({"speed": 3.0}));
+    most(&mut s, 50);
+    assert_eq!(since(&mut s), [""; 0]);
+    most(&mut s, 5);
+    // the air, and how the part stands
+    ok(&mut s, "case.set", json!({"nu": 0.02}));
+    assert_eq!(since(&mut s), ["Viscosity of material \"Air\" 0.01225 → 0.0245 Pa·s"]);
+    ok(&mut s, "case.set", json!({"nu": 0.01}));
+    turn(&mut s, 30.0);
+    assert_eq!(since(&mut s), ["Part \"Part\" turned about Y 0° → 30°"]);
+    // the case opened again has the same to say, and so does the page of the study
+    ok(&mut s, "case.save", json!({}));
+    let mut t = session(&dir);
+    ok(&mut t, "case.open", json!({ "path": file }));
+    assert_eq!(since(&mut t), ["Part \"Part\" turned about Y 0° → 30°"]);
+    let page = |s: &mut Session| std::fs::read_to_string(ok(s, "study.report", json!({}))["wrote"].as_str().unwrap()).unwrap();
+    assert!(page(&mut t).contains("Changed since: Part &quot;Part&quot; turned about Y 0° → 30°."), "{}", page(&mut t));
+    turn(&mut s, 0.0);
+    assert_eq!((since(&mut s), page(&mut s).contains("Changed since")), (vec![], false));
+
+    // a study of how the part stands, in a case where it stands otherwise than in any of them
+    let turns = json!({"parameters": [{"key": "Part/rotate.y", "values": [20, 40]}], "name": "Angles"});
+    study(&mut s, turns);
+    turn(&mut s, 10.0);
+    assert_eq!(since(&mut s), [""; 0]);
+    // its file was written again: what shape the part had then is not known without making it
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    write_box(&stl, [0.4, 1.0, 2.0]);
+    assert_eq!(since(&mut s), ["File \"plate.stl\" written again"]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A study of several designs of a part on cells larger than Final's says what tells the best of them: such cells can
 /// turn two designs round. One of the speed has none to pick.
 #[test]
@@ -377,21 +570,25 @@ fn the_time_left_follows_the_runs() {
     let variants = ["V01", "V02", "V03"].map(|id| Variant { id: id.into(), values: vec![] }).to_vec();
     let mut p = StudyProgress { variants, state: "running".into(), current: Some(0), expected: vec![Some((100.0, 200.0)); 3], ..Default::default() };
     assert_eq!(p.left(None), Some((300.0, 600.0)));
+    let at = |step, seconds| Some(Now { step, from: 0, last: Some(100), seconds });
     // the first steps have the time the mesh took in them
-    assert_eq!(p.left(Some((5, Some(100), 20.0))), Some((280.0, 580.0)));
+    assert_eq!(p.left(at(5, 20.0)), Some((280.0, 580.0)));
     // half of the steps in a quarter of the time: twice as fast as expected
-    assert_eq!(p.left(Some((50, Some(100), 50.0))), Some((100.0, 250.0)));
+    assert_eq!(p.left(at(50, 50.0)), Some((100.0, 250.0)));
+    // and so it is for one that goes on from step 40 and has done half of the 60 it has left
+    let on = Now { step: 70, from: 40, last: Some(100), seconds: 50.0 };
+    assert_eq!((on.part(), p.left(Some(on))), (0.5, Some((100.0, 250.0))));
     // one ended after 80 of its 200 s, so the others are taken to do that as well
     p.outcomes = vec![Outcome { id: "V01".into(), state: "finished".into(), seconds: Some(80.0), ..Default::default() }];
     p.current = Some(1);
-    assert_eq!(p.left(Some((50, Some(100), 30.0))), Some((130.0, 130.0)));
+    assert_eq!(p.left(at(50, 30.0)), Some((130.0, 130.0)));
     // the second takes longer than that: its steps can last for 60 s more, and the third is still to come
-    assert_eq!(p.left(Some((60, Some(100), 90.0))), Some((80.0, 140.0)));
+    assert_eq!(p.left(at(60, 90.0)), Some((80.0, 140.0)));
     p.outcomes.push(Outcome { id: "V02".into(), state: "finished".into(), seconds: Some(80.0), ..Default::default() });
     p.current = Some(2);
-    let last = p.left(Some((60, Some(100), 90.0)));
+    let last = p.left(at(60, 90.0));
     assert_eq!((last, time_words(last.unwrap())), (Some((0.0, 60.0)), "at most 60 s".to_string()));
-    assert_eq!(p.left(Some((100, Some(100), 90.0))), None, "it can end at any moment");
+    assert_eq!(p.left(at(100, 90.0)), None, "it can end at any moment");
 }
 
 /// A case made after another one ran shows the run that its study made of it as it is, and nothing of

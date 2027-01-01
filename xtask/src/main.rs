@@ -27,9 +27,10 @@ use std::process::ExitCode;
 const USAGE: &str = "\
 cargo xtask <command>
 
-  validate [ID ...] [--tier quick|standard|full] [--gpu] [--record] [--list]
+  validate [ID[:RUN] ...] [--tier quick|standard|full] [--gpu] [--record] [--list]
       Run validation cases (default: every case at the quick tier) and check each metric
-      against validation/<id>/tolerances.toml. --record appends the raw solver results to
+      against validation/<id>/tolerances.toml. ID:RUN is one run of a case, whatever its
+      tier (--list names them). --record appends the raw solver results to
       results/validation.jsonl and the verdicts to results/validation_runs.jsonl.
   check [--fast] [--no-validate]
       Quality gates: tests per crate, clippy, rustfmt on strict crates, quick validation.

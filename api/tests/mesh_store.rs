@@ -185,6 +185,36 @@ fn an_automated_mesh_names_the_size_that_changed() {
 }
 
 
+/// A part faces the wrong way, is turned half round in CAD and exported to the same file. The mesh round it as it was had
+/// been taken for its own, and so the next run gave the answer of the one before.
+#[test]
+fn a_part_that_was_turned_half_round_in_its_file_gets_a_mesh_of_its_own() {
+    let dir = temp("mesh-half-turn");
+    let mut s = ball(&dir);
+    // a ramp that rises along x, and falls along it once turned
+    let stl = dir.join("ramp.stl");
+    let ramp = |s: f64| {
+        let p = |x: f64, y: f64, z: f64| [s * x, s * y, z];
+        let [a, b, c, d] = [p(-0.6, -0.3, 0.0), p(0.6, -0.3, 0.0), p(0.6, 0.3, 0.0), p(-0.6, 0.3, 0.0)];
+        let (e, f) = (p(0.6, -0.3, 0.4), p(0.6, 0.3, 0.4));
+        fluidcraft::stl::write_stl(&stl, &[[a, c, b], [a, d, c], [b, c, f], [b, f, e], [a, e, f], [a, f, d], [a, b, e], [d, f, c]]).unwrap();
+    };
+    ramp(1.0);
+    execute(&mut s, "geometry.import", json!({"path": stl, "unit": "m"})).unwrap();
+    execute(&mut s, "mesh.add", json!({"mesh": {"name": "Auto", "type": "polyhedral", "source": "automated", "base_size": 0.5, "prism_layers": 0}})).unwrap();
+    execute(&mut s, "mesh.make", json!({"mesh": "Auto"})).unwrap();
+    let of = |s: &mut Session| execute(s, "mesh.status", json!({"mesh": "Auto"})).unwrap().json;
+    assert_eq!(of(&mut s)["up_to_date"], true);
+
+    ramp(-1.0);
+    execute(&mut s, "geometry.import", json!({"path": stl, "unit": "m"})).unwrap();
+    let st = of(&mut s);
+    assert_eq!((&st["up_to_date"], &st["why"]), (&json!(false), &json!(["part geometry changed"])), "{st}");
+    let again = execute(&mut s, "mesh.make", json!({"mesh": "Auto"})).unwrap().json;
+    assert_eq!(again["source"], "made", "{again}");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 #[test]
 fn a_job_finds_a_generated_mesh_the_case_file_does_not_hold_yet() {
     let dir = temp("mesh-job");

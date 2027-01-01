@@ -1714,6 +1714,40 @@ impl Report {
         }
     }
 
+    /// Its display unit's size in SI units (1000 for "kN"), or why its values cannot be shown
+    /// in it; None when it has none.
+    pub fn display_factor(&self) -> Option<Result<f64, String>> {
+        let u = self.display_unit.as_deref().map(str::trim).filter(|u| !u.is_empty())?;
+        Some(display_factor(&self.unit(), u).map_err(|e| format!("report \"{}\": {e}", self.name)))
+    }
+
+    /// The unit its values are shown in: its display unit, else the preferred unit for its kind
+    /// ([`fluidcraft_case::units`]: Tools > Units), else its SI unit (also when its display unit
+    /// does not fit).
+    pub fn shown_unit(&self) -> String {
+        match (self.display_factor(), self.display_unit.as_deref()) {
+            (Some(Ok(_)), Some(u)) => u.trim().to_string(),
+            (None, _) => fluidcraft_case::units::shown_in(&self.unit()).to_string(),
+            _ => self.unit().to_string(),
+        }
+    }
+
+    /// The size in SI units of [`Report::shown_unit`]: a value is shown as its SI value over
+    /// it (1000 for kN; 1 in the SI unit).
+    pub fn shown_factor(&self) -> f64 {
+        match self.display_factor() {
+            Some(Ok(f)) => f,
+            Some(Err(_)) => 1.0,
+            None => display_factor(&self.unit(), &self.shown_unit()).unwrap_or(1.0),
+        }
+    }
+
+    /// Value `si` (in the report's SI unit) in [`Report::shown_unit`]. For many values, divide
+    /// by [`Report::shown_factor`] once found.
+    pub fn shown(&self, si: f64) -> f64 {
+        si / self.shown_factor()
+    }
+
     /// Its display unit, unless that is empty.
     fn own_unit(&self) -> Option<&str> {
         self.display_unit.as_deref().map(str::trim).filter(|u| !u.is_empty())
@@ -4284,8 +4318,8 @@ impl Case {
         let of = |pick: &dyn Fn(&B) -> bool| -> Vec<String> {
             self.setup.regions.iter().flat_map(|r| r.boundaries.iter().filter(|b| pick(&b.kind) && self.on_mesh(b)).map(move |b| self.boundary_ref(&r.name, &b.name))).collect()
         };
-        let from = if from.is_empty() { of(&|k| matches!(k, B::Inlet { .. } | B::WaveInlet)) } else { from.to_vec() };
-        let to = if to.is_empty() { of(&|k| matches!(k, B::Outlet { .. } | B::CalmSea { .. })) } else { to.to_vec() };
+        let from = if from.is_empty() { of(&|k| k.lets_flow_in() || matches!(k, B::WaveInlet)) } else { from.to_vec() };
+        let to = if to.is_empty() { of(&|k| matches!(k, B::Outlet { .. } | B::Outflow { .. } | B::CalmSea { .. })) } else { to.to_vec() };
         (from, to)
     }
 
@@ -5887,6 +5921,13 @@ mod tests {
         ] {
             let v = shown(&Report { display_unit: Some(unit.into()), ..r }, si);
             assert!(v.0 == unit && (v.1 - there).abs() < 1e-9 * there, "{v:?}");
+        }
+        // a field that is not kept in an SI unit: people that a room is too cold for in percent, smoke in the unit it was given in
+        let of = |unit: &str| Report::new("f", ReportKind::Probe { at: [0.0; 3], quantity: ProbeQuantity::Speed, field: Some(fluidcraft_case::scene::FieldRef::new("Smoke")), at_part: None, field_unit: unit.into() });
+        for (kept, unit, value, shown) in [("%", None, 12.0, 12.0), ("g/m3", None, 2.0, 2.0), ("g/m3", Some("kg/m3"), 2.0, 0.002), ("ppm", None, 3.0, 3.0), ("", Some("%"), 0.05, 5.0)] {
+            let r = Report { display_unit: unit.map(String::from), ..of(kept) };
+            assert_eq!(r.shown_unit(), unit.unwrap_or(kept));
+            assert!((r.shown(value) - shown).abs() < 1e-12 * shown, "{kept} in {unit:?}: {}", r.shown(value));
         }
         // a field in % or g/m³ holds its values in that: they are shown as they are, whether you pick a unit or not
         let of = |field: &str, unit: &str, asked: Option<&str>| {

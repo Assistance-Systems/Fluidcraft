@@ -124,8 +124,9 @@ have to find them by trial. Each one is checked against the code or the docs of 
 * Air that comes back in through a pressure outlet has the velocity of the cell beside it, swirl
   included. So nothing at the open side of a room stops the air in it from turning, and a swirling
   jet that draws air in there can spin the room up in a long run: behind the fan FAN-01 that moved
-  the fan's pressure rise by 16 Pa after 2700 iterations, with its power as it was. Look at the
-  pressure beside such a jet, and end the run when the forces have come to rest.
+  the fan's pressure rise by 16 Pa after 2700 iterations in 0.13.0, with its power as it was, and by
+  3 Pa on a coarse grid of 26 000 cells since; on 45 000 cells and more it is 0.5 Pa or less. Look
+  at the pressure beside such a jet, and end the run when the forces have come to rest.
 * A sector between [rotational periodic sides](models/periodic-and-interfaces.md#limitations) gives what
   the whole machine gives, but for a few models: the six stresses of the Reynolds stress model and the
   directions of discrete ordinates are not turned from one side to the other, and particles, a liquid
@@ -133,9 +134,24 @@ have to find them by trial. Each one is checked against the code or the docs of 
   force of a rotating zone among it, and one blade's sector of a wind turbine gave 5 % more power than
   all three blades on the same cells when it had 19 288 of them, and 0.5 % more when it had 69 648
   ([VALIDATION.md](../VALIDATION.md#rotating-parts)). Run a sector from 0.13.0 again if its grid is coarse.
-* The answer of a steady run at rest depends a little on the momentum relaxation in 0.13.0. The
-  fan FAN-01 takes 350 W on 45 000 cells with the solver's own 0.6 and 339 W with 0.75, and 336
-  and 332 W on 120 000. Keep the relaxation as it is when you compare runs.
+* [Actuator lines](models/actuator-line.md) give a rotor too much power as long as the cells are
+  large beside its blades. The force is spread over two cells, and the tip vortices it leaves slow
+  the air at the tips too little: 18 % too much for a model wind turbine at its design point with 8
+  cells along the radius and 10 % with 16, and 39 and 23 % when it turns a third faster. There is no
+  correction for that yet. A [disk on its blade elements](models/propeller-disk.md#blade-elements)
+  is 5 and 6 % over there: take the power from the disk, and the lines for the wake as it turns.
+* A steady run smooths the pressure from cell to cell, the more the larger the cells are and the nearer
+  the momentum relaxation is to 1, and more than a run in time does. On coarse grids that moves a
+  rotor's numbers by some per cent. The turbine of a stirred tank, standing still in a rotating zone,
+  has a power number of 4.38 in a steady run on 51 000 cells and 4.51 when it is stepped in time, and
+  4.99 and 5.09 on 147 000. In 0.13.0 the fan FAN-01 takes 350 W on 45 000 cells with the solver's own
+  relaxation of 0.6 and 339 W with 0.75, and 336 and 332 W on 120 000. Keep the relaxation as it is when
+  you compare runs, and compare a sliding mesh with a frozen rotor that is stepped in time too.
+* The turbine of a [tank without baffles](../VALIDATION.md#rotating-parts-a-tank-without-baffles) gives off about
+  a fifth more torque in a run than the tank takes up, where the two should be equal. The solver for one
+  fluid leaves out the half of the turbulent stress that comes from the transposed velocity gradient, and
+  water that turns with an uneven eddy viscosity then feels a torque that is not there. Go by the torque on
+  the tank's wall, which is 4 to 11 % over the measured one.
 * A grid that needs more memory than the computer has left, page file included, is refused before it
   is made, with the size that fits; one that fits only with the disk's help gets a warning, since it
   is many times slower. The estimate is 3.0 to 4.9 kB a cell for the pressure-based solver and 2.0 to

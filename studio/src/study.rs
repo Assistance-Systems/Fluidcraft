@@ -7,7 +7,8 @@
 use crate::preflight::{error_text, ok_text, warning_text};
 use crate::runs::{heading, row_clicked};
 use eframe::egui::{self, RichText};
-use fluidcraft_api::meshstudy;
+use fluidcraft_api::changes::{self, Changed};
+use fluidcraft_api::meshstudy::{self, MeshStudy};
 use fluidcraft_api::report_table::number;
 use fluidcraft_api::study::{self, Input, Longer, StudyProgress, WIND_FROM};
 use fluidcraft_api::{execute, runs, Session};
@@ -286,10 +287,14 @@ pub struct StudyTab {
     shown: Option<([u64; 3], StudyProgress)>,
     /// What gives its runs that had not settled more time.
     longer: Option<Longer>,
+    /// What was changed in the case since its runs were made.
+    since: Vec<Changed>,
     /// The report the chart is of, and the input along its axis.
     goal: Option<String>,
     along: usize,
     picked: Option<String>,
+    /// What the runs say of the mesh of the one picked, and its number.
+    mesh: Option<(u32, Option<MeshStudy>)>,
 }
 
 impl StudyTab {
@@ -510,6 +515,8 @@ impl StudyTab {
                                 ui.colored_label(error_text(ui), why);
                             } else if let Some(n) = v["already_run"].as_u64() {
                                 ui.label(format!("run {n} has it already"));
+                            } else if let Some(n) = v["goes_on_from"]["run"].as_u64() {
+                                ui.label(format!("goes on from step {} of run {n}", v["goes_on_from"]["step"]));
                             } else if v["is_the_case_as_it_is"] == true {
                                 ui.weak("the case as it is");
                             }
@@ -536,6 +543,8 @@ impl StudyTab {
             }
             self.shown = s.study_to_read().map(|p| (key, p));
             self.longer = s.study_longer();
+            self.since = s.since_study();
+            self.mesh = None;
         }
     }
 
@@ -554,7 +563,7 @@ impl StudyTab {
                 }
                 None => {
                     ui.weak(match p.state.as_str() {
-                        "stopped" => format!("stopped, {} of {} runs done", outcomes.len(), p.variants.len()),
+                        "stopped" => format!("stopped, {} of {} runs done", outcomes.iter().filter(|o| o.state != "stopped").count(), p.variants.len()),
                         _ => format!("{} run{}", outcomes.len(), if outcomes.len() == 1 { "" } else { "s" }),
                     });
                 }
@@ -578,6 +587,12 @@ impl StudyTab {
                 ui.colored_label(error_text(ui), format!("{}: {}", words_of(p, &o.id), o.error.as_deref().unwrap_or_default()));
             }
             return ask;
+        }
+        if !self.since.is_empty() {
+            let r = ui.colored_label(warning_text(ui), was_changed(&self.since, p.running().is_some()));
+            if self.since.len() > CHANGES {
+                r.on_hover_text(self.since.iter().map(Changed::text).collect::<Vec<_>>().join("\n"));
+            }
         }
         let goal = self.goal.clone().filter(|g| goals.contains(g)).unwrap_or_else(|| goals[0].clone());
         let along = axes(&p.spec.parameters, &p.variants);
@@ -620,14 +635,22 @@ impl StudyTab {
             ui.colored_label(warning_text(ui), "* This value still changed when the run ended, so it is not final: let the runs go on for longer, or compare with care.");
             if let Some(l) = &self.longer {
                 let (which, them) = if l.runs == 1 { ("it".to_string(), "this run") } else { (format!("these {}", l.runs), "these runs") };
-                let tip = format!("\"{}\" goes from {} to {} in the case, and the study makes {them} again. It keeps the others.", l.criterion.name, l.was, l.to);
+                let then = if l.go_on { format!("goes on with {them} from there") } else { format!("makes {them} again") };
+                let tip = format!("\"{}\" goes from {} to {} in the case, and the study {then}. It keeps the others.", l.criterion.name, l.was, l.to);
                 if ui.add_enabled(!s.running(), egui::Button::new(format!("Run {which} twice as long"))).on_hover_text(tip).clicked() {
                     ask = Some(Ask::Longer(l.clone()));
                 }
             }
         }
         match self.picked.as_ref().and_then(|id| outcomes.iter().find(|o| o.id == *id)) {
-            Some(o) => ask = details(ui, s, p, o).or(ask),
+            Some(o) => {
+                // how far a finer mesh may move it, where runs at other fidelities tell
+                if let Some(n) = o.run.filter(|n| self.mesh.as_ref().is_none_or(|m| m.0 != *n)) {
+                    self.mesh = Some((n, runs::find(s, n).and_then(|r| meshstudy::of_run(s, &r))));
+                }
+                let mesh = self.mesh.as_ref().filter(|m| Some(m.0) == o.run).and_then(|m| m.1.as_ref());
+                ask = details(ui, p, o, mesh).or(ask);
+            }
             None => {
                 ui.weak("Click a run to look at its flow, or to give the case its set-up.");
             }
@@ -809,11 +832,11 @@ pub fn in_a_line(s: &Session) -> Option<String> {
 fn progress(ui: &mut egui::Ui, p: &StudyProgress, v: &Variant, h: &study::StudyHandle) {
     let now = h.run_now();
     // (how far the run that goes has come, by the step it ends at the latest)
-    let part = now.and_then(|(step, last, _)| Some(step as f32 / last.filter(|n| *n > 0)? as f32)).unwrap_or(0.0).min(1.0);
+    let part = now.map_or(0.0, |n| n.part() as f32);
     let (done, all) = (p.outcomes.len(), p.variants.len());
     ui.horizontal(|ui| {
         ui.add(egui::ProgressBar::new((done as f32 + part) / all.max(1) as f32).desired_width(220.0).text(format!("run {} of {all}", done + 1)));
-        let step = now.filter(|n| n.0 > 0).map(|n| format!(", step {}", n.0)).unwrap_or_default();
+        let step = now.filter(|n| n.step > 0).map(|n| format!(", step {}", n.step)).unwrap_or_default();
         let to_go = h.left().map(|l| format!(", {} left", study::time_words(l))).unwrap_or_default();
         ui.colored_label(ok_text(ui), format!("{}{step}{to_go}", v.words(&p.spec.parameters)));
     });
@@ -822,6 +845,15 @@ fn progress(ui: &mut egui::Ui, p: &StudyProgress, v: &Variant, h: &study::StudyH
 
 fn words_of(p: &StudyProgress, id: &str) -> String {
     p.variants.iter().find(|v| v.id == id).map(|v| v.words(&p.spec.parameters)).unwrap_or_default()
+}
+
+/// How many changes the line about them has; all of them are in its hover text.
+const CHANGES: usize = 4;
+
+/// The case was changed since the study's runs: how, and what that means for their values.
+fn was_changed(changed: &[Changed], running: bool) -> String {
+    let next = if running { "The study goes on with the case as it was." } else { "The values are of the case as it was. Run the study for new ones." };
+    format!("Changed since these runs: {}. {next}", changes::line(changed, CHANGES))
 }
 
 /// The reports that came out, those the case is run for first.
@@ -924,8 +956,8 @@ fn stands(ui: &mut egui::Ui, o: Option<&Outcome>, first: &[String], running: boo
     };
 }
 
-/// What can be done with the run picked.
-fn details(ui: &mut egui::Ui, s: &Session, p: &StudyProgress, o: &Outcome) -> Option<Ask> {
+/// What can be done with the run picked, and what other runs say of its mesh.
+fn details(ui: &mut egui::Ui, p: &StudyProgress, o: &Outcome, mesh: Option<&MeshStudy>) -> Option<Ask> {
     let mut ask = None;
     ui.horizontal_wrapped(|ui| {
         ui.strong(words_of(p, &o.id));
@@ -943,10 +975,8 @@ fn details(ui: &mut egui::Ui, s: &Session, p: &StudyProgress, o: &Outcome) -> Op
             }
         }
     });
-    // how far a finer mesh may move it, where runs at other fidelities tell
-    let mesh = o.run.and_then(|n| meshstudy::of_run(s, &*runs::find(s, n)?));
     if let Some(m) = mesh {
-        ui.label(&m.in_words).on_hover_text(crate::answer::how_far(&m));
+        ui.label(&m.in_words).on_hover_text(crate::answer::how_far(m));
     }
     ask
 }
@@ -996,6 +1026,16 @@ mod tests {
         assert_eq!(heading("Changed since the run before"), "Changed since\nthe run before");
         assert_eq!(heading("Drag coefficient"), "Drag coefficient");
         assert_eq!(heading("Mitteltemperaturverteilung"), "Mitteltemperaturverteilung");
+    }
+
+    #[test]
+    fn a_case_that_was_changed_since_says_so() {
+        let turned = [Changed { what: "Part \"Wing\" turned about Y".into(), from: Some("0°".into()), to: Some("5°".into()), ..Changed::default() }];
+        assert_eq!(
+            was_changed(&turned, false),
+            "Changed since these runs: Part \"Wing\" turned about Y 0° → 5°. The values are of the case as it was. Run the study for new ones."
+        );
+        assert!(was_changed(&turned, true).ends_with("The study goes on with the case as it was."));
     }
 
     fn numbers(text: &str, unit: &str) -> Vec<f64> {

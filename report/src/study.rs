@@ -411,6 +411,10 @@ pub struct StudyReport {
     pub senses: BTreeMap<String, Worst>,
     /// Its variants are designs of a part, on cells too large to tell which of them is best. The page says what tells it.
     pub unsure_which_is_best: bool,
+    /// What was changed in the case since the runs were made, whose values are then of the case as it was: "Speed 20 → 25
+    /// m/s". Empty when nothing was.
+    #[serde(default)]
+    pub changed_since: String,
     pub stamp: crate::model::Stamp,
 }
 
@@ -437,6 +441,9 @@ pub fn render(s: &StudyReport) -> String {
     );
     let done = s.outcomes.iter().filter(|o| !o.goals.is_empty()).count();
     o += &format!("<p>{} / {} {}</p>", done, s.variants.len(), if lang == Lang::Nb { "varianter har resultater" } else { "variants have results" });
+    if done > 0 && !s.changed_since.is_empty() {
+        o += &format!("<div class=\"notice\">{} {}.</div>", t(lang, "study_changed_since"), esc(&s.changed_since));
+    }
 
     // the goals with a bad end have their worst and best value, the others their lowest and highest
     let bad_end = |goal: &String| s.senses.contains_key(goal);

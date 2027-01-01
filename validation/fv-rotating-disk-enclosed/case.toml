@@ -48,6 +48,14 @@ test = "rotating_disk_enclosed"
 filter = "the_chart_of_daily_and_nece"
 ignored = true
 
+[[harness.run]]
+grid = "sst-6784-curvature-correction"
+tier = "full"
+package = "fluidcraft-fv"
+test = "rotating_disk_enclosed"
+filter = "the_curvature_correction_keeps_the_disks_torque"
+ignored = true
+
 [setup]
 geometry = "disk of radius a = 0.25 m and thickness 0.05 a on a shaft of radius 0.1 a in a closed cylindrical casing: axial gap s on each face, 0.0255 a at the rim; one face and half the rim as a wedge of 4°"
 parameters = "G = s / a = 0.0255, 0.0637, 0.115 and 0.217 (Daily and Nece's four gaps); Re = ω a² / ν = 1e3 to 1e7"

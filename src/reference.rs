@@ -176,8 +176,17 @@ type Area = (V3, Vec<String>, Option<f64>);
 impl PartGeometry {
     pub fn new(s: crate::parts::Surface) -> PartGeometry {
         let (lo, hi) = bounds(&s.tris);
-        let (areas, reaches, openings) = (Mutex::new(vec![]), Mutex::new(vec![]), Mutex::new(vec![]));
-        PartGeometry { tris: s.tris, tri_group: s.tri_group, groups: s.groups, lo, hi, areas, reaches, openings, closed: OnceLock::new() }
+        PartGeometry {
+            tris: s.tris,
+            tri_group: s.tri_group,
+            groups: s.groups,
+            lo,
+            hi,
+            areas: Mutex::new(vec![]),
+            reaches: Mutex::new(vec![]),
+            openings: Mutex::new(vec![]),
+            closed: OnceLock::new(),
+        }
     }
 
     /// The mean thickness and the area of what the part's surfaces close, where it is thin: less than a tenth of its length

@@ -1912,6 +1912,7 @@ impl Studio {
                     run.status = status;
                 }
                 FromWorker::Reports(changed) => fluidcraft_api::run::take_reports(&mut run.samples, changed),
+                FromWorker::Earlier(e) => (run.samples, run.residuals) = (e.samples.clone(), e.residuals.clone()),
                 FromWorker::Steps { mlups, .. } => run.mlups = mlups,
                 // the time step the run picked: the physics' automatic time step shows it
                 FromWorker::TimeStep(_) => {
@@ -4819,7 +4820,7 @@ impl Studio {
             return;
         };
         let row = self.report_row(self.session.case.reports.get(i).unwrap());
-        let value = row.as_ref().and_then(|x| Some((x.latest?, x.mean?)));
+        let value = row.as_ref().and_then(|x| Some((x.read(x.latest?), x.read(x.mean?))));
         let going = self.running();
         let settles = !self.session.case.reports.get(i).unwrap().of_the_run();
         let stands = row.as_ref().filter(|x| settles && x.step.is_some()).map(|x| fluidcraft_api::report_table::in_words(x, going));
@@ -6428,7 +6429,7 @@ impl Studio {
                     }
                     for v in [r.latest, r.mean, r.min, r.max] {
                         match v {
-                            Some(v) => ui.monospace(number(v)).on_hover_text(format!("{v}")),
+                            Some(v) => ui.monospace(number(r.read(v))).on_hover_text(format!("{v}")),
                             None => ui.weak("–"),
                         };
                     }
@@ -6555,7 +6556,7 @@ impl Studio {
             } else {
                 for r in m.reports.iter().filter_map(|r| self.session.case.reports.by_name(r)) {
                     let Some(row) = self.report_row(r) else { continue };
-                    let told = |v: f64| format!("{} {}", fluidcraft_api::report_table::number(v), row.unit).trim_end().to_string();
+                    let told = |v: f64| format!("{} {}", fluidcraft_api::report_table::number(row.read(v)), row.unit).trim_end().to_string();
                     match (row.latest, row.mean, row.pending) {
                         (Some(now), Some(mean), _) => ui.label(format!("{}: {}, mean of last quarter {}   ", r.name, told(now), told(mean))),
                         // added while the run goes: its curve starts later
@@ -6806,7 +6807,7 @@ impl Studio {
             }
             ui.separator();
             if ui.small_button("Clear").on_hover_text("Empty the window; nothing else changes").clicked() {
-                self.outlog.clear(&self.log);
+                self.outlog.clear(&self.log, self.run.as_ref().map(|r| (r.id, r.summary.as_str())));
             }
             if ui.small_button("Copy all").on_hover_text("Copy the lines shown, with their time stamps").clicked() {
                 ui.ctx().copy_text(self.outlog.copy_all(&self.log));
@@ -6815,7 +6816,7 @@ impl Studio {
         let mut pick = None;
         let mut fix = false;
         egui::ScrollArea::vertical().stick_to_bottom(true).auto_shrink([false, false]).show(ui, |ui| {
-            if let Some(r) = self.run.as_ref().filter(|_| self.outlog.filter == crate::outlog::Filter::All) {
+            if let Some(r) = self.run.as_ref().filter(|r| self.outlog.shows_head((r.id, &r.summary))) {
                 ui.monospace(&r.summary);
             }
             for (i, (err, m), meta) in self.outlog.visible(&self.log) {
@@ -9165,6 +9166,41 @@ mod row_tests {
             "{wing}"
         );
         assert!(!wing.contains("mport part") && !wing.contains("mport the part"), "{wing}");
+    }
+
+    /// A mesh for which this computer has far too little memory: the box above the tree says so, and calls the case ready no
+    /// more. A mesh that fits is as before.
+    #[test]
+    fn a_run_too_large_for_the_memory_is_not_called_ready() {
+        let mut studio = Studio::new(&eframe::CreationContext::_new_kittest(egui::Context::default()), None);
+        // (the cells are counted on a thread of its own: until then the box tells of the mesh before)
+        let says = |studio: &mut Studio, cells: [usize; 3], count: &str| {
+            let mesh = serde_json::json!({"name": "Block", "type": "polyhedral", "source": "block", "cells": cells});
+            studio.exec("object.set", serde_json::json!({"kind": "mesh", "name": "Block", "object": mesh})).unwrap();
+            let ctx = egui::Context::default();
+            let mut said = String::new();
+            for _ in 0..500 {
+                studio.mesh_status.update(&studio.session.case, None, &ctx);
+                said = texts_on(330.0, |ui| drop(studio.tree_card(ui, &ctx, false))).into_iter().map(|t| t.0).collect::<Vec<_>>().join("\n");
+                if said.contains(count) {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            said
+        };
+        for (id, p) in [
+            ("parts.add", serde_json::json!({"name": "Ball", "source": {"type": "sphere", "radius": 0.5}})),
+            ("mesh.add", serde_json::json!({"mesh": {"name": "Block", "type": "polyhedral", "source": "block", "cells": [8, 4, 4]}})),
+            ("solver.set", serde_json::json!({"method": {"method": "fv_rans", "time": "steady", "turbulence": "k_omega_sst"}})),
+            ("solver.use_mesh", serde_json::json!({"mesh": "Block"})),
+        ] {
+            studio.exec(id, p).unwrap();
+        }
+        let small = says(&mut studio, [40, 20, 20], "16.0 k cells");
+        assert!(small.contains("16.0 k cells") && !small.contains("memory"), "{small}");
+        let large = says(&mut studio, [2_000, 1_000, 1_000], "2000.00 M cells");
+        assert!(large.contains("Next: too little memory to run 2000.00 M cells") && !large.contains("press Run"), "{large}");
     }
 
     /// While a study runs the case can start no run of its own: the box and the status bar say how

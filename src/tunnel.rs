@@ -1371,12 +1371,10 @@ impl TunnelCase {
             solver.keep_means(crate::solver::Looks { from: 0, every: (2.0 / fastest).round().clamp(1.0, 50.0) as usize });
             (from, settled)
         });
-        // (a part of the wind's speed: where nothing blows there is none)
-        let disturbance = if faces.still() { 0.0 } else { o.init.disturbance.min(MOST_DISTURBANCE) };
-        if disturbance > 0.0 && seed.is_none() {
+        if o.init.disturbance > 0.0 && seed.is_none() {
             let middle = std::array::from_fn(|a| 0.5 * (mesh_lo[a] + mesh_hi[a]));
             let closed = closed_sides(solver.levels[0].solver.room(), &faces.kinds);
-            solver.stir(swirl(disturbance * u, middle, l, closed));
+            solver.stir(swirl(o.init.disturbance.min(MOST_DISTURBANCE) * u, middle, l, closed));
         }
         let init_note = match seed {
             Some(mut pre) => {
@@ -1401,7 +1399,7 @@ impl TunnelCase {
                         InitMode::Rest => "initialised at rest, inlet speed ramped up",
                         _ => "initialised with the free-stream velocity everywhere",
                     };
-                    match disturbance {
+                    match o.init.disturbance.min(MOST_DISTURBANCE) {
                         d if d > 0.0 => format!("{from}, with a swirl of {} % of it round the part", (1e4 * d).round() / 100.0),
                         _ => from.into(),
                     }

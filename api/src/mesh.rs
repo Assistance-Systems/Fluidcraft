@@ -47,37 +47,52 @@ pub const OVERSET_MADE_BY_RUN: &str =
 
 // ---------------------------------------------------------------------------------------- digest
 
-/// A 64-bit FNV-1a digest, the same on every machine and FluidCraft version (std's hasher is not
+/// A 64-bit digest after FNV-1a, the same on every machine and in every build (std's hasher is not
 /// promised to be), so a case file's digest stays valid.
 #[derive(Clone, Copy)]
-pub struct Digest(u64);
+pub struct Digest {
+    at: u64,
+    /// Numbers count in full ([`Digest::f64`]).
+    full: bool,
+}
 
 impl Default for Digest {
     fn default() -> Self {
-        Digest(0xcbf2_9ce4_8422_2325)
+        Digest { at: 0xcbf2_9ce4_8422_2325, full: true }
     }
 }
 
 impl Digest {
     const PRIME: u64 = 0x0000_0100_0000_01b3;
 
+    /// One that takes numbers as FluidCraft 0.14.0 and those before it did, for what they have kept.
+    pub(crate) fn as_in_0_14() -> Digest {
+        Digest { full: false, ..Default::default() }
+    }
+
     pub fn bytes(&mut self, b: &[u8]) -> &mut Self {
         for &x in b {
-            self.0 ^= x as u64;
-            self.0 = self.0.wrapping_mul(Self::PRIME);
+            self.word(x as u64);
         }
         self
     }
 
     /// A whole word at a time (geometry: millions of numbers).
     pub fn word(&mut self, w: u64) -> &mut Self {
-        self.0 ^= w;
-        self.0 = self.0.wrapping_mul(Self::PRIME);
+        self.at ^= w;
+        self.at = self.at.wrapping_mul(Self::PRIME);
         self
     }
 
+    /// A number. Multiplied only, the highest bit of a word, where a number has its sign, stays the highest of the digest and
+    /// nothing else changes with it. So two signs turned round took each other out, and a part that had been turned half round
+    /// had the digest it had before. The upper half is folded into the lower for that.
     pub fn f64(&mut self, v: f64) -> &mut Self {
-        self.word(v.to_bits())
+        self.word(v.to_bits());
+        if self.full {
+            self.at ^= self.at >> 32;
+        }
+        self
     }
 
     pub fn point(&mut self, p: V3) -> &mut Self {
@@ -105,7 +120,7 @@ impl Digest {
     }
 
     pub fn hex(&self) -> String {
-        format!("{:016x}", self.0)
+        format!("{:016x}", self.at)
     }
 
     /// As an input value: `#` and the hex digits.
@@ -122,7 +137,17 @@ impl Digest {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Inputs(pub Vec<(String, String)>);
 
+/// The input that says how the digests of geometry are taken ([`Digest::f64`]). FluidCraft 0.14.0 and those before it had
+/// others of the same geometry and wrote nothing: a mesh of theirs is made again.
+const DIGESTS: (&str, &str) = ("digests of geometry", "2");
+
 impl Inputs {
+    /// A mesh of this `kind`, which is made from geometry.
+    fn made_of_geometry(&mut self, kind: &str) {
+        self.add("mesh type", kind.into());
+        self.add(DIGESTS.0, DIGESTS.1.into());
+    }
+
     fn add(&mut self, what: &str, v: String) {
         self.0.push((what.to_string(), v));
     }
@@ -175,7 +200,13 @@ impl Inputs {
             "2D thickness" => Some(format!("{} m", fluidcraft::case::THICKNESS_2D)),
             _ => None,
         };
-        for (k, v) in &self.0 {
+        // made by a version with other digests of the same geometry: they do not tell whether that has changed
+        let same = |k: &str| before.get(k) == now.get(k);
+        let another = same("mesh type") && !same(DIGESTS.0);
+        if another {
+            out.push("another version of FluidCraft made it".to_string());
+        }
+        for (k, v) in self.0.iter().filter(|(k, v)| k != DIGESTS.0 && !(another && v.starts_with('#'))) {
             match before.get(k).cloned().or_else(|| usual(k, before)) {
                 Some(b) if &b == v => {}
                 Some(b) if b.starts_with('#') || v.starts_with('#') => out.push(format!("{k} changed")),
@@ -183,7 +214,7 @@ impl Inputs {
                 None => out.push(format!("{k} is new")),
             }
         }
-        for (k, b) in before.iter().filter(|(k, _)| !now.contains_key(*k)) {
+        for (k, b) in before.iter().filter(|(k, _)| !now.contains_key(*k) && *k != DIGESTS.0) {
             match usual(k, &now) {
                 Some(v) if &v == b => {}
                 Some(v) => out.push(format!("{k} changed: {} → {}", shown(b), shown(&v))),
@@ -247,24 +278,25 @@ pub fn recipe(case: &Case, name: &str, part_box: Option<PartBox>) -> Result<Reci
     }
 }
 
+/// The files the mesh `path` is read from: the file itself, or those of an OpenFOAM `polyMesh` folder.
+pub(crate) fn files_of(path: &Path) -> Vec<PathBuf> {
+    if !path.is_dir() {
+        return vec![path.to_path_buf()];
+    }
+    let dir = if path.join("constant/polyMesh").is_dir() { path.join("constant/polyMesh") } else { path.to_path_buf() };
+    ["points", "faces", "owner", "neighbour", "boundary", "cellZones", "faceZones"].map(|f| dir.join(f)).into()
+}
+
 /// The digest of a file, or of an OpenFOAM `polyMesh` folder's files: size and time of change.
 fn file_digest(path: &Path) -> Digest {
     let mut d = Digest::default();
-    let mut add = |p: &Path| {
+    for p in files_of(path) {
         d.text(&p.display().to_string());
         if let Ok(m) = std::fs::metadata(p) {
             d.word(m.len());
             let t = m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |t| t.as_nanos() as u64);
             d.word(t);
         }
-    };
-    if path.is_dir() {
-        let dir = if path.join("constant/polyMesh").is_dir() { path.join("constant/polyMesh") } else { path.to_path_buf() };
-        for f in ["points", "faces", "owner", "neighbour", "boundary", "cellZones", "faceZones"] {
-            add(&dir.join(f));
-        }
-    } else {
-        add(path);
     }
     d
 }
@@ -310,7 +342,7 @@ impl Recipe {
         let mut i = Inputs::default();
         match self {
             Recipe::Auto(p) => {
-                i.add("mesh type", "automated".into());
+                i.made_of_geometry("automated");
                 // the kind of cells, only when it is not the trimmed one (so a mesh made before
                 // stays up to date)
                 if !p.controls.mesher.is_default() {
@@ -391,7 +423,7 @@ impl Recipe {
                 }
             }
             Recipe::Sea { spec, reference } => {
-                i.add("mesh type", "sea plan".into());
+                i.made_of_geometry("sea plan");
                 i.digest("sea mesh plan", &spec_digest(spec, false));
                 let mut h = Digest::default();
                 for s in &spec.surfaces {
@@ -403,7 +435,7 @@ impl Recipe {
                 i.digest("boat pose", &r);
             }
             Recipe::Block { cells, part_box, domain } => {
-                i.add("mesh type", "block".into());
+                i.made_of_geometry("block");
                 i.add("cells", format!("{} × {} × {}", cells[0], cells[1], cells[2]));
                 let mut b = Digest::default();
                 b.point(part_box.0).point(part_box.1);
@@ -1224,6 +1256,29 @@ mod tests {
         c.0[1].1 = format!("{} m", 0.25 + 1e-12);
         assert_ne!(a.hash(), c.hash());
         assert_eq!(Digest::default().text("x").hex().len(), 16);
+        // a mesh made when the digests of the same geometry were others is made again, and what can be told is
+        let (mut made, mut now) = (Inputs::default(), Inputs::default());
+        made.add("mesh type", "automated".into());
+        now.made_of_geometry("automated");
+        for (i, size, d) in [(&mut made, 0.25, Digest::as_in_0_14()), (&mut now, 0.2, Digest::default())] {
+            i.length("base size", size);
+            i.digest("part geometry", d.clone().point([1.0, 2.0, 3.0]));
+        }
+        assert_eq!(now.changes(&made.map()), ["another version of FluidCraft made it", "base size changed: 0.250 m → 0.200 m"]);
+        assert_eq!(now.changes(&now.map()), Vec::<String>::new());
+    }
+
+    /// A part that faces the wrong way is turned half round in CAD: every x and every y gets the other sign.
+    #[test]
+    fn a_part_that_is_turned_half_round_or_mirrored_has_another_digest() {
+        let at = |k: usize| (k as f64).sin();
+        let part: Vec<[V3; 3]> = (0..40).map(|t| [0, 1, 2].map(|c| [0, 1, 2].map(|a| at(9 * t + 3 * c + a)))).collect();
+        let of = |mut d: Digest, times: V3| d.tris(&part.iter().map(|t| t.map(|p| [0, 1, 2].map(|a| times[a] * p[a]))).collect::<Vec<_>>()).hex();
+        let forms = [[1.0; 3], [-1.0, -1.0, 1.0], [-1.0, 1.0, -1.0], [1.0, -1.0, -1.0], [-1.0, 1.0, 1.0], [1.0, -1.0, 1.0], [-1.0; 3], [2.0; 3], [0.5; 3]];
+        let all: std::collections::BTreeSet<String> = forms.iter().map(|f| of(Digest::default(), *f)).collect();
+        assert_eq!(all.len(), forms.len());
+        // (until 0.14.0 it had not, and an earlier mesh was taken for its own)
+        assert_eq!(of(Digest::as_in_0_14(), forms[0]), of(Digest::as_in_0_14(), forms[1]));
     }
 
     #[test]

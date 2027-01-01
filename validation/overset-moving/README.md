@@ -16,8 +16,8 @@ and time stepping is PIMPLE with BDF2.
 
 | Mesh | Peak F_x, overset | Peak F_x, whole domain | Difference | RMS difference |
 |---|---|---|---|---|
-| 24 around, 16 steps/period | 3.2381e-2 | 3.2645e-2 | −0.81 % | 2.9 % |
-| 48 around, 20 steps/period | 3.1717e-2 | 3.1690e-2 | +0.08 % | 0.63 % |
+| 24 around, 16 steps/period | 3.2717e-2 | 3.2679e-2 | +0.12 % | 1.7 % |
+| 48 around, 20 steps/period | 3.1753e-2 | 3.1704e-2 | +0.16 % | 0.17 % |
 
 The requirement is a peak within 3 %. The 48-cell force history is in
 `results/overset_oscillating_cylinder.csv`.

@@ -1,44 +1,57 @@
-# NTNU Blind test 1 turbine as an actuator line, Krogstad & Eriksen 2013 (`fv-line-ntnu-bt1`)
+# Model wind turbine as three turning lines of force (`fv-line-ntnu-bt1`)
 
 ## Purpose
-The same model wind turbine as `fv-blade-ntnu-bt1`, its blades as actuator lines that turn with
-the rotor (Sørensen & Shen 2002; Troldborg 2008). It checks what the disk cannot: the blades'
-loading at the flow each blade meets, the tip vortices and the near wake's structure, the
-automatic time step and the Gaussian spreading.
+The wind turbine of `fv-blade-ntnu-bt1` with a line of force for each blade, which turns with the
+rotor in time (Sørensen and Shen 2002; Troldborg 2008). It checks what the disk cannot: the loads at
+the flow each blade meets, the tip vortices behind them, the time step that FluidCraft picks and the
+spreading of the force over the cells.
 
 ## Reference
-As `fv-blade-ntnu-bt1`: Krogstad & Eriksen (2013), Renewable Energy 50, 325–333 (measured
-performance and wake); Krogstad, Eriksen & Melheim (2011), the workshop's invitation (rotor,
-aerofoil and tunnel). reference.csv: still to be digitised.
+As `fv-blade-ntnu-bt1`: J. Bartl and L. Sætran (2017) for the power and the thrust, H. Sarlak and
+others (2018) for the section's lift and drag.
 
 ## Set-up
-Rotor from the preset `ntnu_blind_test_1` with an S826 polar at about Re = 10⁵ typed in (see
-`fv-blade-ntnu-bt1`). Actuator line: about 30 cells along the radius in a refinement zone
-around the rotor and the near wake to x/D = 5 (Troldborg 2008; advisor `bp.line.cells`),
-Gaussian width two cells (`bp.line.width`), at least 25 points per blade (`bp.line.points`),
-the time step left to FluidCraft (the tips move one cell per step, `bp.line.time_step`). Air at
-10 m/s; tip speed ratios 3, 6 and 10. LES (or DES), several revolutions to clear the start,
-then averages over at least five.
+`fv/tests/rotor_without_blades.rs`, in the tunnel of `fv-blade-ntnu-bt1`, with cubes of R/8 round the
+rotor, and R/16 in the finer run. Gaussian width of two cells, Prandtl's tip loss, k-ω SST, steps
+that take the tips on by one cell, three inner iterations. The coefficients are means over the last
+of five to eight turns from a stream that knows nothing of the rotor.
 
 ## Results
-Not run yet. The quick tier runs the actuator line smoke test (`fv/tests/blade_element.rs`).
+Power and thrust coefficients over the last turn, in brackets the distance from the measurement:
+
+| Tip speed ratio | Cells | Along the radius | Turns | C_P | measured | C_T | measured |
+|---|---|---|---|---|---|---|---|
+| 4.5 | 67 620 | 8 | 5 | 0.446 (0 %) | 0.445 | 0.588 (−16 %) | 0.698 |
+| 6 | 67 620 | 8 | 6 | 0.545 (+18 %) | 0.462 | 0.773 (−5 %) | 0.811 |
+| 8 | 67 620 | 8 | 7 | 0.553 (+39 %) | 0.397 | 0.934 (+1 %) | 0.923 |
+| 6 | 346 320 | 16 | 8 | 0.506 (+10 %) | 0.462 | 0.751 (−7 %) | 0.811 |
+| 8 | 346 320 | 16 | 8 | 0.488 (+23 %) | 0.397 | 0.903 (−2 %) | 0.923 |
+
+The power is too high, the more so the faster the turbine turns, and comes down as the cells get smaller.
 
 ## Tolerances
-Targets in tolerances.toml (not checked until the reference is digitised).
+See tolerances.toml.
 
 ## Known limitations
-No tower or nacelle; rigid, straight blades; no dynamic stall; Prandtl's tip factor rather than
-a smearing correction; with ε set by the mesh rather than the chord the loads near the tip come
-out somewhat high (Martínez-Tossas, Churchfield & Meneveau 2017).
+* Without tower and nacelle; rigid, straight blades; the section's lift and drag are those of a
+  section at rest.
+* The force is spread over two cells, which is several times the chord near the tips. The vortices
+  that the lines leave behind them are as wide, so they slow the stream at the tips too little, and
+  the power comes out too high (Martínez-Tossas, Churchfield and Meneveau 2017). FluidCraft has no
+  correction for the smearing (Meyer Forsting, Pirrung and Ramos-García 2019). Status: partial for that.
 
 ## How to run
-`cargo xtask validate fv-line-ntnu-bt1` (quick tier: the smoke test, seconds).
+`cargo xtask validate fv-line-ntnu-bt1` (quick tier: a smoke test, seconds), `--tier standard` (the
+design point), `--tier full` (two more tip speed ratios and the finer grid). A single run:
+`cargo xtask validate fv-line-ntnu-bt1:lines-67620`; `case.toml` has the names.
 
 ## Sources (clean-room)
-* Krogstad, P.-Å. & Eriksen, P. E. (2013), Renewable Energy 50, 325–333.
-* Krogstad, P.-Å., Eriksen, P. E. & Melheim, J. A. (2011), "Blind test" Workshop: Calculations
-  for a model wind turbine, NTNU / Gexcon AS.
-* Sørensen, J. N. & Shen, W. Z. (2002), Journal of Fluids Engineering 124(2), 393–399.
-* Troldborg, N. (2008), Actuator line modeling of wind turbine wakes, PhD thesis, DTU.
-* Martínez-Tossas, L. A., Churchfield, M. J. & Meneveau, C. (2017), Wind Energy 20(6),
-  1083–1096.
+* J. Bartl and L. Sætran, *Wind Energy Science* 2, 55–76, 2017,
+  <https://doi.org/10.5194/wes-2-55-2017>.
+* H. Sarlak, A. Frère, R. Mikkelsen and J. N. Sørensen, *Energies* 11(6), 1418, 2018,
+  <https://doi.org/10.3390/en11061418>.
+* J. N. Sørensen and W. Z. Shen, *Journal of Fluids Engineering* 124(2), 393–399, 2002.
+* N. Troldborg, *Actuator line modeling of wind turbine wakes*, PhD thesis, DTU, 2008.
+* L. A. Martínez-Tossas, M. J. Churchfield and C. Meneveau, *Wind Energy* 20(6), 1083–1096, 2017.
+* A. R. Meyer Forsting, G. R. Pirrung and N. Ramos-García, *Wind Energy Science* 4, 369–383, 2019.
+* docs/models/actuator-line.md.

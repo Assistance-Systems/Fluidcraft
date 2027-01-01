@@ -396,6 +396,19 @@ fn a_sliding_run_started_from_a_frozen_rotor_agrees_with_it() {
     assert!((ratio - 1.0).abs() < 0.02, "torque {} N·m against {frozen_torque} N·m of the frozen rotor", torque(&sliding));
 }
 
+/// Both rotor motions take the same mesh, also where the seam between the rotor's part and the stator's is a coarse polygon, divided
+/// otherwise on its two sides: a sliding run starts from a frozen rotor's.
+#[test]
+fn a_frozen_rotor_takes_the_coarse_seam_that_a_sliding_one_takes() {
+    let mesh = rings(3, 20, 3, 14);
+    for (time, mode) in [("transient", "sliding_mesh"), ("steady", "frozen_rotor")] {
+        let s = FvSolver::new(&couette_case(time, mode), "Gap", mesh.clone()).unwrap_or_else(|e| panic!("{mode}: {}", e.message));
+        // the pieces of the seam stand for both sides' faces in full: every cell is as large as it was
+        let worst = s.flow.m.mesh.cell_volumes().iter().zip(mesh.cell_volumes()).map(|(a, b)| (a / b - 1.0).abs()).fold(0.0, f64::max);
+        assert!(worst < 1e-12, "{mode}: a cell's volume changed by {worst:e} of it");
+    }
+}
+
 #[test]
 fn a_sliding_zone_without_an_interface_around_it_is_refused_with_the_fix() {
     let mut case = couette_case("transient", "sliding_mesh");

@@ -59,13 +59,15 @@ pub struct OutLog {
     meta: Vec<Meta>,
     /// Lines before this index were cleared from the window.
     cleared: usize,
+    /// What stood over them of the latest run, by its number, when they were cleared.
+    cleared_head: Option<(u64, String)>,
     nodes: HashMap<usize, NodeId>,
     start: Instant,
 }
 
 impl Default for OutLog {
     fn default() -> Self {
-        OutLog { filter: Filter::All, meta: vec![], cleared: 0, nodes: HashMap::new(), start: Instant::now() }
+        OutLog { filter: Filter::All, meta: vec![], cleared: 0, cleared_head: None, nodes: HashMap::new(), start: Instant::now() }
     }
 }
 
@@ -96,8 +98,15 @@ impl OutLog {
         self.cleared = self.cleared.min(log.len());
     }
 
-    pub fn clear(&mut self, log: &[(bool, String)]) {
+    /// Empty the window: of the lines, and of what stands over them of the latest run, `head`.
+    pub fn clear(&mut self, log: &[(bool, String)], head: Option<(u64, &str)>) {
         self.cleared = log.len();
+        self.cleared_head = head.map(|(run, text)| (run, text.to_string()));
+    }
+
+    /// Whether `head`, of the latest run, stands over the lines: until it is cleared or a filter is picked.
+    pub fn shows_head(&self, head: (u64, &str)) -> bool {
+        self.filter == Filter::All && self.cleared_head.as_ref().is_none_or(|(run, text)| (*run, text.as_str()) != head)
     }
 
     /// The lines to show: index in the log, the line, its extras.
@@ -146,12 +155,18 @@ mod tests {
         let mut l = log();
         let mut o = OutLog::default();
         o.sync(&l);
-        o.clear(&l);
-        assert_eq!(o.visible(&l).count(), 0);
+        let head = (3, "8300 cells");
+        assert!(o.shows_head(head));
+        o.clear(&l, Some(head));
+        assert_eq!((o.visible(&l).count(), o.shows_head(head)), (0, false));
         l.push((false, "new".into()));
         o.sync(&l);
-        assert_eq!(o.visible(&l).count(), 1);
+        assert_eq!((o.visible(&l).count(), o.shows_head(head)), (1, false));
         assert_eq!(l.len(), 6);
+        // the next run has its own, also when that says the same
+        assert!(o.shows_head((4, "8300 cells")) && o.shows_head((3, "could not start")));
+        o.filter = Filter::Problems;
+        assert!(!o.shows_head((4, "8300 cells")));
     }
 
     #[test]

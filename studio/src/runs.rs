@@ -225,7 +225,7 @@ fn was<'a>(l: &'a Line, report: &str) -> Option<&'a Was> {
 
 /// A report's value with all it has to say.
 fn whole(r: &Row) -> String {
-    let n = |v: Option<f64>| v.map(fluidcraft_api::report_table::number).unwrap_or_else(|| "–".into());
+    let n = |v: Option<f64>| v.map(|v| fluidcraft_api::report_table::number(r.read(v))).unwrap_or_else(|| "–".into());
     format!("At the end {}, mean {}, from {} to {} {}", n(r.latest), n(r.mean), n(r.min), n(r.max), r.unit)
 }
 

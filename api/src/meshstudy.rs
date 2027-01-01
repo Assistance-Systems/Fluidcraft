@@ -7,7 +7,7 @@
 //! order they were made. So nobody has to set a study up to learn how far to trust a number; running
 //! at another fidelity is enough.
 
-use crate::changes::{between, Bears};
+use crate::changes::Bears;
 use crate::report_table::{at_a_glance, number, Row, Trend};
 use crate::runs::{self, CaseRun};
 use crate::session::Session;
@@ -185,8 +185,7 @@ pub fn move_of(e: &Estimate) -> Option<String> {
 /// Whether `other` solves what `r` does on other cells: only how fine they are differs, and with it how
 /// long the run was.
 fn same_but_the_cells(r: &CaseRun, other: &CaseRun, names: &[&str]) -> bool {
-    let shape = runs::shape_of(other.manifest.shape.as_deref(), r.manifest.shape.as_deref());
-    between(&other.case, &r.case, shape, names).iter().all(|c| matches!(c.bears, Bears::Cells | Bears::Length))
+    r.changed_since(other, names).iter().all(|c| matches!(c.bears, Bears::Cells | Bears::Length))
 }
 
 /// What the runs of the case say of how far the mesh decides the answer of `run`, one of them; none
@@ -348,6 +347,14 @@ mod tests {
         };
         assert!(same_but_the_cells(&part(&standard, "a"), &part(&draft, "a"), &[]));
         assert!(!same_but_the_cells(&part(&standard, "a"), &part(&draft, "b"), &[]));
+        // another version of FluidCraft, whose mesh and solver may be others
+        let by = |r: &CaseRun, version: &str| {
+            let mut r = r.clone();
+            r.manifest.fluidcraft_version = version.into();
+            r
+        };
+        assert!(same_but_the_cells(&by(&standard, "0.14.0"), &by(&draft, "0.14.0"), &[]));
+        assert!(!same_but_the_cells(&by(&standard, "0.14.0"), &by(&draft, "0.13.0"), &[]));
     }
 
     #[test]

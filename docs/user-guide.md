@@ -45,7 +45,7 @@ window) adds parts later. It takes one or more STL,
 3MF or STEP files at once: each starts in the unit FluidCraft guesses (mm for a part larger than
 20 of the file's units, else m), which you change per file (m, cm, mm, µm, in, ft) while the
 dialog shows the size it makes, and each becomes a part, or each solid of an STL file one with
-*One part per solid*. A 3MF or STEP file carries its own unit. One STL file takes the place of the case's part. The solver runs in the
+*One part per solid*. A 3MF or STEP file carries its own unit. STEP files are read through SolidCraft: without it on your computer, save the part as STL or 3MF in your CAD program. One STL file takes the place of the case's part. The solver runs in the
 background, and the flow field and the drag update live while it runs. Cases are
 saved as small TOML files (`*.fluidcraft.toml`). The command-line tool runs lattice Boltzmann
 cases from them (`fluidcraft run case.fluidcraft.toml`), so a case set up in the app can go to
@@ -118,7 +118,8 @@ it shows the memory, the time of an iteration and what ends the run. The speed i
 until a run on this computer has measured it, and Studio remembers what the runs measured. When a
 run could use the graphics card but stays on the CPU, it says why: some models, such as the γ
 transition model, do not run there yet. On an imported mesh, which has no fidelity, the cost stands
-there alone.
+there alone. When a run takes more memory than the computer has left, it says so before it starts,
+with a button for a fidelity that fits; one that takes far more than there is does not start.
 
 **While it runs** the box shows the drag so far. A finite-volume run without an up-to-date mesh
 makes one first, and the box says how far that has come. **Stop** works then too. The mesh stays in
@@ -148,7 +149,8 @@ the same value there, or leave both to FluidCraft. Other runs are not compared w
 parameter study leaves its values out.
 
 **Beside the run before it.** After the next run the box also says how far each number is from the last
-one, and what you changed in between ("Speed 10 → 20 m/s"), so that you see what the change did. When
+one, and what you changed in between ("Speed 10 → 20 m/s"), so that you see what the change did. It
+names a newer version of FluidCraft too, since the same case can answer a little differently in it. When
 you change the set-up after a run, the box says what is different now, and whether an earlier run had
 just that set-up.
 
@@ -167,7 +169,11 @@ run had finer cells, the box says what that one gave.
 **Run after a run.** After a run you stopped, **Run** goes on where it stopped. After one that ended by
 itself Studio asks what you want: the same case at the next fidelity, more iterations, or to start
 over. In a case you open again **Run** starts afresh, and **Continue** on the **Solve** tab goes on
-from where the last run left off, as a run of its own.
+from where the last run left off, as a run of its own. It has the curves and the values of that run
+too, from the start of the flow, so what it answers is judged over all of it. After a change of the
+part, the flow, the models or the mesh its curves begin where it went on: that is another flow. A run
+that was cut off, by a power cut say, goes on in the same way from the last state it saved. It saves
+one every 15 minutes and when it ends.
 
 ### The runs side by side
 
@@ -199,10 +205,13 @@ When a run is done its answer is in the table and on the chart, and the lowest a
 are named. A study that turns the part or changes its size shows the force first, since each run then
 divides its coefficient by another area. A study of several designs of a part finds the best of them
 [at Final](#a-run-from-start-to-answer). A value with a star still changed when its run ended, so it is
-not final: **Run it twice as long** under the table makes those runs again with twice the iterations
-and keeps the others. Each run of a study is one of the case's own: it is in the **Runs** tab with the
-others, with its flow and its set-up a click away, and **Stop** leaves what there is, to go on with
-later. **Write a report…** puts the table and the charts on a page that opens in any browser.
+not final: **Run it twice as long** under the table lets those runs go on to twice the iterations and
+keeps the others. Each run of a study is one of the case's own: it is in the **Runs** tab with the
+others, with its flow and its set-up a click away. **Stop** leaves what there is, and **Run the study**
+makes the rest later. The run that was stopped goes on from where it was, and so does one that was cut
+off with the program, from the last state it saved. The values are of the case as it was when the
+study ran. When you change something else in it afterwards, the tab says what, until you run the study
+again. **Write a report…** puts the table and the charts on a page that opens in any browser.
 
 ![The Study tab after a house was tried with the wind from five directions: what to vary and the values, the chart of the drag force, and the table of all the answers](images/studio-study-dark.png)
 
@@ -1802,7 +1811,7 @@ a panels object whose panels would make more is left out, and the run says so. T
 the panels with the highest peaks, with the time of the peak, its 10–90 % rise time and the
 wetted area then, and warns when the time steps or the mesh do not resolve the worst peak or the
 record misses part of the run. Slamming is not validated either (in the wedge drop test the peak
-force is about twice the measurement), so the panel pressures are for information only.
+force is 1.7 to 1.8 times the measurement), so the panel pressures are for information only.
 
 ## What the lattice Boltzmann solver does
 

@@ -1027,6 +1027,18 @@ pub fn complete(case: &Case, r: &mut Report, set: Option<&FieldSet>) -> Result<(
 /// those it started with.
 pub type Started = (Vec<ProbeSpec>, Vec<SurfaceLoadSpec>);
 
+/// Sample `s` as a line of `samples.csv`, whose columns for probes and loads are `started`: `courant` for a finite-volume run in
+/// time, which has the flow's Courant number too.
+pub fn line_of(s: &Sample, started: &Started, courant: bool) -> Vec<f64> {
+    let mut v = vec![s.force[0], s.force[1], s.force[2], s.cd, s.moment[0], s.moment[1], s.moment[2]];
+    v.extend(started.0.iter().map(|p| s.probe(p.key())));
+    v.extend(started.1.iter().map(|l| s.load(l.key())));
+    if courant {
+        v.extend(s.courant);
+    }
+    v
+}
+
 /// The columns of `reports.csv` for `reports`: one per distinct value the solver gives that has
 /// none in `samples.csv` ([`Started`]), named after the first report that reads it, with its
 /// definition and what the values are of as `rec` has it (`of`, [`Of`]).

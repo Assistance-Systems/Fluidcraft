@@ -550,6 +550,7 @@ impl Session {
         if self.running() {
             return Err("a run is already going; stop it first (run.stop)".into());
         }
+        let earlier = resume.as_deref().and_then(|file| self.earlier(file)).map(Arc::new);
         // the new run's fields are what scenes show from now on
         self.opened = None;
         if self.study.as_ref().is_some_and(|s| s.running()) {
@@ -594,6 +595,7 @@ impl Session {
             record,
             fv,
             resume,
+            earlier,
             surface_part: self.case.plain_part(),
             budget,
             normalisation: self.case.residual_normalisation(),
@@ -858,7 +860,8 @@ impl Session {
         let mut m = RunManifest::new(0, "lbm");
         m.fluidcraft_version = env!("CARGO_PKG_VERSION").into();
         m.case_file = self.runs_of.clone().or_else(|| self.case_path.clone());
-        m.shape = self.shape();
+        let read = self.files();
+        (m.shape, m.files) = (read.shape, read.others);
         m.variant = self.variant.clone();
         // the reference values the run's coefficients divide by, for reading the run back
         m.reference = self.report_context().map(|c| run_reference(&c, &self.case));
