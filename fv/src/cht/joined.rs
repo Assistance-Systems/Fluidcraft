@@ -152,6 +152,11 @@ impl Cht {
             (left / norm, norm)
         };
         let (before, norm) = alone(a, m, 0, &all);
+        if moves && self.solids.is_empty() {
+            // (thin walls are in the fluid's own equation, which is solved as it is)
+            self.found = true;
+            return SolveInfo { initial_residual: before, ..solve::bicgstab(a, m, x, c) };
+        }
         let mut from = n;
         for (b, s) in balances.iter_mut().zip(self.solids.iter_mut()) {
             s.residual = alone(b, &s.m, from, &all).0;

@@ -379,6 +379,12 @@ fn one_system_gives_what_the_turns_settle_at() {
         cht.start(&mut flow);
         (flow, cht)
     };
+    let moving = || {
+        let (mut flow, cht) = wall();
+        // (nothing pulls on the fluid, so it stays at rest)
+        flow.buoyancy = Some(crate::scalar::Buoyancy { gravity: [0.0; 3], terms: vec![] });
+        (flow, cht)
+    };
     let of = |(mut flow, mut cht): (Simple, Cht), joined: bool, n: usize| {
         if joined {
             iterate_joined(&mut flow, &mut cht, n)
@@ -388,7 +394,13 @@ fn one_system_gives_what_the_turns_settle_at() {
         let inside = cht.solids.iter().flat_map(|s| s.t.cells.clone()).chain(cht.thin_walls.iter().flat_map(|w| w.t.clone()));
         [flow.scalars[0].field.cells.clone(), wall_temperatures(&flow), inside.collect()].concat()
     };
-    for (what, turns, one) in [("two solids", of(pair(), false, 600), of(pair(), true, 15)), ("a thin wall", of(wall(), false, 400), of(wall(), true, 15))] {
+    let walls = of(wall(), false, 400);
+    let all = [
+        ("two solids", of(pair(), false, 600), of(pair(), true, 15)),
+        ("a thin wall", walls.clone(), of(wall(), true, 15)),
+        ("a thin wall whose heat moves the flow", walls, of(moving(), true, 15)),
+    ];
+    for (what, turns, one) in all {
         assert!(!turns.is_empty() && turns.len() == one.len());
         for (a, b) in turns.iter().zip(&one) {
             assert!((a - b).abs() < 1e-6, "{what}: {a} K in turns, {b} K in one system");
