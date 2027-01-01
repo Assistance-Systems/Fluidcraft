@@ -206,7 +206,9 @@ fn same_residuals_but(name: &str, when: &str, p: Precision, which: Which, rc: &R
     let t = tol(p);
     let pairs = |r: &Residuals| [r.u[0], r.u[1], r.p, r.continuity, r.scalars];
     let mut worst = 0.0f64;
-    for (k, (c, d)) in pairs(rc).into_iter().zip(pairs(rg)).enumerate().filter(|(k, _)| which[*k]) {
+    // (where the fluxes fit together to the last digit before the pressure is solved, its residual is a ratio of round-off: 1 on the processor, 0 on a Mac)
+    let compared = |k: usize| which[k] && (k != 2 || rc.continuity > 1e-12);
+    for (k, (c, d)) in pairs(rc).into_iter().zip(pairs(rg)).enumerate().filter(|(k, _)| compared(*k)) {
         let floor = t.floor + if k == 3 { balance } else { 0.0 };
         worst = worst.max((c - d).abs() / (c.abs() + floor / t.res));
         let ok = (c - d).abs() <= t.res * c.abs() + floor;
@@ -1021,9 +1023,9 @@ fn the_wall_law_of_the_temperature_follows_the_cpu() {
                 let yp = &probe.turbulence.as_ref().unwrap().wall.y_plus;
                 println!("  {label}, {mesh} mesh: first-cell y+ from {:.1} to {:.1}", yp.iter().cloned().fold(f64::INFINITY, f64::min), yp.iter().cloned().fold(0.0, f64::max));
                 // (cells 1800 times longer than high, and a wall law that changes form at y+ 11 beside a first cell at 8: 32-bit numbers are good to 3e-3 there.
-                // The fluxes through such long faces go by the last digits of the pressure: they leave up to 1e-3 in the mass balance, and with a solve ten
-                // times as tight as much)
-                let slack = if p == Precision::F32 && mesh == "fine" { (3.0, 1.5e-3) } else { (1.0, 0.0) };
+                // The fluxes through such long faces go by the last digits of the pressure: they leave up to 1e-3 in the mass balance with a card made of
+                // software and 2e-3 on a Mac, and with a solve ten times as tight as much)
+                let slack = if p == Precision::F32 && mesh == "fine" { (3.0, 3e-3) } else { (1.0, 0.0) };
                 let d = compare_iterations_slack(&format!("turbulent nozzle, {label}, {mesh} mesh (SST, hot wall)"), &ctx, &make, p, ALL, 2, 8, slack);
                 println!("  k, omega and nu_t differ by {:.1e}", d.turb);
             }

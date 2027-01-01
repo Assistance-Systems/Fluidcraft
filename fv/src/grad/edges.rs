@@ -109,6 +109,8 @@ impl Edges {
         let is_lid = |f: usize, c: usize| layers.holds(c) && !layers.has_side(m, f, c);
         // 1 where the normal points away from the wall that is nearest by the number of cells, −1 where it points to it, and 0 in cells that are on no wall
         let mut up = vec![0i8; m.n_cells()];
+        // the cell on the wall that the stack of each stands on
+        let mut foot: Vec<usize> = (0..m.n_cells()).collect();
         let sign = |x: f64| if x > 0.0 { 1 } else { -1 };
         let mut stacks: Vec<usize> = Vec::new();
         for f in (ni..m.mesh.n_faces()).filter(|&f| m.boundary_kind(f) != PatchKind::Empty && is_lid(f, own[f])) {
@@ -125,20 +127,15 @@ impl Edges {
             for f in inside(c).filter(|&f| is_lid(f, c)) {
                 let o = other(f, c);
                 if up[o] == 0 && layers.holds(o) && dot(m.delta_from(f, c), away) > 0.0 {
-                    up[o] = sign(dot(away, layers.normal(o)));
+                    (up[o], foot[o]) = (sign(dot(away, layers.normal(o))), foot[c]);
                     stacks.push(o);
                 }
             }
         }
-        // by how many degrees the wall turns from the cell `c` to the one behind its side `f`
-        let turn = |c: usize, f: usize| {
-            let o = other(f, c);
-            let cos = match super::layers::thin(m, o) {
-                Some(_) if up[o] != 0 => dot(out(&up, c), out(&up, o)),
-                Some((wide, _)) => (dot(m.area_seen_by(wide, o), layers.normal(c)) / norm(m.mesh.face_areas()[wide])).abs(),
-                None => 1.0,
-            };
-            cos.clamp(-1.0, 1.0).acos().to_degrees()
+        // by how many degrees the wall turns from the cell `c` to the one behind its side `f`; by none where that stands on no wall
+        let turn = |c: usize, f: usize| match other(f, c) {
+            o if up[o] == 0 => 0.0,
+            o => dot(out(&up, c), out(&up, o)).clamp(-1.0, 1.0).acos().to_degrees(),
         };
         let straight_beyond = |c: usize, f: usize, turned: f64| {
             let over = m.delta_from(f, c);
@@ -148,10 +145,14 @@ impl Edges {
             };
             inside(c).filter(|&g| g != f && far(g)).all(|g| turn(c, g) < 0.5 * turned)
         };
-        // (the layer goes on down the other side of the edge, seen from the wall)
+        // Two stacks stand on either side of an edge where the feet of both lie beside each other, each below the plane of the other: the wall falls away from both. (The stacks
+        // on two walls that face each other meet half-way between them, with their normals against each other, and in a corner that the fluid lies in the wall rises.)
+        let below = |f: usize, c: usize| dot(m.delta_from(f, c), out(&up, c)) < 0.0;
+        let falls_away = |a: usize, b: usize| inside(a).any(|f| other(f, a) == b && below(f, a) && below(f, b));
         let turns = |c: usize, f: usize| {
-            let (down, turned) = (dot(m.delta_from(f, c), out(&up, c)) < 0.0, turn(c, f));
-            down && (turned > SHARP || turned > BLUNT && straight_beyond(c, f, turned) && straight_beyond(other(f, c), f, turned))
+            let (o, turned) = (other(f, c), turn(c, f));
+            let sharp = turned > SHARP || turned > BLUNT && straight_beyond(c, f, turned) && straight_beyond(o, f, turned);
+            sharp && falls_away(foot[c], foot[o])
         };
         let mut over = vec![false; ni];
         stacks.retain(|&c| {
@@ -380,6 +381,7 @@ fn speed_of_mesh(m: &FvMesh, c: usize, sweeps: &[f64]) -> V3 {
 mod tests {
     use super::*;
     use fluidcraft_mesh::block::BlockMesh;
+    use fluidcraft_mesh::octree::{generate, OctreeSpec, RefinementBox};
 
     /// Eight thin rows of cells and a thick one over a wall that turns by `turn` degrees half-way along, away from the fluid where that is more than 0; with `lid` a
     /// second wall lies on the eight thin rows.
@@ -459,6 +461,29 @@ mod tests {
                 (0..m.n_internal()).filter(|&f| m.edges().is_some_and(|e| e.goes_over(f)) && m.mesh.owner()[f] < 16).map(|f| m.mesh.owner()[f] - first).collect();
             assert_eq!(edges, sharp, "turns of {turns:?}");
         }
+    }
+
+    #[test]
+    fn where_the_stacks_on_two_walls_meet_half_way_there_is_no_edge() {
+        // (boxes twenty times as long as high, finer ones below, with every point inside moved a little: in the middle cells of the stacks on the floor lie beside some of
+        // those under the ceiling, whose normals point the other way)
+        let mut spec = OctreeSpec::new([0.0; 3], [6.0; 3], 1.0);
+        spec.boxes = vec![RefinementBox { min: [0.0; 3], max: [6.0, 6.0, 2.9], size: 0.5 }];
+        let mut mesh = generate(&spec).unwrap().mesh;
+        let mut seed = 7936u64;
+        let mut moved = |x: f64| {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            let by = 0.2 * ((seed >> 33) as f64 / (1u64 << 30) as f64 - 1.0);
+            if !(1e-9..6.0 - 1e-9).contains(&x) {
+                x
+            } else {
+                x + by
+            }
+        };
+        let points = mesh.points().iter().map(|p| p.map(&mut moved)).map(|[x, y, z]| [x, y, z / 20.0]).collect();
+        mesh.set_points(points);
+        let m = FvMesh::new(mesh);
+        assert!((0..m.n_cells()).any(|c| m.in_bent_layer(c)) && m.edges().is_none());
     }
 
     #[test]
