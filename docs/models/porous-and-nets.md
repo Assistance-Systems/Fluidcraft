@@ -54,11 +54,21 @@ The zone panel shows the resistances used and where they came from.
 
 ### How it is solved
 The force per unit mass is f = -R u with R = sum_k r_k e_k e_kᵀ and r_k = nu/K_k + 1/2 C2_k |u|.
-The largest r_k goes on the matrix diagonal of every velocity component (the SIMPLEC coupling
-needs the same diagonal for all three) and the rest explicitly, so the force is exact at
-convergence and the iteration stays stable however resistive or anisotropic the medium is. A
-medium whose transverse resistance is far above its axial one converges more slowly along its
-axis.
+
+With a single fluid it acts through the cells' faces, as the pressure does. In the medium the
+pressure falls by R u along the way, and at the medium's edge that ends at once: the pressure on a
+face there does not lie halfway between those of the two cells, since all of the fall is on the
+medium's side. So each cell takes its own part of the way up to the face, with u from the flow
+through its faces, and the pressure equation meets as much of it at once as the iteration needs to
+settle. A uniform flow through the medium is then exact however strongly the medium resists, on
+boxes, prisms, tetrahedra and polyhedra, and so is the pressure drop, also with one layer of cells.
+Where the cells do not follow the medium's edge and it is jagged, the speeds in the cells beside it
+are off by some per cent, and the pressure drop is not. A medium whose transverse resistance is
+far above its axial one converges more slowly along its axis.
+
+With a free surface the largest r_k goes on the matrix diagonal of every velocity component and
+the rest explicitly, and the pressure at the medium's faces is halfway between the cells': see
+the limitations below.
 
 ## Net or screen
 
@@ -167,9 +177,9 @@ The best-practice advisor checks porous zones and nets (rule ids in brackets):
   (`bp.free_surface.zone_crossing`, a note);
 - fewer than three cells across a porous zone along the flow, or across a net layer
   (`bp.porous.cells_across`);
-- a porous zone whose cells each take more than about two dynamic pressures: its pressure drop
-  comes out low by about one cell's share, with velocity wiggles at its faces
-  (`bp.porous.cell_loss`);
+- in a free-surface run, a porous zone whose cells each take more than about two dynamic
+  pressures: its pressure drop comes out low by up to one cell's share, and the speeds in the
+  cells at its faces are off (`bp.porous.cell_loss`);
 - a net outside the screen model's range: solidity outside about 0.1 to 0.35, Løland's model
   below a twine Reynolds number of 200 (with a fix to the Reynolds-dependent model), the
   Reynolds-dependent model outside its fit (`bp.porous.screen_range`);
@@ -178,10 +188,13 @@ The best-practice advisor checks porous zones and nets (rule ids in brackets):
   (`bp.porous.steady_convergence`).
 
 ## Limitations
-- Where a porous zone's resistance jumps at its faces, the collocated pressure-velocity
-  coupling cannot follow the kink in the pressure: through a packed bed with 20 cells along it
-  (16 dynamic pressures per cell) the pressure drop comes out 6 % low, with 80 cells 1 % low.
-  Refine the cells in the zone until each takes less than about two dynamic pressures.
+- In a free-surface run the solver takes the pressure at a porous zone's faces halfway between
+  the cells on both sides. Through a slab 20 cells thick in a channel full of water the pressure
+  drop comes out 1.2 % low where a cell takes two dynamic pressures and 4.1 % low where it takes
+  40, with half of that error on cells of half the size, and the speeds in the cells at the slab's
+  faces are off by 18 % and by as much as the speed itself. Refine the cells in the zone until
+  each takes less than about two dynamic pressures. (Runs with a single fluid had this error
+  too, up to 0.14.0: a packed bed 20 cells long gave 6 % too little.)
 - Porous media and nets act in single-phase and free-surface (VOF) runs of the pressure-based
   finite-volume solver. Porous media act in the
   [lattice Boltzmann solver](lattice-zones.md) too, nets do not yet, and the density-based solver
@@ -196,7 +209,7 @@ The best-practice advisor checks porous zones and nets (rule ids in brackets):
 
 ## Validation
 Cases in `validation/`, all "not validated" yet: fv-porous-channel (exact Darcy and Forchheimer
-pressure drops), fv-packed-bed-ergun (Ergun's equation, the gap above), fv-net-panel-angle
+pressure drops), fv-packed-bed-ergun (Ergun's equation on two grids), fv-net-panel-angle
 (Patursson et al. 2010), fv-net-cage-wake (Patursson 2008), fv-porous-plate (Steiros &
 Hultmark 2018).
 
@@ -234,3 +247,7 @@ free surface takes each fluid's share.
 - Mencinger, J. and Žun, I. (2007), On the finite volume discretization of discontinuous body
   force field on collocated grid: application to VOF method, J. Comput. Phys.,
   doi:10.1016/j.jcp.2006.06.021.
+- Brezzi, F., Lipnikov, K. and Simoncini, V. (2005), A family of mimetic finite difference methods
+  on polygonal and polyhedral meshes, Math. Models Methods Appl. Sci. 15(10), 1533-1551,
+  doi:10.1142/S0218202505000832 (what a cell takes over the way to each of its faces, so that a
+  uniform flow is exact).

@@ -1,6 +1,11 @@
-# Acceptance criteria. Not asserted yet: the quick tier runs the rotating-channel test, which
-# asserts itself (see case.toml). Planned once the case writes validation.jsonl, per rotation
-# number:
-#   friction velocity on the unstable side and on the stable side within 10 % of the DNS
-#   (RANS with the correction; the plain models miss the stable side by far more)
-#   the ratio of the two friction velocities within 10 %
+# Runs as `cargo test --release -p fluidcraft-fv --test rotating_channel` (and `--test curvature a_rotating_channel`); the tests assert themselves.
+# Friction Reynolds number of each wall against the direct simulations in friction.csv, k-ω SST with the curvature correction:
+#   quick:     2Ωh/U = 0.45, 100 cells across:             both walls < 8 %       (gives −4.7 and −2.2 %)
+#              without the correction, 0 against 0.45:     both walls < 0.5 %     (gives less than 0.1 %), slope in the middle < 0.005
+#   standard:  200 cells across, 0:                        both walls < 3 %       (gives +1.7 and +1.3 %)
+#              0.15, 0.45 and 0.65:                        both walls < 8 %       (gives −6.4 to −1.2 %)
+#              0.9:                                        both walls < 15 %      (gives −7.1 and +12.5 %)
+#              1.2:                                        both walls < 20 %      (gives −12.9 and −3.2 %)
+#              0.45, 100 against 200 cells:                both walls < 1 %       (gives 0.3 %)
+#              the slope in the middle against 2Ω:         < 3 %                  (gives 0.2 %)
+#   full:      the other models on 100 cells, for the table in the README: no limits

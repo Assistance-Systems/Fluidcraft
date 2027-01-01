@@ -162,7 +162,9 @@ dissipation, and it changes when the same turbulence is seen from a frame that m
 (Galilean invariance is lost). Measured with the exact solution of a decaying 2D Taylor–Green
 vortex (8 cells per wavelength, `fv/tests/les_translating_vortex.rs`): the bounded scheme
 keeps 0.82 of the exact energy for a vortex at rest and 0.20 when the same vortex is carried
-along at ten times its own speed, plain central differencing 0.97 and 0.98. On the Re_τ = 395
+along at ten times its own speed, plain central differencing 0.97 and 0.98. (It had a limiter for each
+component of the velocity then. Since it weighs the whole velocity at once it keeps 0.97 and 0.57: better,
+but still no scheme for an LES.) On the Re_τ = 395
 channel at a coarse 24 × 32 × 24 grid (WALE, 20 time units of statistics, CPU) the bounded
 scheme gave a bulk velocity of 29.65 u_τ against the DNS's 17.54 (+69 %, the near-wall cycle
 broken: u′ 115 % high and v′ 80 % low at y⁺ ≈ 30), plain central differencing 18.96 (+8.1 %).
@@ -179,7 +181,8 @@ takes any of them.
 The central part of the DES blend was the bounded central scheme too, until the same day. In a box where the blend σ is 0.25 on average
 (0 in the cores of the vortices, 1 at the saddles between them; `fv/tests/des_translating_vortex.rs`, SST-DDES, a model viscosity ten times the
 fluid's) the same vortex carried along at ten times its own speed keeps 0.46 of the exact energy with the plain central part and kept 0.075 with the
-bounded one (plain central differencing everywhere, with the same model: 0.85; the bounded scheme everywhere: 0.18). What stays below plain
+bounded one (plain central differencing everywhere, with the same model: 0.85; the bounded scheme everywhere: 0.18 then, and 0.51 since it
+weighs the whole velocity at once). What stays below plain
 central differencing is the blend's own upwind part: linear upwind damps with the speed of the mean flow too, and σ decides where it acts.
 
 ## On the GPU
@@ -314,12 +317,12 @@ resolved, and a RANS-quality grid in the boundary layers (Spalart 2001).
   a small mesh over three flow-through times, holds the mean-flow momentum balance to 0.3 %), and its DNS rows are in `reference.csv`. On 32 × 48 × 32 cells (Δx⁺ ≈ 78, WALE, CPU, 15 time units of statistics) the bulk velocity is 17.78 u_τ against the DNS's 17.54 (+1.3 %; 18.96 on 24 × 32 × 24 and 29.65 with the bounded scheme), the mean velocity is within 6 % and −u′v′ within 7 % of the DNS over y⁺ 5 to 300, the streamwise fluctuations are 23 to 36 % high and the wall-normal ones 12 to 45 % low near the wall. Full size (48 × 64 × 48, Δx⁺ ≈ 52, the 4070 Ti in 64-bit numbers, 25 time units of statistics): the bulk velocity is 17.07 u_τ against the DNS's 17.54 (−2.7 %), the mean velocity within 4.1 % and −u′v′ within 3.5 % at y⁺ 15 to 300, the streamwise fluctuations 11 to 20 % high and the wall-normal ones 14 to 28 % low in the buffer layer (the worst of 40 comparisons is v′ at y⁺ 5, −28.0 %). Status **partial**.
 * The exact test of the momentum convection of an LES is `fv/tests/les_translating_vortex.rs` (no validation case of its own): a Taylor–Green vortex of 8 cells per
   wavelength, decaying as the exact solution does, at rest and carried along at ten times its own speed. Plain central differencing keeps 0.975 and 0.981 of the
-  exact energy, the bounded central scheme 0.816 and 0.204. In longer steps the vortex at rest keeps 0.966 (Courant number 0.05) and 0.948 (0.12).
+  exact energy, the bounded central scheme 0.975 and 0.566 (0.816 and 0.204 up to 0.14.0, when each component had a limiter of its own). In longer steps the vortex at rest keeps 0.966 (Courant number 0.05) and 0.948 (0.12).
 * The same test for the hybrid scheme of a DES is `fv/tests/des_translating_vortex.rs`: SST-DDES in a periodic box that starts with a turbulence of viscosity ratio 10
   (a laminar vortex gives the model no eddy viscosity and the blend then goes to upwind, which says nothing about the central part), so the reference is plain central
   differencing with the same model. Energy at the end over the exact solution's (molecular viscosity only), at rest and carried along at ten times the vortex's speed:
-  the blend 0.798 and 0.462 (0.729 and 0.075 with the bounded central part it had until 2026-12-18), plain central differencing 0.850 and 0.855, the bounded scheme
-  0.714 and 0.179; SST-DES and SST-IDDES at ten times the speed 0.462 against 0.855.
+  the blend 0.791 and 0.461 (0.729 and 0.075 with the bounded central part it had until 2026-12-18), plain central differencing 0.844 and 0.851, the bounded scheme
+  0.844 and 0.505 (0.714 and 0.179 up to 0.14.0); SST-DES and SST-IDDES at ten times the speed 0.461 against 0.851.
 * `validation/fv-des-channel-retau395` (the channel of the LES case with the detached-eddy models; `fv/tests/des_channel_retau395.rs` for its quick tier, 50 s, the three models on a small mesh, each holding the mean-flow momentum balance to 0.3 %) was run on the 4070 Ti for
   each of SST-DDES, SST-IDDES and the original SST-DES (48 × 64 × 48, 64-bit numbers, 50 time units, the statistics of the last 25, one realisation each; `gpu_les_bench --des`). Each model does what its design says, and none gives the DNS.
   **SST-DDES stays a RANS model** in the whole attached channel (bulk velocity 17.86 against the DNS's 17.54, +1.8 %, mean velocity within 4.1 %, no resolved fluctuations: the shielding function keeps the model's own

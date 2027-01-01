@@ -121,12 +121,9 @@ have to find them by trial. Each one is checked against the code or the docs of 
   Use the density-based solver for shocks and check validation for your flow regime.
 * What turns runs on the processor: the graphics card's solver has no rotating zones, no turning walls
   and no rotational periodic sides, so *Auto* takes the CPU for such a case and says so.
-* Air that comes back in through a pressure outlet has the velocity of the cell beside it, swirl
-  included. So nothing at the open side of a room stops the air in it from turning, and a swirling
-  jet that draws air in there can spin the room up in a long run: behind the fan FAN-01 that moved
-  the fan's pressure rise by 16 Pa after 2700 iterations in 0.13.0, with its power as it was, and by
-  3 Pa on a coarse grid of 26 000 cells since; on 45 000 cells and more it is 0.5 Pa or less. Look
-  at the pressure beside such a jet, and end the run when the forces have come to rest.
+* Where the zone of a frozen rotor ends in air that hardly moves, a steady run on slanted cells or on cells that
+  grow quickly can keep a slow swirl of its own at the zone's edge, up to 7 % of the edge's speed. (Up to 0.14.0 it was
+  15 % and more, on plain boxes too, and some runs were lost.) A run in time has none.
 * A sector between [rotational periodic sides](models/periodic-and-interfaces.md#limitations) gives what
   the whole machine gives, but for a few models: the six stresses of the Reynolds stress model and the
   directions of discrete ordinates are not turned from one side to the other, and particles, a liquid
@@ -134,6 +131,16 @@ have to find them by trial. Each one is checked against the code or the docs of 
   force of a rotating zone among it, and one blade's sector of a wind turbine gave 5 % more power than
   all three blades on the same cells when it had 19 288 of them, and 0.5 % more when it had 69 648
   ([VALIDATION.md](../VALIDATION.md#rotating-parts)). Run a sector from 0.13.0 again if its grid is coarse.
+* Round a sharp edge the drag depends on cells far smaller than those of an automated mesh, since a thin layer
+  of slow air at the wall decides where the stream leaves it. A turbulent stream up a ramp pushes on it with 18 %
+  too little force at 30°, 15 % too little at 45°, 3 % too little at 60° and 10 % too much at 20°, against cells
+  that resolve that layer (a ramp 1 m high on cells of 0.125 m, against 0.02 mm at the wall and 0.2 mm along it). Up to
+  0.14.0 the ramps of 30° and 45° had 28 and 37 % too little. A plate square to the stream is within 1 % with 16 cells
+  in its height, and has 4 % too little with eight.
+* Fluids a hundred times as heavy as each other, cell by cell (a cloud of dust that breaks up in air, a gas that mixes with
+  a far heavier one), are followed in time on every usual cell. Small disturbances still grow in tetrahedra far out of shape
+  where one fluid is a thousand times as heavy as the other and friction is strong (up to 90 times in twenty steps; 0.14.0
+  lost such a run in less than forty). Take shorter time steps or a mesh of boxes if a run like that gets restless.
 * [Actuator lines](models/actuator-line.md) give a rotor too much power as long as the cells are
   large beside its blades. The force is spread over two cells, and the tip vortices it leaves slow
   the air at the tips too little: 18 % too much for a model wind turbine at its design point with 8
@@ -147,11 +154,11 @@ have to find them by trial. Each one is checked against the code or the docs of 
   4.99 and 5.09 on 147 000. In 0.13.0 the fan FAN-01 takes 350 W on 45 000 cells with the solver's own
   relaxation of 0.6 and 339 W with 0.75, and 336 and 332 W on 120 000. Keep the relaxation as it is when
   you compare runs, and compare a sliding mesh with a frozen rotor that is stepped in time too.
-* The turbine of a [tank without baffles](../VALIDATION.md#rotating-parts-a-tank-without-baffles) gives off about
-  a fifth more torque in a run than the tank takes up, where the two should be equal. The solver for one
-  fluid leaves out the half of the turbulent stress that comes from the transposed velocity gradient, and
-  water that turns with an uneven eddy viscosity then feels a torque that is not there. Go by the torque on
-  the tank's wall, which is 4 to 11 % over the measured one.
+* The turbine of a [tank without baffles](../VALIDATION.md#rotating-parts-a-tank-without-baffles) gives off more
+  torque in a run than the tank takes up, where the two should be equal: about a fifth more on the grids of the
+  validation case, and half as much again on a coarse one. Up to 0.14.0 a part of it was a torque that is not there, from a
+  half of the turbulent stress that the solver for one fluid left out. Go by the torque on the tank's wall, which is 4 to 11 %
+  over the measured one.
 * A grid that needs more memory than the computer has left, page file included, is refused before it
   is made, with the size that fits; one that fits only with the disk's help gets a warning, since it
   is many times slower. The estimate is 3.0 to 4.9 kB a cell for the pressure-based solver and 2.0 to

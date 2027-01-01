@@ -46,9 +46,7 @@ To be set when the case runs: the model ignores the wake's mixing and the plate'
 thickness, so a few percent are expected between model and CFD.
 
 ## Known limitations
-- A plate whose cells each take several dynamic pressures (k / cells across it above about 2)
-  takes too little drag at its faces: use 3 to 5 cells across and moderate k, or refine
-  (`bp.porous.cell_loss`, fv-packed-bed-ergun).
+- Use 3 to 5 cells across the plate, so that its thickness is that of the zone (`bp.porous.cells_across`).
 - The model is 2D; a 3D plate needs another reference.
 
 ## How to run

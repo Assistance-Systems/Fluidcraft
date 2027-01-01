@@ -133,7 +133,7 @@ redraws the charts.
 | Cumulant collision (D3Q27) | Same solver, collision for low viscosity | Cylinder Re = 20: C_D +2.1 % (10 cells), +0.36 % (20 cells). GPU and CPU agree to 3e-7 |
 | Cylinder, Re = 20, finite-volume solver | SIMPLEC on Gmsh quadrilaterals | C_D +0.02 %, Δp −0.09 %, C_L −2.7 % (248 cylinder faces) |
 | Cylinder, Re = 100, finite-volume solver | Transient (PIMPLE, BDF2) | max C_D 3.2218 and St 0.3006, both inside the benchmark band; max C_L −1.2 % below it (input h = D/20) |
-| Lid-driven cavity, Re = 100, finite-volume solver | SIMPLEC against Ghia et al. | Centreline velocity within 0.005 of the reference on quads and polygons |
+| Lid-driven cavity, Re = 100, finite-volume solver | SIMPLEC against Ghia et al. | Centreline velocity within 0.005 of the reference on quads, polygons and triangles |
 | Flat plate, finite-volume RANS (NASA TMR) | Turbulent skin friction with four RANS models and three wall treatments, against NASA's codes (k-ε, which TMR lacks, against TMR's SST and SA) | C_f at x = 0.97 with the sublayer resolved: k-ω SST −0.04 to −1.05 % (y+ 0.05 to 2; +1.4 % on the plate from the inlet), Spalart–Allmaras +0.3 to +2.3 %, realizable k-ε −1.3 to −3.4 %, Wilcox k-ω −0.6 to −2.8 %. First cell in the log layer (all y+, wall functions): SST +1.0 and +1.5 %, k-ε 0.0 to −2.4 %, k-ω +0.6 to +2.8 %, Spalart–Allmaras +0.7 to +0.9 %. In the buffer layer (first cell at y+ 3–10) up to +8 % for Spalart–Allmaras. k-ω SST validated since 2026-12-19 (the cell mean of its ω sources next to walls, section below); the other three partial |
 | Backward-facing step, Re_H = 36 000, finite-volume solver | k-ω SST on separated flow: reattachment, C_f, C_p, velocity profiles (TMR case) | x_r/H 6.36 (coarse) to 6.40 (fine): 2.2–2.8 % short of CFL3D SST, 1.6–2.2 % past the experiment (CFL3D: 4.5 % past); C_f within 4 % of CFL3D on the attached walls (within 0.4 % ahead of the step) |
 | Flat plate transition, ERCOFTAC T3A and T3A− (finite-volume RANS) | k-ω SST with Menter's γ transition model under decaying free-stream turbulence: transition against the measured places, skin friction against the station data (not shipped; the user fetches them) | T3A: transition ends at Re_x 2.6e5 (measured 2.7e5), starts 13 % late; turbulent C_f within 3 %, laminar C_f up to 12 % high. T3A−: starts 7 % early, then turns turbulent far quicker than measured. Partial |
@@ -508,30 +508,28 @@ skewness-corrected face interpolation (exact for linear fields on any mesh).
 
 | Mesh | L2 velocity error | Order | dp/dx error |
 |---|---|---|---|
-| quadrilaterals | 6.53e-3 → 1.71e-3 | 1.94 | −2.2 % → −0.59 % |
-| quadrilaterals, distorted 30 % | 6.46e-3 → 1.75e-3 | 1.88 | −2.2 % → −0.61 % |
-| polygons (joined pairs) | 7.33e-3 → 1.90e-3 | 1.95 | −4.4 % → −0.55 % |
-| polygons, distorted 30 % | 7.30e-3 → 1.95e-3 | 1.90 | −4.3 % → −0.58 % |
-| triangles (prisms in 2D) | 1.03e-2 → 2.89e-3 | 1.84 | −0.7 % → +1.5 % |
+| quadrilaterals | 6.39e-3 → 1.67e-3 | 1.94 | −2.2 % → −0.59 % |
+| quadrilaterals, distorted 30 % | 6.38e-3 → 1.76e-3 | 1.86 | −2.3 % → −0.61 % |
+| polygons (joined pairs) | 8.94e-3 → 2.23e-3 | 2.00 | −3.6 % → −0.54 % |
+| polygons, distorted 30 % | 8.95e-3 → 2.29e-3 | 1.97 | −3.6 % → −0.59 % |
+| triangles (prisms in 2D) | 7.99e-3 → 2.02e-3 | 1.98 | +0.7 % → +0.07 % |
 
 **Lid-driven cavity, Re = 100**, compared with Ghia, Ghia & Shin (1982), u on the vertical
 centreline at their 15 interior points:
 
 | Mesh | Largest deviation from Ghia (lid speed = 1) |
 |---|---|
-| 64 × 64 quadrilaterals | 0.0046 |
-| 48 × 48 polygons | 0.0049 |
-| 48 × 48 cells split into triangles | 0.0199 |
+| 64 × 64 quadrilaterals | 0.0045 |
+| 48 × 48 polygons | 0.0042 |
+| 48 × 48 cells split into triangles | 0.0044 |
 
-Ghia's own values are given to about 1 %, so the quadrilateral and polygon results agree
-within the accuracy of the reference.
+Ghia's own values are given to about 1 %, so all three agree within the accuracy of the reference.
 
-**Known limitation:** on triangular cells the velocity converges at second order, but the
-pressure gradient in the core of the channel is off by 1–2 % and does not converge with the
-mesh. The wall shear force does converge (0.1577 → 0.1600 → 0.1604, exact 0.16), so the
-error sits in the pressure gradient that the momentum equation sees. Imported tetrahedral
-meshes are affected until this is fixed; the hex-dominant mesher produces mostly hexahedra and
-prism layers, which are not affected.
+Up to 0.14.0 triangles were a known limitation here: the pressure gradient in the core of the channel
+was off by 1.5 % on the finer mesh and did not come nearer with more cells, and the cavity was off by
+0.0199. What the pressure pushes on a cell with came from its slope in the cell. That slope does not cancel
+between two neighbours, so what one cell got was not what the other lost. The push goes through the faces now
+(`fv/src/simple/ways.rs`, `parts.rs`), on tetrahedra as well.
 
 **Cylinder, Re = 20 (DFG 2D-1)** uses the geometry of section 2 with the finite-volume
 solver. The quick test runs the 2,808-cell mesh and checks drag and pressure drop to 0.5%.
@@ -586,6 +584,44 @@ The time schemes are checked on their own with the heat equation (test
 `time_schemes_have_their_order`): Euler converges at order 1.07 and BDF2 at 2.09. A further
 test starts the transient solver from the steady 2D-1 solution and checks that it stays
 there (drag changes by 2.5e-4 at Courant numbers up to 4.8).
+
+### Flows with a known answer on cells of every shape
+
+Small flows whose answer is known, on the four shapes of cells that a mesher makes, each set up with the numbers that the program itself
+uses. They were made to find what the solver got wrong on cells that are not boxes, and where thin and thick cells meet: until version 0.14.0
+what pushes a cell was worked out from the slope of the pressure in it, and not from the pressure on its faces. All of them are tests with
+limits close to the numbers here (`flows_with_an_answer.rs`, `turned_by_walls.rs`, `moving.rs`).
+
+| Flow, and what is compared | Cells | 0.14.0 | Now |
+|---|---|---|---|
+| **Nozzle**, 2 m long, from 0.2 m to 0.102 m: the speed is off by (in the worst cell) | boxes | 0.15 % (0.35 %) | 0.11 % (0.32 %) |
+| | prisms | 6.9 % (17 %) | 0.12 % (0.31 %) |
+| | tetrahedra | 2.3 % (13 %) | 0.11 % (0.30 %) |
+| | polyhedra | 1.2 % (1.7 %) | 0.95 % (2.0 %) |
+| **Bend** round a quarter of a circle, next to no friction: what is lost of the dynamic pressure, with a relaxation of 0.6 and 0.9 (right: nothing) | boxes | 16 %, 17 % | 0.2 %, 0.3 % |
+| | prisms | the run is lost | 0.1 %, 0.1 % |
+| **Cylinder that draws in** the water that goes round it at 1 m/s, through layers 0.5 mm thick: the speed is off in the layer, and outside it, by (m/s) | even boxes | 0.0070, 0.0039 | 0.0054, 0.0026 |
+| | boxes 9 and 1 wide in turn | the run is lost | 0.0037, 0.0015 |
+| | prisms | 0.020, 0.0023 | 0.0053, 0.0015 |
+| **Cylinder that turns** in a casing, Reynolds number 200: its torque, and the rise of the pressure out to the casing, are off by | boxes, layers that grow by 1.25 | −0.7 %, +2.1 % | −0.4 %, −0.1 % |
+| | boxes, by 1.8 | −3.8 %, +3.4 % | −0.8 %, +0.1 % |
+| | prisms, by 1.25 | −1.7 %, +2.3 % | −1.2 %, −0.3 % |
+| **Vortex** between a shaft and a wall that turn with it, after less than half a turn: the speed beside the shaft over the exact one | boxes | 0.80 | 1.00 |
+| | prisms | 0.83 | 0.95 |
+| | tetrahedra | 0.73 | 0.97 |
+| | polyhedra | 0.74 | 0.99 |
+| **Water straight at a wall**, 1.4 m/s at most, 8 and 16 cells each way: the speed is off by (m/s) | boxes | 0.15, 0.023 | 0.013, 0.005 |
+| | prisms | 0.33, 0.63 | 0.027, 0.009 |
+| | tetrahedra | 1.3, 22 | 0.023, 0.010 |
+| | polyhedra | 0.20, 0.043 | 0.035, 0.010 |
+| **Oil that creeps to a wall**, 8 and 16 cells each way: the pressure on the wall is off by (over the viscosity, where it changes by 2 in the box) | boxes | 0.14, 0.069 | 0.20, 0.12 |
+| | prisms | 0.24, 0.19 | 0.055, 0.030 |
+| | tetrahedra | 0.32, 0.31 | 0.056, 0.024 |
+| | polyhedra | 0.14, 0.070 | 0.18, 0.075 |
+| **Ramp** of 45°, 1 m high, in a stream at a Reynolds number of 10⁶, 8 cells in its height: the drag coefficient by pressure (0.74 to 0.75 with the friction layer resolved) | boxes, thin layers | 0.47 | 0.66 |
+
+The errors are roots of the mean square. On boxes and polyhedra the pressure of very thick oil on a wall is less exact than it was on the same
+cells; it gets better with finer ones.
 
 ### Symmetry planes and slip walls
 
@@ -3244,10 +3280,11 @@ is partial (the full-size run, above), the wall-resolved DES channel is partial 
 The momentum convection of LES and DES is checked against an exact solution that does not depend on the speed of the mean flow: a two-dimensional
 Taylor–Green vortex of 8 cells per wavelength that decays by viscosity, at rest and carried along at ten times its own speed
 (`fv/tests/les_translating_vortex.rs` and `fv/tests/des_translating_vortex.rs`, release builds, about a minute each). LES with plain central differencing
-keeps 0.975 and 0.981 of the exact energy (the bounded central scheme it had before 2026-12-18 keeps 0.816 and 0.204). The hybrid scheme of SST-DDES, in a box whose
-model viscosity is ten times the fluid's (the blend σ is 0.25 on average there), keeps 0.798 and 0.462 against 0.850 and 0.855 for plain central differencing
-with the same model (0.729 and 0.075 with the bounded central part it had before 2026-12-18); SST-DES and SST-IDDES at ten times the speed 0.462
-(central 0.855). Spalart–Allmaras DES takes the same blend through the same operator and was not measured (the blend is mostly upwind in that box).
+keeps 0.975 and 0.981 of the exact energy (the bounded central scheme it had before 2026-12-18 kept 0.816 and 0.204, and keeps 0.975 and 0.566 since it
+weighs the whole velocity at once). The hybrid scheme of SST-DDES, in a box whose
+model viscosity is ten times the fluid's (the blend σ is 0.25 on average there), keeps 0.791 and 0.461 against 0.844 and 0.851 for plain central differencing
+with the same model (0.729 and 0.075 with the bounded central part it had before 2026-12-18); SST-DES and SST-IDDES at ten times the speed 0.461
+(central 0.851). Spalart–Allmaras DES takes the same blend through the same operator and was not measured (the blend is mostly upwind in that box).
 
 What even plain central differencing loses is the coupling of pressure and velocity, and up to 0.13.0 it lost more the longer the time step was. What the flow
 through a face has over the interpolated velocity takes energy from eddies of a few cells while it lasts, and it lasted ten steps, however long they were. Since
@@ -3782,7 +3819,7 @@ water 69 mm under the still level at the shaft. Within half a second, three turn
 tank's power rises to 1.03 and the vortex flattens to 61 mm; the means over the last 0.2 s are 1.02,
 13 % over the measured power, and 63 mm, with which it would reach the blades at 566 turns a minute.
 The power rises because the free-surface solver has the half of the turbulent stress that the solver
-for one fluid leaves out: with that half put in, the solver for one fluid goes to 1.02 under the lid in
+for one fluid left out: with that half put in, the solver for one fluid goes to 1.02 under the lid in
 the same time, and to 0.97 without it. The vortex flattens for the most part through an error of the free-surface
 solver, which takes all of the way between a full and an empty cell for air: a vortex without
 friction on the same grid, which should stand still, goes from 60.1 to 57.5 mm. In a trial where water and air each count with their share of the way it stands at 59.7 mm,
@@ -3790,9 +3827,9 @@ and the whole tank's vortex at 66 mm after 0.45 s instead of 61. That rule comes
 some fifteen seconds to change, so this run does not show where it ends.
 
 Once the water is at rest in the turbine's frame the two torques are equal, but the turbine gives
-off 17 to 23 % more than the tank takes up. The solver for one fluid leaves out the half of the
+off 17 to 23 % more than the tank takes up. Up to 0.14.0 the solver for one fluid left out the half of the
 turbulent stress that comes from the transposed velocity gradient, so water that turns with an
-uneven eddy viscosity feels a torque that is not there. A trial with that half in, on 26 392 cells, had
+uneven eddy viscosity felt a torque that is not there. A trial with that half in, on 26 392 cells, had
 the two 15 % apart instead of 23 %, and the vortex as deep. The runs had not quite come to rest either:
 over the last quarter of their iterations, which the numbers are means of, the turbine's power number
 fell by 3 to 8 % and the tank's moved by less than 2 %. Judge the power of such a tank by the torque on
@@ -4156,6 +4193,38 @@ ones move by 1 % at most, which is less than the power number swings in one run.
 propeller and the turbine move by 0.6 % of the measurement at most, so for them it neither helps nor
 harms.
 
+### Rotating parts: a channel that turns about its span
+
+A flat channel that turns about its span with the fluid in it is the plainest test of what a
+turbulence model makes of rotation. The flow stays straight and even, but on the wall where the frame
+turns against the shear the turbulence grows (the unstable wall), and on the other it dies away.
+G. Brethouwer's direct simulations (J. Fluid Mech. 828, 2017, 424–458, table 1) give the friction on
+both walls at the Reynolds number 20 000 of the mean velocity U and half the height h, for rotation
+numbers 2Ωh/U up to 1.2.
+
+`fv/tests/rotating_channel.rs` runs one slice of the channel, two cells long and 200 across, bent
+round the axis with a radius of 1000 h between rotational periodic sides and inside a rotating zone.
+k-ω SST with the curvature correction, friction Reynolds numbers u_τ h/ν:
+
+| 2Ωh/U | Unstable wall | simulated | | Stable wall | simulated | |
+|---|---|---|---|---|---|---|
+| 0 | 1017 | 1000 | +1.7 % | 1013 | 1000 | +1.3 % |
+| 0.15 | 1044 | 1107 | −5.7 % | 776 | 825 | −6.0 % |
+| 0.45 | 919 | 964 | −4.7 % | 579 | 594 | −2.5 % |
+| 0.65 | 796 | 851 | −6.4 % | 499 | 505 | −1.2 % |
+| 0.9 | 629 | 677 | −7.1 % | 411 | 365 | +12.5 % |
+| 1.2 | 436 | 501 | −12.9 % | 315 | 326 | −3.2 % |
+
+From 0.45 up the velocity in the middle has the slope 2Ω within 4 %, as in the simulations. At 0.45 the
+friction on 100 and on 200 cells is the same within 0.3 %. Status: partial, for the two highest rotation
+numbers.
+
+Without the correction k-ω SST gives both walls the same whether the channel turns or not (1016 and
+1015), as it has to: a scalar eddy viscosity cannot feel a turning frame. In 0.14.0 it gave 940 and
+1119 at 0.45, for its turbulent stress was ν_t ∇u without the transposed half, and the fluid's own
+turning counted as shear. [The case](validation/fv-rotating-channel/README.md) has what Spalart–Allmaras
+and k-ω EARSM give.
+
 ## New physics models: cases set up, not run yet
 
 The physics models added in December 2026 (scale-resolving turbulence, non-Newtonian fluids,
@@ -4185,7 +4254,7 @@ since.
 | Boundary values as functions of position and time | `fv-boundary-functions` | Exact: Womersley's pulsating flow between plates (1955, J. Physiol. 127); Carslaw & Jaeger (1959), sec. 2.6 and 2.9 | Amplitude and phase of the speed across the channel, and of the temperature under a surface whose temperature or heat flux swings | **Verified** (worst error, amplitude and phase together: 0.69 % of the scale with 40 cells across and 100 time steps to the period, 0.30 % and 0.14 % for the heat; order 1.7 to 1.9) |
 | Periodic pair with a held flow | `fv-periodic-poiseuille` | Exact plane Poiseuille flow, Δp/L = 12 μ U / H² | Bulk velocity and pressure gradient along the period | **Verified** (8 to 64 cells across: order 2.00 for the pressure gradient and the velocity, 0.05 % off on 64) |
 | Mesh interface (non-matching faces) | `fv-interface-mms` | Manufactured solution (Roache 2002, J. Fluids Eng. 124) | Error and its order across the interface | **Verified** (five meshes: order 1.98 for diffusion and 1.91 for convection–diffusion on the finest) |
-| Sliding mesh | `fv-sliding-couette` | Exact circular Couette flow (Landau & Lifshitz 1987, sec. 18; Batchelor 1967) | Velocity profile and torque with the inner cells turning | **Verified** (cells and time step halved together: orders 1.91 and 2.25 for the sliding rings, 2.12 and 2.05 for the sector; torque 0.26 % low) |
+| Sliding mesh | `fv-sliding-couette` | Exact circular Couette flow (Landau & Lifshitz 1987, sec. 18; Batchelor 1967) | Velocity profile and torque with the inner cells turning | **Verified** (cells and time step halved together: orders 1.85 and 1.97 for the sliding rings, 2.12 and 2.06 for the sector; torque 0.65 % low) |
 | Periodic hill, Re_H = 10 595 (LES, RANS) | `fv-periodic-hill` | Breuer, Peller, Rapp & Manhart (2009), Computers & Fluids 38; ERCOFTAC UFR 3-30 | Separation and reattachment, skin friction, velocity and Reynolds-stress profiles | Not validated yet: hill to be meshed, reference to be typed in |
 | Trees and other vegetation | `fv-vegetation-canopy` | Exact: the wind in a deep forest from the k-ε and k-ω equations with the plants' terms, U = U_h exp(b z) as in Inoue (1963), J. Meteorol. Soc. Japan 41; balances over a zone | Wind, k and ω down into the forest; k/u² far inside plants; pressure drop and cooling across a channel | **Verified** (deep forest: U within 0.08 %, k 0.14 %, ω 0.12 % with three models and three sets of constants; far inside within 0.06 % with six models; pressure drop and cooling within 0.2 %) |
 | Porous media and plants on the lattice | `lbm-zones-media` | Exact: a filter's own law; Brinkman's porous channel (1949), Appl. Sci. Res. A 1; the wind that dies out below the treetops as in Inoue (1963), J. Meteorol. Soc. Japan 41 | Pressure drop and force of filters on and off the cells and on two grids, velocity profiles, the graphics card against the processor | **Verified** (filter within 0.01 %, with the slightly compressible cumulant collision within 1 %; the porous channel second order, 0.02 % with 32 cells across; plants within 0.12 %; the card within 0.0001 % of the stream) |
@@ -4244,7 +4313,7 @@ since.
 | Wall roughness | `fv-rough-flat-plate` | Mills & Hang (1983), J. Fluids Eng. 105(3) | Skin friction of a fully rough plate against x/k_s | Not validated yet: correlation coefficients to transcribe |
 | Wall roughness | `fv-abl-homogeneity` | Richards & Hoxey (1993), J. Wind Eng. Ind. Aerodyn. 46–47 (analytic) | The wind profile over rough ground kept from inlet to outlet | **Verified**: after a kilometre the speed within 0.8 %, the turbulent energy within 8.4 % and the friction within 2.3 % (k-ω SST and standard k-ε, 40 × 64 cells) |
 | Wall roughness | `kcs-hull-roughness` | ITTC 7.5-02-03-01.4 roughness allowance; Schultz (2007), Biofouling 23(5) | Full-scale KCS friction with a painted hull against the ITTC allowance | Not validated yet: full-scale set-up to fix |
-| Curvature correction | `fv-rotating-channel` | Kristoffersen & Andersson (1993), J. Fluid Mech. 256 (DNS); Johnston, Halleen & Lezius (1972) | Asymmetric profile and wall friction of a spanwise-rotating channel | Not validated yet: data to be digitised; needs a rotating-frame channel |
+| Curvature correction | `fv-rotating-channel` | Brethouwer (2017), J. Fluid Mech. 828 (DNS) | Friction on the two walls of a channel that turns about its span | **Partial**: both walls within 6.5 % for rotation numbers up to 0.65, one wall 12 to 13 % off at 0.9 and 1.2 (k-ω SST with the correction, 200 cells across) |
 | Curvature correction | `fv-u-bend` | Monson, Seegmiller & McConnaughey (1990), AIAA 90-1484 | Wall pressure, skin friction and separation behind a 180° bend | Not validated yet: data to be digitised |
 | Fire source | `fv-fire-mccaffrey-plume` | McCaffrey (1979), NBSIR 79-1910 | Centreline temperature and velocity of a buoyant fire plume | Not validated yet: correlation values recorded, measured points to be digitised |
 | Fire source | `fv-fire-heskestad-flame-height` | Heskestad (1983), Fire Safety J. 5 | Mean flame height against heat release rate and burner size | Not validated yet (correlation values recorded) |

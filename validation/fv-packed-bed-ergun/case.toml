@@ -19,7 +19,7 @@ boundaries = "velocity inlet (x-), pressure outlet (x+), slip walls"
 solver = "fv"
 status = "not-validated"
 work_package = "VAL-POROUS"
-tests = "Porous zone with Ergun's packed-bed coefficients: pressure drop against Ergun's equation, and the error at the bed's faces on two grids"
+tests = "Porous zone with Ergun's packed-bed coefficients: pressure drop against Ergun's equation on two grids"
 doc = ""
 runner = "cargo-test"
 

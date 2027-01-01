@@ -84,35 +84,39 @@ leaves one side and enters the other in full (M. M. Rai, *Journal of Computation
 | sliding | total volume | kept | to 1e-12 |
 | sliding | net flux of a cell | 0 | below 1e-8 of its through-flow |
 | sliding | net flow across the interface | 0 | below 1e-9 |
-| sliding | largest velocity error after 0.3 rad | 0 | below 0.02 m/s (0.015 m/s at rest on the same mesh) |
+| sliding | largest velocity error after 0.3 rad | 0 | below 0.01 m/s (0.007 m/s measured, 0.006 m/s at rest on the same mesh) |
 | sector | sector minus ring | 0 | below 1e-7 |
 | sector | u_θ against A r + B / r | 0 | below 0.01 m/s |
 | sector | u_r | 0 | below 0.01 m/s |
 | case | net flux of a cell, every step | 0 | below 1e-7 of its through-flow |
 | case | volume a cell's faces sweep, every step | 0 | below 1e-12 of the cell's volume |
-| case | largest velocity error after 34.4° | 0 | below 0.02 m/s (0.0154 m/s measured) |
-| case | torque on the inner cylinder | −167.55 N·m | within 2 % (0.26 % low measured) |
+| case | largest velocity error after 34.4° | 0 | below 0.01 m/s (0.0054 m/s measured) |
+| case | torque on the inner cylinder | −167.55 N·m | within 2 % (0.65 % low measured) |
 | case | relative swirl next to the rotor | u_θ − Ω r | within 0.02 m/s |
 | case-duct | flow in, out and across the interface | equal | to 1e-6, every step |
 | case-restart | velocity, pressure, fluxes, points, torque | as without the restart | bit for bit |
-| case-frozen-start | (u_r, u_θ) of every cell against the frozen rotor | 0 | below 0.02 m/s (0.012 m/s measured) |
-| case-frozen-start | torque against the frozen rotor's | equal | within 2 % (0.3 % measured) |
+| case-frozen-start | (u_r, u_θ) of every cell against the frozen rotor | 0 | below 0.005 m/s (0.0006 m/s measured) |
+| case-frozen-start | torque against the frozen rotor's | equal | within 2 % (0.03 % measured) |
 
 The velocity errors are the meshes' own discretisation errors: on the sliding mesh the error
-stays below 0.02 m/s, against 0.015 m/s for the steady flow on the same mesh at rest; the
-sector's error is that of 12 cells across the gap and 7.5° per cell.
+is 0.007 m/s, against 0.006 m/s for the steady flow on the same mesh at rest; the sector's
+error is that of 12 cells across the gap and 7.5° per cell.
 
 Cells and time step halved together, L2 error of the velocity:
 
 | Run | Coarse | Middle | Fine | Orders |
 |---|---|---|---|---|
-| sliding rings, 0.3 rad (BDF2) | 1.85e-2 m/s | 4.91e-3 | 1.03e-3 | 1.91, 2.25 |
-| sector closed by the rotational pair | 2.31e-2 m/s | 5.32e-3 | 1.28e-3 | 2.12, 2.05 |
+| sliding rings, 0.3 rad (BDF2) | 7.44e-3 m/s | 2.07e-3 | 5.29e-4 | 1.85, 1.97 |
+| sector closed by the rotational pair | 2.33e-2 m/s | 5.34e-3 | 1.28e-3 | 2.12, 2.06 |
 
 Both fall at the second order. Under a sliding mesh the time step counts although the flow is
 steady, because the cells that turn carry the velocity's components through directions that change:
-with implicit Euler the error on the middle rings goes from 7.4e-3 to 4.2e-3 m/s as the step goes
+with implicit Euler the error on the middle rings goes from 5.2e-3 to 2.2e-3 m/s as the step goes
 from 0.1 to 0.0125 s.
+
+Until version 0.14.0 the errors under the sliding mesh were twice as large (1.85e-2, 4.91e-3 and
+1.03e-3 m/s), and it moved the flow of a frozen rotor by 0.012 m/s. The rules for the slopes and
+for the pressure beside walls are new since then.
 
 ## Tolerances
 Conservation checks use round-off bounds. The velocity bounds are the discretisation error of

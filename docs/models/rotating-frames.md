@@ -52,7 +52,7 @@ everywhere, in the zone too. In a zone turning at Ω about an axis through o, th
 equation is written for u as seen from the turning frame (Batchelor 1967; Greenspan 1968):
 
 ```text
-∂u/∂t + ∇·(w ⊗ u) + Ω × u = −∇p/ρ + ∇·(ν_eff ∇u),   w = u − Ω × r,  r = x − o
+∂u/∂t + ∇·(w ⊗ u) + Ω × u = −∇p/ρ + ∇·(ν_eff (∇u + ∇uᵀ)),   w = u − Ω × r,  r = x − o
 ```
 
 * **Relative flux.** Momentum, the turbulence quantities, temperature and scalars are carried
@@ -62,12 +62,26 @@ equation is written for u as seen from the turning frame (Batchelor 1967; Greens
   about the axis (Ω × r)·S is zero anyway; on a mesh that only approximates one (stair-stepped
   cells) the frame's flux is corrected once, by a discrete potential, so that it is divergence
   free in every cell and zero through the zone's surface: a fluid at rest stays at rest.
+  Where the mesh follows the zone's edge in steps, as automatic meshes do, the corrected flux goes
+  round slower than the frame in the outermost cells. The force in those cells goes by it, so a
+  stream that crosses the edge keeps its swirl.
 * **The frame's force** −Ω × u (the Coriolis and centripetal accelerations together, in the
-  absolute velocity) is a source of momentum, made stable by moving part of it to the
-  diagonal (Patankar 1980), and it reaches the pressure equation face by face like the
-  pressure gradient it balances (the balanced-force treatment of Francois et al. 2006), so that
-  a solid-body rotation holds its pressure p = ρΩ²r²/2 + const instead of driving a spurious
-  flow.
+  absolute velocity) pushes the fluid in every cell of the zone. Where the fluid turns λ times as
+  fast as the frame, λ²Ω²r of it holds up the pressure, and the frame's flux carries the rest away.
+  The first part reaches the faces between the cells in the same way as the pressure that stands
+  against it: as what it asks the pressure to rise by from the centre of one cell to that of the
+  next (the balanced-force treatment of Francois et al. 2006). A fluid that turns with the frame as
+  one body then holds its pressure p = ρΩ²r²/2 + const, and nothing is left to drive a false flow, on
+  cells of any shape.
+* **Small disturbances die out.** The force couples the components of the velocity, so an iteration
+  can only take it from velocities that it has. A steady run takes it from where they are going,
+  and goes no further in one iteration than the frame turns in half a radian. (Up to 0.14.0 air at rest
+  in a zone that turns could set itself spinning, at several metres per second.)
+* **What a stream that turns keeps.** With a turbulence model, the scheme that carries the velocity from
+  cell to cell falls back to first order where the velocity has a peak, so that no ripples grow there. It weighs
+  the whole velocity at once. One component alone has a peak wherever the stream runs along an axis, and
+  weighing the three one by one would take momentum round the axis out of every stream that turns. So a slice
+  of a rotor has the same torque wherever it is cut, and a case the same answer however it stands to the axes.
 * **Walls that turn with a zone** move at Ω × r on each face. **Walls that turn on their own**
   keep the part of Ω × r along each face, so that their faces, which only approximate the
   surface of revolution, pass no flow.
@@ -413,10 +427,10 @@ for each blade, and gets 1 % more thrust and 5 % more torque than was measured
   let the zone close round the blades. In the turning frame the slow fluid crosses the cells fast,
   and a coarse grid smears its rotation out: with the whole of such a tank in the zone 7000 cells
   gave 2.5 for the turbine's power number, where the small zone gives 1.4 and 0.9 is measured.
-* Turbulent water that turns with an uneven eddy viscosity feels a torque that is not there, since
-  the solver for one fluid leaves out the half of the turbulent stress that comes from the
-  transposed velocity gradient. In a tank without baffles the turbine's torque comes out about a
-  fifth higher than the tank's: go by the tank's. The other measured rotors do not notice it.
+* In a tank without baffles the turbine's torque comes out about a fifth higher than the tank's: go by the
+  tank's. Up to 0.14.0 turbulent water that turns with an uneven eddy viscosity felt a torque that is not
+  there, since the solver for one fluid left out the half of the turbulent stress that comes from the
+  transposed velocity gradient. That was a part of it, and the other measured rotors did not notice it.
 * 0.13.0 did not turn everything that has a direction between rotational periodic sides, the force
   of a rotating zone among others. That is corrected since. On grids as fine as those of the
   measured rotors in [VALIDATION.md](../../VALIDATION.md#rotating-parts) it moves little, but a
@@ -459,8 +473,6 @@ for each blade, and gets 1 % more thrust and 5 % more torque than was measured
 * G. K. Batchelor, *An Introduction to Fluid Dynamics*, Cambridge University Press, 1967 (the
   equation of motion relative to rotating axes; flow between rotating cylinders).
 * H. P. Greenspan, *The Theory of Rotating Fluids*, Cambridge University Press, 1968 (ch. 1).
-* S. V. Patankar, *Numerical Heat Transfer and Fluid Flow*, Hemisphere, 1980 (ch. 4, source-term
-  linearisation).
 * M. M. Francois, S. J. Cummins, E. D. Dendy, D. B. Kothe, J. M. Sicilian and M. W. Williams, "A
   balanced-force algorithm for continuous and sharp interfacial surface tension models within a
   volume tracking framework", *Journal of Computational Physics* 213(1), 141–173, 2006.

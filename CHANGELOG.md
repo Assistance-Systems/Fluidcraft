@@ -30,7 +30,6 @@ From one answer to a choice: runs side by side, studies of any number in the cas
 - **New case has a card for *Cooling a hot part*.** Give it the part, what it is made of, the heat it makes and the fluid that comes past it. The case has the heat, how hot the part gets as its answer with a plot of it, the temperature on its surface as its first picture, and a run that goes on until that temperature has settled. Agents use the template `hot_part`.
 - **How far a hot part is over the flow that comes in**, and what that makes for each watt, stands with how hot it gets: "32.4 °C over the flow that comes in (3.24 °C/W)", as in a heat sink's data sheet.
 - **A long wing is the fifth validation case for what most people try first**, and all five are run on the meshes of this version. The drag of a disc, of cubes and of half a ball with its flat side to the wind is 1 to 6 % over the measured one, the lift of the wing section within 3 % up to 15° and that of the long wing within 10 %. Other numbers miss: the suction on the building's roof is 41 % too weak, the car with a slant of 25° gets 30 % too little lift and 11 % too little drag, and the wings get 5 to 40 % too much drag, the long one 5 % at most with cells half the size.
-- **A setting to try when a steady run breaks down at crushed prism layers: Thin-layer pressure gradient (`thin_layer_gradient`, 0 or 1, off by default).** Where the stack of layers at a sharp edge ends under a much larger cell, both cells of a face where one takes less than a tenth of the way between the centres then take the pressure gradient from the sum over their faces. The wings and cars that 0.14.0 lost there hold without it now (*A run holds where the layers at a wall are squeezed together round an edge*, under *Fixed*). **Off by default because it gives clearly wrong drag on smooth bodies with layers:** a sphere with 8 layers gets Cd 0.055 against 0.126 on 41 000 cells, and 0.033 against 0.259 on 142 000. CPU only: a run with it on stays on the CPU and says why.
 - **A stability gate before every release** (`cargo run --release -p fluidcraft-api --example stability_gate`, [docs/stability-gate.md](docs/stability-gate.md)). Typical shapes (sphere, cube, thin plate, cylinder, wing, a car-like body on a moving road) on coarse to fine automated meshes, with and without prism layers, each run for at least 150 steps, because 0.14.0's break-down on cars with layers only showed after step 55 to 90. A case fails on a run error, a drag that is not a number, a drag coefficient outside its band or a drag still moving at the end; known failures are listed as such and do not stop the gate. A wing with a blunt trailing edge is in it too, to tell blunt from sharp edges.
 - **Stop a run, change the turbulence model and continue (as in STAR-CCM+).** `run.resume` (Continue in Studio, `--resume`) with a different turbulence model than the restart file's no longer refuses: velocity and pressure carry over, and the new model's fields are estimated from the old model's: k, ω, ε and ν̃ are taken over or converted (ω = ε/(β* k), ε = β* k ω, ν̃ from ν_t through f_v1), with a wall-distance estimate where the old model only had an eddy viscosity (laminar, LES); the intermittency and the stresses of a Reynolds stress model start from their start values. The run says what it estimated. It also takes a steady RANS run to a transient DES or LES one, the usual way of initialising a scale-resolving run. A switch can still diverge (it often does not): continue from the restart file before it again with the other model. Single-phase finite-volume runs; free-surface runs take the fields of the same names and start the rest. Tests in `api/tests/restart.rs`.
 - **A transient compressible run starts gently by itself at high Mach.** A uniform start at Mach 10 diverged after about a hundred second-order steps, at any CFL, as soon as the shapes were more than a cylinder. A transient run on the density-based solver now stays at first order for half a flow-through of the domain (its largest extent over the free-stream speed) at Mach 5 and above, shorter from Mach 2 to 5, none below: nothing to set. On a Mach 10 channel of twelve random shapes (138 000 cells) the run went negative after 91 steps before, and now goes through. Test `a_mach_10_transient_start_is_stable_by_itself`.
@@ -67,6 +66,135 @@ From one answer to a choice: runs side by side, studies of any number in the cas
 - **Plots are easier to read.** The grid lines are faint; they were as dark as the curves. Each axis has round numbers all along it, as in the report; an axis from 0.0091 to 0.0100 had a single one. Every number says where it stands, here and in the report: 0.01125 was written 0.0113, and every number on an axis near the pressure of the air was 1.01e5. A second axis has round numbers at the same lines. The name of the only curve no longer lies over the end of it where the axis says it already, and the values over a plot have their unit: "52.44 °C, mean of last quarter 52.37 °C". From the eleventh curve on, which have the colours of the first ones again, they are dashed: the lift of a car had the same line as its drag when the drag on eight surfaces stood between them.
 
 ### Fixed
+- **Rooms with warm and cold air come to rest.** A steady run gave the air the whole lift of its warmth in each iteration, as if nothing held it back, and
+  moved it many cells at a time. In the second iteration a ventilated room of 5 × 4 × 3 m with a heater of 600 W had 292 m/s, a closed room with the warm
+  air on top 252 m/s, a closed room with a heater in its floor 12 800 m/s, and a hall 22 300 m/s. Some of them calmed down later, others swung for ever. Now
+  the air goes no further in an iteration than its lift takes it across a cell, and the pressure carries air that lies still in layers. The ventilated room
+  never has more than 0.5 m/s and comes to rest at 18.5 °C at the floor and 21.4 °C under the ceiling. It goes for hexahedra, prisms, tetrahedra and
+  polyhedra, for gases that change with the temperature, for smoke and other gases that are lighter or heavier than air, and for water.
+- **Warm air lies still over cold air in runs in time too.** On cells that slant, the lift of the air and the pressure that holds it were worked out in two
+  ways, and what was left between them set the air going. With 10 K between the floor and the ceiling of a closed room it drifted at 0.11 m/s after ten
+  seconds on hexahedra and at 0.25 m/s on tetrahedra. Now it stays below 0.00003 m/s.
+- **A closed box whose walls let no heat through keeps its temperature.** Nothing set the level of the temperature in a steady run without gravity, and
+  what was left of rounding was added up. Air as a gas was lost within 20 iterations, and water on tetrahedra went from 300 K to between 249 and 370 K.
+  Both stay at 300.0 K now.
+- **A wall that loses heat to the outside loses the right amount on every mesh.** A wall with a heat transfer coefficient took only the part of the heat that
+  goes straight along the line to the centre of its cell. On coarse meshes of prisms, tetrahedra and polyhedra it gave from 10 % too little to 7 % too much.
+  It is exact on all of them now.
+- **Air that comes in through an opening no longer feeds itself.** Through a pressure outlet or a total-pressure inlet it came in at the outside pressure
+  however fast it went, so the faster it came the more was drawn after it: a room with two openings and a chimney ran away. What comes in was at rest
+  outside, and its speed is paid with pressure now, ½ρu². It comes straight in, or the way the total-pressure inlet says, and without the swirl of the air
+  inside: a jet that turns, as behind a fan, no longer sets an open room spinning. On tetrahedra such a room was lost.
+- **A draught between two openings has the speed that its pressure makes.** With 10 Pa between the ends of a duct the air went faster in every iteration. After
+  1500 it was at 14 m/s with a turbulence model and at 30 m/s without, where 4.1 m/s is right. It has 4.1 m/s now, from the start. And a run starts at the
+  pressure of its outlets, not at zero: with an outlet at 5000 Pa the air first rushed in through it.
+- **The temperature given at an outlet is only that of the air that comes back in.** It was held at the outlet, so the reports and pictures said that air of
+  21 °C left at 350 °C if that was given, and heat went back into the room from it. The same goes for smoke, gas shares and other scalars at outlets and
+  total-pressure inlets. Where air leaves through an inlet it keeps its own temperature too. Where nothing is given, what comes back in is like the air
+  beside the opening. The check tells when a room has no inlet and nothing says how warm the air outside is.
+- **A jet into still air does not make the air beside it rush.** On cells much taller than they are wide, which draw in the air along a jet of 10 m/s, that air
+  got up to 296 m/s on three of six meshes. The fastest is the jet itself now, on all six.
+- **Water keeps its pressure and its speed through bends and nozzles, whatever the cells and the relaxation.** What pushes a cell was worked out from the slope
+  of the pressure in it, and not from the pressure on its faces. On prisms and tetrahedra, and where cells of two sizes meet, the flow won or lost speed
+  from nothing. A pipe bend gained 166 Pa with a velocity relaxation of 0.6 and lost 99 Pa with 0.9. It loses 141 Pa with both now. A nozzle of prisms was
+  6.9 % off, and 17 % in places. It is 0.1 % off now. In a straight channel of triangles the pressure fell 1.5 % wrong, no better with finer cells. That
+  known limitation is gone: it is within 0.1 %.
+- **Narrow cells beside wide ones no longer stir the flow.** Where cells next to each other are more than about five times as wide as one another, small
+  disturbances grew, also in air that lies still. Water that flows past a cylinder on cells 9 : 1 was lost, and is right to 0.004 of 1 m/s now. On an
+  automated mesh of a cogwheel turned in two directions noise in still air grew by 6 to 23 % in every iteration. It dies out now, on every mesh tried.
+- **Thin layers round a curved wall give a steady flow.** The slope of the velocity along such a layer came from fits that swing, by 2 to 3 m/s for ever round a
+  wing in 30 m/s. On layers of prisms round a cylinder the water was 0.020 of 1 m/s off. It is 0.005 off now. Round a cylinder that turns, with layers that
+  each are 1.8 times as thick as the last, the torque was 3.8 % off and the rise of the pressure 3.4 %. They are 0.8 and 0.1 % off now.
+- **The stream leaves a sharp edge sooner, and nearer to where it should.** Beside an edge the cells kept hold of the stream. On an automated mesh of a car
+  the drag rises by 8 to 15 % with that. Up a ramp of 45°, where cells that resolve the layer at the wall give a force of 0.74, the cells of such a mesh gave
+  0.47 and give 0.64 now, and up one of 30°, where 0.42 is right, 0.31 and 0.35. **Drags of parts with sharp edges are not to be compared with those from
+  older versions.**
+- **The pressure on a curved wall turns the whole flow beside it.** The cells on a wall got half of the push that keeps them on its curve. Water that goes
+  round a shaft lost 17 to 27 % of its speed in less than half a turn, and in very thick oil the pressure on the wall was off by up to a tenth. Now the
+  pressure on the wall is the one that the flow through the cell asks for. A plate across a stream has a drag within 1 % of that on fine cells already
+  with 16 cells in its height, also on triangles, where it was 12 % too low to 8 % too high.
+- **A turbulent flow keeps its speed where it turns, and its answer no longer hangs on how the axes lie.** With a turbulence model the velocity is
+  carried from cell to cell by a scheme that turns coarse where a value has a peak, so that no ripples grow there. It judged the three components
+  of the velocity one by one, and where a stream turns, the component along it has its peak just there. So in a vortex, in a bend or beside a
+  shaft the flow lost a little of its speed from every cell to the next, and how much hung on the axes: the same stream past a cylinder, with the
+  whole case turned by 30°, had speeds 7 % of the stream's apart after 20 time steps. Now the velocity is weighed as a whole, and a case that is
+  turned gives the same flow, on a graphics card too. What swirls most moves most. In a stirred tank without baffles the torque on the turbine and
+  the one on the tank, which should be the same, were 78 % apart on a coarse grid and are 48 % apart now. The forces on a propeller, a fan, a
+  wind turbine and a turbine stage move by 0.5 to 3 %, and the drag of a ramp by 4 %. Laminar flows, LES and DES are as before.
+- **Single cells no longer swing for ever in a steady run on coarse, flat cells.** With a turbulence model the flow came to rest, but for some cells whose
+  speed went up and down by more than 0.5 m/s from one iteration to the next: 136 of the 19 829 cells round a turned cogwheel on an automated mesh, still after
+  120 iterations, and 63 of 26 214 at a coarse car after 80. Now there are three and one. For one thing, the slopes that take the velocity to the faces were
+  held back twice in the first iterations and in cells out of shape.
+- **Water in a box that turns or is pushed goes with the box.** In a closed box that turns with its walls the water was up to 4 % of the speed of its corners
+  off on even cells and 22 % on stretched ones. It is exact on boxes, triangles and polyhedra now. In a box that is pushed the cells at the walls were 52 to
+  85 % behind.
+- **Light fluid beside heavy takes the push that its own mass asks for.** What the pressure does between two cells was shared by their distance from the
+  face, whatever their mass. Right at the edge of a cloud 433 times as heavy as the air, the air went 11 times as fast as the cloud in the first step of 5 ms
+  after it was let go, and 44 times with steps of 0.5 ms. It goes 1.6 times as fast now, and as fast with the short steps. In layers of light and heavy
+  fluid (1:100) that are pushed through their flat sides together, the light ones were off by more than their own speed, and now by less than a
+  millionth of it. In a closed box full of such layers that is pushed, the fluid did not go with the box at all. And on tetrahedra between walls noise in
+  fluid at rest whose cells are light and heavy by chance grew until the run was lost within 40 steps. It dies out now, also at 1000:1. What is left is
+  in [the known limits](docs/known-limits.md).
+- **Air at rest stays at rest where a rotor's frame turns.** In a steady run with a frozen rotor every small disturbance in slow air grew. Air at rest in a box
+  with a zone in it that turns 30 times a minute, and nothing in it that moves, went at up to 8 m/s after 40 iterations, and on some triangles and
+  tetrahedra the run was lost. Such disturbances die out now.
+- **A stream that leaves a rotating zone keeps its swirl.** Where the mesh follows the zone's edge in steps, as every automatic mesh does, the force of a
+  frozen rotor's frame in the outermost cells was larger than what its flux carries away there. A stream that went out through the edge of an empty zone lost
+  14 % of its swirl on 380 cells and 7 % on 1560, and gained as much where the frame turned the other way. Now it keeps it to 0.8 and 0.2 %. Grids of plane
+  faces that follow the edge give what they did.
+- **A slice of half or a third of a rotor keeps its flow in thick liquids.** In a slice whose sides are joined, what the turn makes of the velocity was taken
+  from the iteration before. Oil between a shaft and its casing was lost on half a turn from a velocity relaxation of 0.8 and in time with steps of 0.01 s
+  or longer, on a third from 0.9, on a quarter from 0.95. All of them hold now.
+- **What flows out through a side with a given velocity takes its own velocity along.** It left with the given one whatever its own was, so nothing held the
+  flow in the last cells, and noise grew there. A duct that breathes through both ends at 1 m/s was 0.27 m/s off on boxes, 2.6 on prisms and 44 on
+  tetrahedra, and smoke in it rose to 29 times what came in. It is right to 0.004 m/s now.
+- **An inlet whose speed changes with time moves the air behind it at once.** The cells at such an inlet got half of the pressure that makes the air go faster,
+  and were 50 to 86 % behind. They follow the gust now.
+- **A flow-split outlet lets the flow out.** The velocity was held at zero on it, so the last cells before it were 94 % off even on straight boxes, and on many
+  other meshes the flow was lost. In a duct that warms the air by 200 K, 57 % of the mass went missing. The shares are shares of the mass now, and what
+  comes back in through such an outlet was at rest outside.
+- **Filters, heat exchangers, honeycombs and nets take the pressure they should.** What holds the flow back was put on the cells alone, so the cells at both
+  sides of a tight filter had 44 % the wrong speed on boxes and up to 35 times the stream's on prisms, and the pressure fell by 4 to 43 % too little. Both are
+  exact now, on every shape of cell and however tight the filter is. A gas through a filter was lost on prisms and tetrahedra, and is not.
+- **A steady gas comes to rest in a third of the iterations.** Sound went to and fro in the domain, fed by the inlet, and the relaxation in use was 0.9 where the
+  window said 0.6. The friction on a plate at Mach 0.8 swung by 1 % for ever, and stands still after 1400 iterations now. A heated duct at Mach 0.8 is done
+  after 1330 iterations and not 4000.
+- **A gas over a hot floor, and light gas in a closed box, hold.** A steady room with a floor of 400 K got 227 m/s and 881 K. It never has more than 1.6 m/s now.
+- **Turbulence pushes with the whole of its stress.** The half of it that makes no difference where the eddy viscosity is the same all over was left out. In a
+  channel that turns, the two walls had a friction Reynolds number of 940 and 1119 where 1016 is right for both. They have 1016 and 1015 now. Curved
+  flows, swirls and wakes change a little with it, also in LES.
+- **Laminar flow along and against walls it sticks to is right on coarse cells.** Where the layer at a wall is thinner than a cell, the cell sent on 1½ times the
+  speed it had. The age of the air in a room was 30 % off on 12 × 10 cells and is 11 % off now, and the force on the floor of a channel with a bump, 5 %
+  too low on 24 × 9 cells, is right to 1 %. A box whose lid drags its water round at a Reynolds number of 1000 is the other way round: on 32 × 32 cells its
+  strongest backflow is 8 % too weak now and was 3 % too weak, though the velocity in the single cells is three times nearer the right one. On 64 × 64 both
+  are within 1.5 %.
+- **A number of prism layers of your own fills its part of the wall cell.** Five layers on an automated mesh of a car started at y⁺ = 1 and were 0.18 mm high
+  together, under cells of 53 mm. The friction at the wall came out at a fourth to a third of what it is. Now the first layer moves out until the layers
+  fill 45 % of the wall cell, at a y⁺ of 30 to 300, as they do when FluidCraft picks the number. A y⁺, a first layer or a total thickness of your own stays
+  as you gave it, with a warning when the layers are too low.
+- **Wall layers that had to be pressed to less than 3 % of the cell over them are left out**, and the mesh says how many. The friction under them came out up to four
+  times too low. A turned cogwheel had them on 2 % of its wall. A box, a car or a wing has none.
+- **A propeller on a fine automated mesh is not lost where its wall layers end against the blade.** The layers there are 0.4 to 2 µm thick and shaped like
+  wedges, and water at rest with disturbances of 1 mm/s ran to 10¹¹ m/s in 100 iterations. It comes to rest now.
+- **A linear solve that breaks down keeps the best it had.** It could end 160 times worse than it began, 10¹⁹ times in 32-bit numbers on a graphics card, and
+  could say that it had converged.
+- **Mass and volume flow reports say what the solver carries through a boundary.** They were made again from the speed on the boundary and the density of the
+  cell beside it, and in a duct with heated walls 6 % more went out than came in. Every solver gives its own flow through each face now, and what goes in
+  comes out to the last digit shown.
+- **The total pressure of a gas is measured from the reference pressure, like its pressure.** In the pressure-based solver it was 101 325 Pa too high. *Absolute
+  total pressure* is a field of its own.
+- **Air along walls keeps its speed on tetrahedra and triangles.** Beside a wall the slope of the velocity across a cell was carried along the wall to the next
+  cell. In a duct of tetrahedra with 4 m/s coming in the fastest cell got up to 7.9 m/s and never came to rest, and in some meshes it grew without end. It is
+  4.1 m/s now. Cells of wall layers, as an automated mesh has, give the same as before.
+- **A channel with heated walls gets a better flow on the same mesh.** The heat took a part of what is left in the balance of the flow, and gave it back as
+  lift. The error of the speed across the channel is half of what it was, on every mesh.
+- **On the graphics card k-ε models give what they give on the processor on cells that slant.** The equation for ε got a part of its terms twice there.
+- **On the graphics card the turbulence of a free surface is right beside openings and slip sides where cells slant.** The shear there was up to 0.5 % off.
+- **Water in a closed box that turns with its mesh goes with the box** (one fluid, a mesh that moves). A wall that turned let a little
+  through, as the way that the middle of a face goes is not quite what the face sweeps, and in a closed box all of it went in through a single
+  cell: within 0.4 rad, in steps of 0.04 rad, water went 0.3 to 1.8 times as fast as the farthest corner another way than the box. Now it is
+  0.01 to 0.04 times, on cells a sixth of the box wide. And under a sliding mesh the fluid beside the turning wall keeps its way: the largest
+  error is 0.007 m/s where the wall goes at 1 m/s, and was 0.015.
 - **A frozen rotor takes the mesh that a sliding one takes.** When the rotor is meshed apart and joined to the rest with a mesh interface, a
   steady run stopped at a seam of coarse facets ("side A covers it 1.002 times; the two sides of an interface must cover the same surface"),
   while a sliding run took the same mesh. So the frozen rotor that a sliding run should start from could not be run. Both now cut the

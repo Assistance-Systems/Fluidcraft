@@ -170,8 +170,12 @@ curvature_correction = {}                # on, automatic strength 1
   outside: without the correction the turbine takes 2.4 times the measured power, with it the tank takes
   up 4 to 11 % too much and the vortex in the middle is up to a fifth too deep
   ([VALIDATION.md](../../VALIDATION.md#rotating-parts-a-tank-without-baffles)).
-* Not validated yet (set-ups and references recorded): `fv-rotating-channel` (Kristoffersen &
-  Andersson 1993; Johnston, Halleen & Lezius 1972), `fv-u-bend` (Monson, Seegmiller &
+* A channel that turns about its span (`fv-rotating-channel`,
+  [VALIDATION.md](../../VALIDATION.md#rotating-parts-a-channel-that-turns-about-its-span)), against
+  the direct simulations of Brethouwer (2017): with k-ω SST and the correction the friction velocity
+  on both walls is within 6.5 % for rotation numbers 2Ωh/U up to 0.65, and one wall is 12 to 13 % off
+  at 0.9 and 1.2. Without it both walls get the same, as at rest.
+* Not validated yet (set-up and reference recorded): `fv-u-bend` (Monson, Seegmiller &
   McConnaughey 1990).
 
 ## Sources
@@ -184,6 +188,9 @@ curvature_correction = {}                # on, automatic strength 1
 * P. E. Smirnov and F. R. Menter, "Sensitization of the SST turbulence model to rotation and
   curvature by applying the Spalart–Shur correction term", *ASME Journal of Turbomachinery*
   131(4), 041010, 2009.
+* G. Brethouwer, "Statistics and structure of spanwise rotating turbulent channel flow at moderate
+  Reynolds numbers", *Journal of Fluid Mechanics* 828, 424–458, 2017,
+  <https://arxiv.org/pdf/1612.00254>.
 * J. P. Johnston, R. M. Halleen and D. K. Lezius, "Effects of spanwise rotation on the
   structure of two-dimensional fully developed turbulent channel flow", *Journal of Fluid
   Mechanics* 56(3), 533–557, 1972.

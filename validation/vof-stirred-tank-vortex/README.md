@@ -58,9 +58,9 @@ torque on the tank, which is what was measured:
 * **Vortex.** It would reach the blades at 501 to 541 turns a minute, where it was seen to at about 550. At a given speed that is a
   vortex up to a fifth too deep.
 * **The two torques** are equal once the water is at rest in the turbine's frame, but here the turbine gives off 17 to 23 % more
-  than the tank takes up. Part of that is an error of the solver for one fluid: it leaves out the half of the turbulent stress that
-  comes from the transposed velocity gradient, so water that turns with an uneven eddy viscosity feels a torque that is not
-  there. A trial with that half in, on 26 392 cells, gives 1.14 on the turbine and 1.00 on the tank, 15 % apart instead of 23 %, and
+  than the tank takes up. Part of that is an error that the solver for one fluid had up to 0.14.0: it left out the half of the
+  turbulent stress that comes from the transposed velocity gradient, so water that turns with an uneven eddy viscosity felt a
+  torque that is not there. A trial with that half in, on 26 392 cells, gives 1.14 on the turbine and 1.00 on the tank, 15 % apart instead of 23 %, and
   a vortex as deep as without it. A little of it is that the runs had not quite come to rest: over
   the last quarter of their 2000 to 3000 iterations, which the numbers are means of, the turbine's power number fell by 3 to
   8 %, while the tank's moved by less than 2 %.
@@ -76,7 +76,7 @@ power rises and the vortex flattens. At 0.45 s the turbine takes 1.12 and the ta
 level. The means over the last 0.2 s are 1.10 and 1.02, which is 13 % over the measured power, 63 mm at the shaft and 8 mm over the still
 level at the wall, and the blades would be reached at 566 turns a minute.
 
-* **The power rises** because the free-surface solver has the half of the turbulent stress that the solver for one fluid leaves out (see
+* **The power rises** because the free-surface solver has the half of the turbulent stress that the solver for one fluid left out (see
   above). Run on in time under the lid for as long, the solver for one fluid goes from 0.96 to 0.97 on the tank without that half and to
   1.02 with it, and the water stands 70 and 68 mm under the still level.
 * **The vortex flattens** for the most part through an error of the free-surface solver. Between a cell full of water and an empty one it takes all of the way

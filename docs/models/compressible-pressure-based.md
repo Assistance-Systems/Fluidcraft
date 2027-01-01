@@ -39,13 +39,19 @@ nothing changes; the lattice Boltzmann solver has no gas.
    cell; on the flat plate that costs less than half a per cent of the friction up to Mach 0.8
    (see below).
 
-A steady run uses SIMPLEC with a momentum under-relaxation of 0.9 and a pseudo-time term on the
-density's response (a sound transit time over five): the steady gas settles at Mach 0.8. A run in
-time needs no pressure level (a closed volume keeps the mass it has).
+A steady run uses SIMPLEC with the same momentum under-relaxation as any other flow, 0.6, and the
+density's response to the pressure has the pseudo-time step of the velocity. What comes in through an
+inlet follows the pressure there slowly, 5 % of the way in each iteration: an inlet gives the velocity, so
+it lets in more mass where the pressure is high, and in iterations that are no steps in time that feeds
+the sound waves of the run until they swing for ever. When the run has come to rest the inlet's density
+is the one at the pressure there. The steady gas settles at Mach 0.8, on meshes of boxes, prisms,
+tetrahedra and polyhedra. A run in time needs no pressure level (a closed volume keeps the mass it has).
 
 Scenes and reports get **Density**, **Absolute pressure**, **Mach number**, **Total temperature**,
-**Total pressure** and **Viscosity**; the boundary report has the **Mass flux**. A restart file
-carries the pressure and the temperature, and the density follows.
+**Total pressure**, **Absolute total pressure** and **Viscosity**. The total pressure is measured from
+the reference pressure, as the pressure is; the absolute one is measured from vacuum. A report on a
+boundary takes them on its faces, and its mass flow is the one the solver carries through them. A
+restart file carries the pressure and the temperature, and the density follows.
 
 ## What it refuses
 
