@@ -221,6 +221,7 @@ impl Edges {
 
     /// Give what `passing` says its own velocity in the equation of the component `i` of `u`, whose `source` has what `flux` carries of it by a scheme that gives
     /// the face `f` so much beyond the value of its upwind cell `up`: `beyond(f, up)`.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn let_pass(&self, m: &FvMesh, flux: &[f64], u: &ScalarField, i: usize, passing: &Passing, beyond: impl Fn(usize, usize) -> f64, source: &mut [f64]) {
         for (&f, (share, with)) in self.lids.iter().zip(passing).filter(|(_, (share, _))| *share > 0.0) {
             let (p, n) = (m.mesh.owner()[f], m.mesh.neighbour()[f]);
@@ -329,11 +330,11 @@ mod tests {
         let lid = |row: usize| (0..=row).map(over).sum::<f64>();
         for (so_much, share) in [(1.0, 1.0), (0.8, 1.0), (2.0, 0.5), (-1.0, 0.0)] {
             let mut flux = vec![0.0; m.mesh.n_faces()];
-            for f in 0..m.n_internal() {
+            for (f, flux) in flux.iter_mut().enumerate().take(m.n_internal()) {
                 let (a, b) = (m.mesh.owner()[f], m.mesh.neighbour()[f]);
                 match b - a {
-                    1 if a % 16 == 7 && a / 16 < 8 => flux[f] = over(a / 16),
-                    16 if a % 16 == 8 && a / 16 < 8 => flux[f] = so_much * lid(a / 16),
+                    1 if a % 16 == 7 && a / 16 < 8 => *flux = over(a / 16),
+                    16 if a % 16 == 8 && a / 16 < 8 => *flux = so_much * lid(a / 16),
                     _ => {}
                 }
             }
