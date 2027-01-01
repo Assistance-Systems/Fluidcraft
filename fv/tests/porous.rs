@@ -137,6 +137,7 @@ fn a_net_cage_slows_the_flow_inside_and_reports_its_drag() {
     let notes = f.report_lines();
     let drag = figure(&notes, "Cage", "drag");
     let inside = figure(&notes, "Cage", "speed inside");
+    println!("the cage: drag {drag:.1} N, speed inside {inside:.1} % of the inflow");
     // the cage holds the flow back: of the order of ½ ρ C_D U² over the front and the back of
     // the net (C_D0 ≈ 0.41 for Sn ≈ 0.23, 0.81 m² each, more in open water): a few hundred N
     assert!(drag > 100.0 && drag < 600.0, "{notes:?}");
