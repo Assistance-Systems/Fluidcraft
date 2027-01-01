@@ -35,12 +35,12 @@
 //!
 //! ```text
 //!                   no edges   an eighth   a sixteenth   the friction layer resolved
-//! up, 30 degrees       0.302       0.373                                       0.42
-//! up, 45               0.433       0.780         0.745                        0.747
-//! up, 60               0.836       1.048                                      0.991
-//! up, 85               1.22        1.48          1.32                1.26 to 1.31
-//! down, 35             0.245       0.324         0.319                        0.323
-//! down, 80             0.307       0.368         0.329                        0.306
+//! up, 30 degrees       0.302       0.372                                       0.42
+//! up, 45               0.433       0.775         0.742                        0.747
+//! up, 60               0.836       1.046         0.987                        0.991
+//! up, 85               1.22        1.49          1.31                1.26 to 1.31
+//! down, 35             0.245       0.323         0.319                        0.323
+//! down, 80             0.307       0.373         0.332                        0.306
 //! ```
 //!
 //! (The last number without edges is right by two errors that cancel: too weak a suction on the ramp, and far too strong a one on the two cells at its top.) With layers an
@@ -51,14 +51,17 @@
 //! cells on either side of the edge:
 //!
 //! ```text
-//!                                   no edges        now
+//!                                   no edges        now    the friction layer resolved
 //! down, the last before the edge       -0.71      -0.30
 //! down, the first on the step          -0.62      -0.31
-//! up, the last on the step              0.10       1.16
-//! up, the first on the roof            -2.43      -1.34
+//! up, the last on the step              0.10       1.16                           0.67
+//! up, the first on the roof            -2.43      -1.34                          -1.09
 //! ```
 //!
 //! Down the step the stream leaves the edge with the pressure of the still fluid behind it, and -0.3 is what stands on the whole of the step.
+//!
+//! A square beam across the stream, half of it over a mirror, has a drag of 1.94 over the dynamic pressure and its height on cells an eighth as long as it is high, and 1.94
+//! on a sixteenth; 1.95 with the friction layer resolved, and 1.83 and 1.87 with no edges. A speed along the beam three times as high as the one across it changes 1 %.
 //!
 //! The blade of a fan that is cut off straight behind has an edge where cells are a few times as long as they are thick and their lines spread out. Its rise of the
 //! pressure is 153.5 Pa on fine cells. With those at the trailing edge one, two and four times as short it is 153.3, 151.9 and 154.0 Pa; 151.2, 150.6 and 153.5 with no

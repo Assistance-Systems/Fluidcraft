@@ -105,10 +105,13 @@ From one answer to a choice: runs side by side, studies of any number in the cas
 - **Thin layers round a curved wall give a steady flow.** The slope of the velocity along such a layer came from fits that swing, by 2 to 3 m/s for ever round a
   wing in 30 m/s. On layers of prisms round a cylinder the water was 0.020 of 1 m/s off. It is 0.005 off now. Round a cylinder that turns, with layers that
   each are 1.8 times as thick as the last, the torque was 3.8 % off and the rise of the pressure 3.4 %. They are 0.8 and 0.1 % off now.
-- **The stream leaves a sharp edge sooner, and nearer to where it should.** Beside an edge the cells kept hold of the stream. On an automated mesh of a car
-  the drag rises by 8 to 15 % with that. Up a ramp of 45°, where cells that resolve the layer at the wall give a force of 0.74, the cells of such a mesh gave
-  0.47 and give 0.66 now, and up one of 30°, where 0.42 is right, 0.31 and 0.34. **Drags of parts with sharp edges are not to be compared with those from
-  older versions.**
+- **The pressure beside a sharp edge is right, and the stream leaves it where it should.** The thin cells on the two sides of an edge counted as one layer, which
+  gave a false suction beside it. Down a square step the pressure coefficient was −0.71 on the last cell before the edge and −0.62 on the first one under it, where
+  −0.3 stands on the whole step, and just behind the front edge of a roof it was −2.4. They are −0.30, −0.31 and −1.3 now. Up a ramp of 45°, where cells that
+  resolve the layer at the wall give a force of 0.75, the cells of an automated mesh gave 0.43 and give 0.78 now. Up one of 30° it was 0.30 and is 0.37 (0.42 is
+  right), and down one of 35°, as steep as the back of a car, 0.25 and 0.32 (0.32). A beam of a square section across a stream has a drag of 1.94 on 8 and on 16
+  cells in its height, where it was 1.83 and 1.87. Parts with sharp edges get more drag with that: cubes, a disc, half a ball and a cone in the wind 2 to 8 %, and
+  the Ahmed car body 18 to 20 % on cells of 13 mm. **Their drags are not to be compared with those from older versions.**
 - **The pressure on a curved wall turns the whole flow beside it.** The cells on a wall got half of the push that keeps them on its curve. Water that goes
   round a shaft lost 17 to 27 % of its speed in less than half a turn, and in very thick oil the pressure on the wall was off by up to a tenth. Now the
   pressure on the wall is the one that the flow through the cell asks for. A plate across a stream has a drag within 1 % of that on fine cells already

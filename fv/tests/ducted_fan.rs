@@ -451,53 +451,52 @@ fn a_row_of_the_fans_blades_raises_the_pressure_as_on_finer_grids() {
     assert!((rise / 153.5 - 1.0).abs() < 0.015, "{rise:.1} Pa");
 }
 
-/// At the flow the velocities were measured at: rise, power, and the velocities away from hub and tip. The room behind the fan comes to rest after some 1700
-/// iterations; half-way there the rise is still 13 % over the measured one.
+/// At the flow the velocities were measured at: rise, power, and the velocities away from hub and tip. The rise sinks for some 2700 iterations, while the air
+/// that runs back in front of the blades' tips spreads. On the way it stands still within 0.6 Pa for 200 iterations, 3 to 4 Pa above its end, so this run and
+/// those below rest only when their means lie within 0.25 Pa.
 #[test]
 #[ignore = "minutes: 120 000 cells (standard tier)"]
 fn the_fan_at_its_design_flow() {
-    let p = compared(0.7, 2400, 0.005, Closure::Sst);
+    let p = compared(0.7, 4000, 0.002, Closure::Sst);
     within(DESIGN, &p, 0.12, 0.05);
     for (run, measured) in p.velocities[1].iter().zip(measured_velocities(1)).filter(|(a, _)| (0.6..0.84).contains(&a[0])) {
         assert!((run[1] / measured[1] - 1.0).abs() < 0.12 && (run[2] - measured[2]).abs() < 1.0, "behind the blades at r/R {:.2}: {run:?}, measured {measured:?}", run[0]);
     }
 }
 
-/// The curvature correction that the advisor suggests for all that turns: the rise comes within 5 % (it is 11 % high without). It takes some 2400 iterations:
-/// half-way there the rise is still 6.5 % high. On the way down it can stand still within 0.6 Pa for 200 iterations, so the run rests only when the last means lie
-/// closer together than those of the others have to.
+/// The curvature correction that the advisor suggests for all that turns: the rise comes nearer to the measured one than without it.
 #[test]
 #[ignore = "minutes: 120 000 cells, the curvature correction on (standard tier)"]
 fn the_curvature_correction_brings_the_rise_nearer() {
-    let p = compared(0.7, 2400, 0.002, Closure::Corrected);
+    let p = compared(0.7, 4000, 0.002, Closure::Corrected);
     within(DESIGN, &p, 0.05, 0.05);
 }
 
 /// The characteristic from where the blades stall to nearly free delivery, every flow until it rests.
 fn characteristic(closure: Closure) {
     for flow in FLOWS {
-        let p = run(flow, 0.7, 2400, 0.005, closure);
+        let p = run(flow, 0.7, 4000, 0.002, closure);
         within(flow, &p, 0.25, 0.10);
     }
 }
 
 #[test]
-#[ignore = "an hour and a half: 120 000 cells, eight flows (full tier)"]
+#[ignore = "two to five hours: 120 000 cells, eight flows (full tier)"]
 fn the_fans_characteristic() {
     characteristic(Closure::Sst);
 }
 
 #[test]
-#[ignore = "an hour and a half: 120 000 cells, eight flows, the curvature correction on (full tier)"]
+#[ignore = "two to five hours: 120 000 cells, eight flows, the curvature correction on (full tier)"]
 fn the_curvature_correction_along_the_characteristic() {
     characteristic(Closure::Corrected);
 }
 
 /// The blades' boundary layers start laminar at this Reynolds number, and the model that knows it comes nearer.
 #[test]
-#[ignore = "a quarter of an hour: 120 000 cells, the transition equation on (full tier)"]
+#[ignore = "half an hour: 120 000 cells, the transition equation on (full tier)"]
 fn the_transition_equation_brings_the_fan_nearer() {
-    let p = run(DESIGN, 0.7, 2400, 0.002, Closure::Transition);
+    let p = run(DESIGN, 0.7, 4000, 0.002, Closure::Transition);
     within(DESIGN, &p, 0.07, 0.04);
 }
 
@@ -510,8 +509,8 @@ fn the_transition_equation_brings_the_fan_nearer() {
 #[test]
 #[ignore = "two hours: 25 000 to 355 000 cells (full tier)"]
 fn the_design_flow_does_not_hang_on_the_grid() {
-    let runs = [(0.4, 1100, 0.005), (0.5, 900, 0.005), (0.7, 1400, 0.005), (1.0, 6000, 0.002)];
-    let [.., medium, fine] = runs.map(|(fine, most, rest)| run(DESIGN, fine, most, rest, Closure::Sst));
+    let runs = [(0.4, 4000), (0.5, 4000), (0.7, 4000), (1.0, 6000)];
+    let [.., medium, fine] = runs.map(|(fine, most)| run(DESIGN, fine, most, 0.002, Closure::Sst));
     assert!((fine.rise / medium.rise - 1.0).abs() < 0.1 && (fine.power / medium.power - 1.0).abs() < 0.05, "{:.1} Pa and {:.1} W on {} cells", fine.rise, fine.power, fine.cells);
     within(DESIGN, &fine, 0.25, 0.1);
 }

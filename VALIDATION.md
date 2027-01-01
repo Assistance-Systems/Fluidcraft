@@ -624,7 +624,10 @@ limits close to the numbers here (`flows_with_an_answer.rs`, `turned_by_walls.rs
 | | tetrahedra | 9.1 %, 7.8 | 0.0 %, 0.19 |
 | | polyhedra | 9.1 %, 1.9 | 0.0 %, 0.10 |
 | **Air that is warmed evenly in a closed box**, by 0.1 K a second: how fast it goes (right: not at all) | boxes, prisms, tetrahedra, polyhedra | 5, 5, 10, 2 mm/s | less than 0.0001 mm/s |
-| **Ramp** of 45°, 1 m high, in a stream at a Reynolds number of 10⁶, 8 cells in its height: the drag coefficient by pressure (0.74 to 0.75 with the friction layer resolved) | boxes, thin layers | 0.47 | 0.66 |
+| **Ramp** up by 45°, 1 m high, in a stream at a Reynolds number of 10⁶, 8 cells in its height: the drag coefficient by pressure (0.75 with the friction layer resolved) | boxes, thin layers | 0.47 | 0.80 |
+| **Ramp** down by 35°, as the back of a car: the same (0.32) | | 0.24 | 0.33 |
+| **Square step** down: the pressure coefficient on the half metre before its edge, and on the step (it is the same on cells half as large) | | −0.51, −0.32 | −0.30, −0.32 |
+| **Square step** up: that on the step, and on the first quarter of a metre behind its edge (1.25 and −1.10 with the friction layer resolved) | | 1.07, −2.17 | 1.34, −1.34 |
 
 The errors are roots of the mean square. On boxes and polyhedra the pressure of very thick oil on a wall is less exact than it was on the same
 cells; it gets better with finer ones.

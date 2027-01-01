@@ -132,11 +132,15 @@ have to find them by trial. Each one is checked against the code or the docs of 
   all three blades on the same cells when it had 19 288 of them, and 0.5 % more when it had 69 648
   ([VALIDATION.md](../VALIDATION.md#rotating-parts)). Run a sector from 0.13.0 again if its grid is coarse.
 * Round a sharp edge the drag depends on cells far smaller than those of an automated mesh, since a thin layer
-  of slow air at the wall decides where the stream leaves it. A turbulent stream up a ramp pushes on it with 19 %
-  too little force at 30°, 12 % too little at 45°, 10 % too little at 75° and 9 % too much at 20°, against cells
-  that resolve that layer (a ramp 1 m high on cells of 0.125 m, against 0.02 mm at the wall and 0.2 mm along it). Up to
-  0.14.0 the ramps of 30° and 45° had 28 and 37 % too little. A plate square to the stream is within 1 % with 16 cells
-  in its height, and has 4 % too little with eight.
+  of slow air at the wall decides where the stream leaves it. A turbulent stream up a ramp 1 m high, on cells of
+  0.125 m, pushes on it with 11 % too little force at 30°, 4 to 5 % too much at 45° and 60°, 12 to 16 % too much at 75°
+  and 85°, and 9 % too much at 20°, against cells that resolve that layer (0.02 mm at the wall and 0.2 mm along it).
+  On cells half as long it is within 2 % from 45° to 85°. Down a ramp of 35° or 55° the force is right within 1 %,
+  and 11 % too low down one of 25°. Up to 0.14.0 the ramps up of 30° and 45° had 28 and 42 % too little. A plate square
+  to the stream is within 1 % with 16 cells in its height, and has 4 % too little with eight.
+* Something round has too much drag on coarse cells. A ball 1 m wide in a wind of 17 m/s, with cells of 0.1 m on it
+  (40 608 in all), has a drag coefficient of 0.25, and 0.13 on finer cells. Up to 0.14.0 it had 0.16 on the coarse ones:
+  errors in the flow along its wall stirred the slow air there, and the stream left the ball later. Compare two meshes.
 * Fluids a hundred times as heavy as each other, cell by cell (a cloud of dust that breaks up in air, a gas that mixes with
   a far heavier one), are followed in time on every usual cell. Small disturbances still grow in tetrahedra far out of shape
   where one fluid is a thousand times as heavy as the other and friction is strong (up to 90 times in twenty steps; 0.14.0
