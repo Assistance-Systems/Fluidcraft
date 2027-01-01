@@ -10,7 +10,8 @@ equation takes the density's response to the pressure. It runs flow from Mach 0 
 bodies, with the heat and the sound of a gas, for steady and for transient runs. It does **not**
 capture shock waves: for those use the
 [density-based solver](../user-guide.md#supersonic-flow). With a constant density (the default)
-nothing changes; the lattice Boltzmann solver has no gas.
+nothing changes. The lattice Boltzmann solver's own fluid has one density. What is lighter gets
+its lift, and with an ideal gas its own inertia ([Smoke, gas and heat](lattice-gas.md)).
 
 ## When to use it
 

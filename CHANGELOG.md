@@ -35,6 +35,38 @@ From one answer to a choice: runs side by side, studies of any number in the cas
 - **Stop a run, change the turbulence model and continue (as in STAR-CCM+).** `run.resume` (Continue in Studio, `--resume`) with a different turbulence model than the restart file's no longer refuses: velocity and pressure carry over, and the new model's fields are estimated from the old model's: k, ω, ε and ν̃ are taken over or converted (ω = ε/(β* k), ε = β* k ω, ν̃ from ν_t through f_v1), with a wall-distance estimate where the old model only had an eddy viscosity (laminar, LES); the intermittency and the stresses of a Reynolds stress model start from their start values. The run says what it estimated. It also takes a steady RANS run to a transient DES or LES one, the usual way of initialising a scale-resolving run. A switch can still diverge (it often does not): continue from the restart file before it again with the other model. Single-phase finite-volume runs; free-surface runs take the fields of the same names and start the rest. Tests in `api/tests/restart.rs`.
 - **A transient compressible run starts gently by itself at high Mach.** A uniform start at Mach 10 diverged after about a hundred second-order steps, at any CFL, as soon as the shapes were more than a cylinder. A transient run on the density-based solver now stays at first order for half a flow-through of the domain (its largest extent over the free-stream speed) at Mach 5 and above, shorter from Mach 2 to 5, none below: nothing to set. On a Mach 10 channel of twelve random shapes (138 000 cells) the run went negative after 91 steps before, and now goes through. Test `a_mach_10_transient_start_is_stable_by_itself`.
 - **3D dam break against a box (MARIN, Kleefsman et al. 2005; SPHERIC test 2) as a validation case, `vof-kleefsman-dambreak` (partial).** `fv/examples/dambreak_box.rs` builds the tank, the released water column and the box on an octree mesh and writes the water heights at four probes and the pressure at the eight sensors on the box; the measurements (MARIN's, from the SPHERIC test case) are in the case's `reference.csv`. On 80, 50 and 30 mm cells (the 30 mm run, 974 000 cells, on the GPU with the new `--gpu` option) the water reaches the probes within 0.01 s of the measurement, the reservoir level is right to 0.01 m and the lowest front sensor reaches 62 % (80 mm) and 97 % (50 mm) of the measured 9.9 kPa, the higher front sensors 40 to 65 % and the top sensors the measured 0.8 to 0.9 kPa (sensors read only from faces on their own side of the box; the 30 mm numbers in the case README predate that fix). Why the highest front sensor stays at about 40 % is not found. Test `vof_kleefsman` (standard tier), plot script `scripts/plot_kleefsman_dambreak.py`.
+- **Smoke, gas and heat in the lattice Boltzmann solver.** The exhaust of a ship over its helideck, a leak between
+  buildings, a stack in a wind with gusts, warm air under a ceiling: the lattice now follows them in time. Passive
+  scalars, heat, gas mixtures and release zones are set up in the same panels and with the same commands as for the
+  finite volumes, which were the only ones to have them. An inlet or an outlet on the part itself works too, so a
+  stack lets out its smoke and a vent draws the air in. What is warm or light rises, what is cold or heavy sinks, and the
+  leaves of trees cool the air. Nothing is lost on the way: in a closed room there is as much at the end as at the
+  start, and in a wind all of what is let out comes out again within 0.04 %. The heat between a warm wall and a cold one is
+  within 1.5 % of the known values, in a square room and in a cube at Rayleigh numbers of 10 000 and 100 000
+  (`lbm-heated-cavity`). In the wind over a field of grass the gas from a leak is 3.8 m up on the mean 100 m away, where
+  3.9 m was measured, with 9 to 39 % more gas than measured in the lower 10 m (`lbm-prairie-grass`). On the processor and the
+  graphics card, and with finer cells round the part. A probe follows any of it while the run goes on. The fluid has one
+  viscosity and one conductivity there, warm or cold, and the check says so of a material whose properties follow the
+  temperature. See [Smoke, gas and heat on the lattice](docs/models/lattice-gas.md).
+- **Fires in the lattice Boltzmann solver.** Where does the smoke go when a container burns behind the house, and how far can
+  one see at the door while the gusts throw it about? A fire that you set up as for the finite volumes, in a volume or over a
+  surface of the part, now burns on the lattice too, at the rate that its curve has over time. The run follows its heat, its
+  soot, its CO and CO₂ and what is left of the oxygen, and shows the temperature and the visibility. The share of the heat
+  that goes away as radiation leaves the run, and the advice says so for a large fire. With an ideal gas what is hot or light is
+  also as quick as it is light, down to a quarter of the density of the air: a plume swings and breaks up, and a jet of light
+  gas leaves its mouth with its real speed. Where a plume rises, the turbulence model counts only what the shear has over its
+  own mean in time (the shear-improved Smagorinsky model), and so does not take the smooth edge of the plume for eddies. A plume
+  in still air draws in too little air yet: over a gas burner of 57.5 kW it is between 7 % too cold and 49 % too warm, and rises
+  between 18 % too slowly and 28 % too fast, 1 to 2.6 m up (`lbm-fire-mccaffrey-plume`). See [Fires on the
+  lattice](docs/models/lattice-gas.md#fires).
+- **Still air in one step.** A fire in the open on a calm day, a warm machine, gas that leaks: they need no wind, but a new
+  case is a wind tunnel, and an inlet at 0 m/s was an error with no way on. **Let the air stand still**, on the region's menu
+  and as the button beside that error, opens the sides of the domain, gives it room for the flames and a floor under what
+  stands on the ground, lets the air start at rest and gives the run a time in seconds in place of passes of the wind. The
+  run then says how warm it is and how fast the air rises over the fire, and not the force on the part. Agents:
+  `case.still_air`. The advice on fires finds a domain that is still closed as a wind tunnel's is, and, in a wind too, one
+  that is lower than the flames, with a button that makes it higher.
+
 - **More parts that turn, against measurements.** A turbine of three blade rows joined by two mixing planes (`fv-utrc-turbine-stage`, measured for
   NASA): at three flows, on 238 000 cells, the force round the axis on each row is within 5 % of the measurement, and the air behind the rows
   within 4 % in speed and 1.5° in direction. The stirred tank (`fv-stirred-tank-rushton`) now also has a turbine that really turns past the
@@ -48,6 +80,7 @@ From one answer to a choice: runs side by side, studies of any number in the cas
   fluid, in the frames of rotating zones too: tick *Curvature correction* under the turbulence model, or `curvature_correction.set`. Before, the
   run went without it and the check said so. The factor is a field of the run, and the advisor suggests it where something turns the water.
 - **One run of a validation case at a time.** `cargo xtask validate fv-fan-fan01:sector-four-grids` runs that run and no other, whatever its tier. GitHub's **Validation** workflow takes the same names, and its log now ends with what every run printed, so the numbers of a case that is a cargo test can be read there.
+
 
 ### Changed
 - **Draft, Standard and Final have the cells they promise.** The largest cells of an automated mesh fill the domain a whole number of times. Where they came out a little larger than the base size, all finer ones were halved once more: a mesh could have four times the cells asked for, and lose them again when the part became a little larger. A mirror housing had 143 000 cells at Draft and 157 000 at Standard, and its drag at Draft moved by 17 % when it was made 4 % higher. The cells are now as large as asked for or a little smaller, and hardly change from one version of a part to the next: that housing has 79 000 at Draft and 292 000 at Standard, and over five heights from 0.74 to 1.14 of its own the drag at Draft rises without jumps. To make up for the cells that came by accident, the base size at Standard is a fifth of the part's length, where it was a quarter. Answers on automated meshes move, and a mesh with a base size of your own is coarser now if it had more cells than you asked for: make the size smaller to get those back.
@@ -67,6 +100,20 @@ From one answer to a choice: runs side by side, studies of any number in the cas
 - **Plots are easier to read.** The grid lines are faint; they were as dark as the curves. Each axis has round numbers all along it, as in the report; an axis from 0.0091 to 0.0100 had a single one. Every number says where it stands, here and in the report: 0.01125 was written 0.0113, and every number on an axis near the pressure of the air was 1.01e5. A second axis has round numbers at the same lines. The name of the only curve no longer lies over the end of it where the axis says it already, and the values over a plot have their unit: "52.44 °C, mean of last quarter 52.37 °C". From the eleventh curve on, which have the colours of the first ones again, they are dashed: the lift of a car had the same line as its drag when the drag on eight surfaces stood between them.
 
 ### Fixed
+
+- **A fire's CO is told apart from CO that the air carries.** Where a mixture has CO of its own, both it and the fire's own
+  were shown as *CO concentration*, and a probe or a report asked for that name read the carried gas alone: it could show zero
+  in smoke full of CO. The fire's own is *Fire CO concentration* there, as its CO₂ already was, and in both solvers.
+- **A box in the middle of a lattice tunnel is alike on both sides in the cells too.** With the sides of the tunnel at some
+  distances from it, its own sides lay right on a row of cells: the row was in the box on one side and not on the other, and
+  the flow round it leaned to one. A part in the middle has whole cells on each side now.
+- **Air that stands still is not pushed by the open sides of a lattice run.** Where no wind blows, the air came in through an open
+  side as if it had blown along outside too, and the pressure beside the side was wrong where air streamed along it. Nothing else
+  holds the air of a room that is open all round: the smoke over a burner was drawn to one side and blown away after eleven
+  seconds. What comes in now comes out of still air, straight in, at the pressure that takes. A draught dies out as it should, and
+  no layer along the sides holds the slow air back. See [Still air and open
+  sides](docs/models/lattice-gas.md#still-air-and-open-sides).
+
 - **A frozen rotor takes the mesh that a sliding one takes.** When the rotor is meshed apart and joined to the rest with a mesh interface, a
   steady run stopped at a seam of coarse facets ("side A covers it 1.002 times; the two sides of an interface must cover the same surface"),
   while a sliding run took the same mesh. So the frozen rotor that a sliding run should start from could not be run. Both now cut the

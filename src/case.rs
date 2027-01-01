@@ -1051,6 +1051,20 @@ pub fn probe_specs(reports: &ObjectList<Report>) -> Vec<ProbeSpec> {
     v
 }
 
+/// What the probes of `reports` with a field of their own read, each once. One on a point part reads where that is
+/// ([`Case::reports_with_parameters`] says where).
+pub fn field_probes(reports: &ObjectList<Report>) -> Vec<crate::tunnel::FieldProbe> {
+    let mut v: Vec<crate::tunnel::FieldProbe> = vec![];
+    for r in reports.iter() {
+        if let (ReportKind::Probe { at, field: Some(field), .. }, Some(key)) = (&r.kind, r.solver_key()) {
+            if v.iter().all(|p| p.key != key) {
+                v.push(crate::tunnel::FieldProbe { key, at: *at, field: field.clone() });
+            }
+        }
+    }
+    v
+}
+
 /// The bits of `v` for a key, with −0 as 0: they compare equal, so they must hash alike.
 fn key_bits(v: f64) -> u64 {
     if v == 0.0 {
@@ -1539,10 +1553,11 @@ impl Report {
     }
 
     /// Whether the report needs the finite-volume solver: the lattice gives no values on
-    /// boundary faces and derived parts, no field at a point, no volume statistics, and only the
-    /// total force.
-    pub fn needs_finite_volume(&self) -> bool {
-        self.solver_key().is_some() && !self.of_the_run()
+    /// boundary faces and derived parts, no volume statistics, and only the total force. At a
+    /// point it gives the fields `on_lattice` ([`crate::carried::Carries::at_points`]).
+    pub fn needs_finite_volume(&self, on_lattice: &[String]) -> bool {
+        let at_a_point = matches!(&self.kind, ReportKind::Probe { field: Some(f), .. } if on_lattice.contains(&f.name));
+        self.solver_key().is_some() && !self.of_the_run() && !at_a_point
     }
 
     /// The load of this report from a sample: the recorder's, the sample's on named surfaces, or
@@ -1697,6 +1712,40 @@ impl Report {
             ReportKind::Probe { at_part: Some(p), .. } => vec![p],
             _ => vec![],
         }
+    }
+
+    /// Its display unit's size in SI units (1000 for "kN"), or why its values cannot be shown
+    /// in it; None when it has none.
+    pub fn display_factor(&self) -> Option<Result<f64, String>> {
+        let u = self.display_unit.as_deref().map(str::trim).filter(|u| !u.is_empty())?;
+        Some(display_factor(&self.unit(), u).map_err(|e| format!("report \"{}\": {e}", self.name)))
+    }
+
+    /// The unit its values are shown in: its display unit, else the preferred unit for its kind
+    /// ([`fluidcraft_case::units`]: Tools > Units), else its SI unit (also when its display unit
+    /// does not fit).
+    pub fn shown_unit(&self) -> String {
+        match (self.display_factor(), self.display_unit.as_deref()) {
+            (Some(Ok(_)), Some(u)) => u.trim().to_string(),
+            (None, _) => fluidcraft_case::units::shown_in(&self.unit()).to_string(),
+            _ => self.unit().to_string(),
+        }
+    }
+
+    /// The size in SI units of [`Report::shown_unit`]: a value is shown as its SI value over
+    /// it (1000 for kN; 1 in the SI unit).
+    pub fn shown_factor(&self) -> f64 {
+        match self.display_factor() {
+            Some(Ok(f)) => f,
+            Some(Err(_)) => 1.0,
+            None => display_factor(&self.unit(), &self.shown_unit()).unwrap_or(1.0),
+        }
+    }
+
+    /// Value `si` (in the report's SI unit) in [`Report::shown_unit`]. For many values, divide
+    /// by [`Report::shown_factor`] once found.
+    pub fn shown(&self, si: f64) -> f64 {
+        si / self.shown_factor()
     }
 
     /// Its display unit, unless that is empty.
@@ -3202,6 +3251,16 @@ impl Case {
     /// Tunnel settings for the solver, with grid, collision model and run length taken from
     /// the active mesh, the solver and the stopping criteria.
     pub fn tunnel_opts(&self) -> TunnelOpts {
+        let mut o = self.tunnel_as_set();
+        if matches!(self.solver.method, SolverMethod::Lbm { .. }) {
+            o.carries = crate::carried::of(self, &mut o);
+        }
+        o
+    }
+
+    /// [`Case::tunnel_opts`] with the fluid as the case has it and nothing carried by it, which the setup is made from. A lattice run with
+    /// heat takes the fluid as it is at the temperature that it starts at.
+    pub(crate) fn tunnel_as_set(&self) -> TunnelOpts {
         let mut o = self.tunnel.clone();
         if let Some(c) = self.lattice_cells() {
             o.cells = c;
@@ -3934,15 +3993,27 @@ impl Case {
         v
     }
 
+    /// What the fluid of a run of this case on the lattice Boltzmann solver carries: heat, gases and what else its physics has.
+    /// (Without what its boundaries bring, which the run itself works out.)
+    pub fn carried_on_lattice(&self) -> crate::carried::Carries {
+        let physics = self.setup.regions.get(0).filter(|_| self.is_tunnel_region()).and_then(|r| self.setup.physics.by_name(&r.physics));
+        let fluid = physics.and_then(|p| match &p.phases {
+            fluidcraft_case::setup::Phases::Single { material } => self.setup.material(material),
+            fluidcraft_case::setup::Phases::FreeSurface { .. } => None,
+        });
+        physics.map(|p| crate::carried::in_physics(p, fluid.as_ref())).unwrap_or_default()
+    }
+
     /// Surface statistics and pressure drops: they need the finite-volume solver, parts to be
     /// taken on and names of parts the case has.
     fn stat_report_issues(&self) -> Vec<CaseIssue> {
         let mut v = vec![];
         let lbm = matches!(self.solver.method, SolverMethod::Lbm { .. });
+        let on_lattice = if lbm { self.carried_on_lattice().at_points() } else { vec![] };
         let surfaces = self.report_surfaces();
         for r in self.reports.iter().filter(|r| r.solver_key().is_some()) {
             let node = node_path(Kind::Report, &r.name);
-            if lbm {
+            if lbm && r.needs_finite_volume(&on_lattice) {
                 // a force or moment on the parts' surfaces is the lattice solver's too; what it cannot give is the
                 // split of that load (a value for each surface, the pressure's share or the friction's)
                 let load = r.load_of().is_some() || matches!(r.kind, ReportKind::CentreOfPressure { .. });
@@ -4187,9 +4258,17 @@ impl Case {
     }
 
     /// The case's reports as runs, tables and plots evaluate them: each expression report with
-    /// the values of the parameters it uses (a report of the same name wins over a parameter).
+    /// the values of the parameters it uses (a report of the same name wins over a parameter),
+    /// and each probe on a point part with where that is.
     pub fn reports_with_parameters(&self) -> ObjectList<Report> {
         let mut list = self.with_breakdowns(&self.reports);
+        for r in &mut list.0 {
+            if let ReportKind::Probe { at, at_part: Some(part), .. } = &mut r.kind {
+                if let Some(fluidcraft_case::scene::PartShape::Point { at: here }) = self.derived_parts.by_name(part).map(|p| &p.shape) {
+                    *at = *here;
+                }
+            }
+        }
         if list.iter().any(|r| matches!(r.kind, ReportKind::Expression { .. })) {
             let values = self.parameter_values();
             for r in &mut list.0 {
@@ -5828,6 +5907,13 @@ mod tests {
         ] {
             let v = shown(&Report { display_unit: Some(unit.into()), ..r }, si);
             assert!(v.0 == unit && (v.1 - there).abs() < 1e-9 * there, "{v:?}");
+        }
+        // a field that is not kept in an SI unit: people that a room is too cold for in percent, smoke in the unit it was given in
+        let of = |unit: &str| Report::new("f", ReportKind::Probe { at: [0.0; 3], quantity: ProbeQuantity::Speed, field: Some(fluidcraft_case::scene::FieldRef::new("Smoke")), at_part: None, field_unit: unit.into() });
+        for (kept, unit, value, shown) in [("%", None, 12.0, 12.0), ("g/m3", None, 2.0, 2.0), ("g/m3", Some("kg/m3"), 2.0, 0.002), ("ppm", None, 3.0, 3.0), ("", Some("%"), 0.05, 5.0)] {
+            let r = Report { display_unit: unit.map(String::from), ..of(kept) };
+            assert_eq!(r.shown_unit(), unit.unwrap_or(kept));
+            assert!((r.shown(value) - shown).abs() < 1e-12 * shown, "{kept} in {unit:?}: {}", r.shown(value));
         }
         // a field in % or g/m³ holds its values in that: they are shown as they are, whether you pick a unit or not
         let of = |field: &str, unit: &str, asked: Option<&str>| {

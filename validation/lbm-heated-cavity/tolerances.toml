@@ -1,0 +1,5 @@
+# Acceptance criteria. The runs are cargo tests that assert themselves (tests/carried.rs).
+[nu_mean]
+quick = 0.03     # square room: TRT at 1e4 and 1e5, cumulants at 1e4
+standard = 0.03  # cube: both collisions at 1e4 and 1e5
+full = 0.03      # cube: both collisions at 1e6

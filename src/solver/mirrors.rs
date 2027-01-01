@@ -80,9 +80,14 @@ impl Mirrors {
 
     /// [`Shape::hit_normal`] of `shape` and its images.
     pub fn hit_normal(&self, shape: &dyn Shape, a: V3, b: V3) -> Option<V3> {
+        self.meets(shape, a, b).map(|(n, _)| n)
+    }
+
+    /// The same, and the axes along which that image is turned round.
+    pub fn meets(&self, shape: &dyn Shape, a: V3, b: V3) -> Option<(V3, [bool; 3])> {
         self.pieces(a, b).iter().find_map(|p| {
             let n = shape.hit_normal(p.from, p.to)?;
-            Some(std::array::from_fn(|k| if p.turned[k] { -n[k] } else { n[k] }))
+            Some((std::array::from_fn(|k| if p.turned[k] { -n[k] } else { n[k] }), p.turned))
         })
     }
 }

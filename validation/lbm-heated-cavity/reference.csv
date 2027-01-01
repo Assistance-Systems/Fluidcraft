@@ -1,0 +1,7 @@
+case,metric,value,lo,hi,source
+# The heat that goes from a warm wall to a cold one through a room full of air, over what goes through air at rest (the mean Nusselt number). Prandtl number 0.71, the floor and the roof insulated. Typed in from the published tables.
+square-ra1e4,nu_mean,2.243,,,"de Vahl Davis (1983), benchmark solution table"
+square-ra1e5,nu_mean,4.519,,,"de Vahl Davis (1983), benchmark solution table"
+cube-ra1e4,nu_mean,2.0542,,,"Tric, Labrosse & Betrouni (2000), a cube with the two other sides insulated too"
+cube-ra1e5,nu_mean,4.3371,,,"Tric, Labrosse & Betrouni (2000)"
+cube-ra1e6,nu_mean,8.6407,,,"Tric, Labrosse & Betrouni (2000)"

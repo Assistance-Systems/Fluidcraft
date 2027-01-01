@@ -188,8 +188,9 @@ pub fn facts(case: &Case, part: Option<[f64; 3]>, run: Option<RunFacts>, study: 
         .filter(|s| s.enabled)
         .filter_map(|s| s.kind.report().map(str::to_string))
         .collect();
-    // the drag coefficient (or the first coefficient, else the first force) to watch
-    let pick = c.headline_report().or_else(|| c.reports.iter().find(|r| c.has_its_sides(r)));
+    // the drag coefficient (or the first coefficient, else the first force) to watch, and of a fire in still air what is measured in the flow
+    let measured = crate::still_air::measured(&c);
+    let pick = measured.first().copied().or_else(|| c.headline_report()).or_else(|| c.reports.iter().find(|r| c.has_its_sides(r)));
     let suggest = pick.map(|r| {
         // the advice is for steady runs, which count iterations: the shared default
         let kind = converged_default(&r.name, RunKind::Steady, None);
@@ -248,7 +249,7 @@ pub fn facts(case: &Case, part: Option<[f64; 3]>, run: Option<RunFacts>, study: 
     let disks = disk_facts(&c, region, phys, speed);
     let cavitation = phys.and_then(|p| cavitation_facts(&c, p, part));
     let multiphase = phys.and_then(|p| multiphase_facts(&c, p, part));
-    let species = phys.filter(|p| p.species.is_some() || !p.density.is_constant()).map(|p| species_facts(p, region, mesh.map(|m| &m.kind)));
+    let species = phys.filter(|p| p.species.is_some() || !p.density.is_constant()).map(|p| species_facts(&c, p, region, mesh.map(|m| &m.kind)));
     let spray = phys.and_then(|p| crate::particles::spray_facts(&c.setup, p, speed, domain.as_ref().map(|d| d.cross_section)));
     let dem = phys.and_then(|p| crate::particles::dem_facts(&c.setup, p));
     let surface_zones = surface_zone_facts(&c, region);
@@ -272,7 +273,7 @@ pub fn facts(case: &Case, part: Option<[f64; 3]>, run: Option<RunFacts>, study: 
         joins: joins_of(&c),
         particles,
         species,
-        fire: fire::fire_facts(&c, phys, region, part),
+        fire: fire::fire_facts(&c, phys, region, part, estimate.as_ref()),
         reactions: reactions::reaction_facts(&c, phys, part),
         spray,
         dem,
@@ -307,6 +308,7 @@ pub fn facts(case: &Case, part: Option<[f64; 3]>, run: Option<RunFacts>, study: 
         lattice,
         fv_mesh,
         mesh_quality: None,
+        still_air: region.is_some_and(|r| crate::still_air::nothing_blows(&c, r)),
         domain,
         sea,
         inlet,
@@ -758,7 +760,12 @@ fn multiphase_facts(c: &Case, p: &fluidcraft_case::setup::Continuum, part: Optio
 
 /// What the advisor needs about the gas mixture and density model of physics `p`, whose
 /// region `region` meshes with `mesh`.
-fn species_facts(p: &fluidcraft_case::setup::Continuum, region: Option<&fluidcraft_case::setup::Region>, mesh: Option<&MeshKind>) -> fluidcraft_advisor::SpeciesFacts {
+fn species_facts(
+    case: &Case,
+    p: &fluidcraft_case::setup::Continuum,
+    region: Option<&fluidcraft_case::setup::Region>,
+    mesh: Option<&MeshKind>,
+) -> fluidcraft_advisor::SpeciesFacts {
     let mixture = p.species.clone();
     let mut source_densities = vec![];
     if let Some(s) = &mixture {
@@ -782,9 +789,10 @@ fn species_facts(p: &fluidcraft_case::setup::Continuum, region: Option<&fluidcra
             }
         }
     }
-    // the cell size an automated mesh makes at each release: its base size, or its finest
-    // refinement zone there
+    // the cell size at each release: the lattice's there, or an automated mesh's base size or its
+    // finest refinement zone there
     let cell_at = |x: [f64; 3]| match mesh {
+        _ if matches!(case.solver.method, SolverMethod::Lbm { .. }) => porous::cell_at(case, None, x),
         Some(MeshKind::Polyhedral { source: PolySource::Automated { base_size, zones, .. } }) if *base_size > 0.0 => {
             Some(zones.iter().filter(|z| z.shape.contains(x)).map(|z| z.cell_size(*base_size)).fold(*base_size, f64::min))
         }
@@ -1216,7 +1224,11 @@ pub fn run_facts(s: &Session) -> Option<RunFacts> {
                 let series = fluidcraft::reports::Series::new(&reports, &p.samples, &ctx);
                 let values: Vec<Vec<(f64, f64)>> = (0..reports.len()).map(|i| p.samples.iter().zip(series.at(i).iter()).map(|(x, y)| (x.time, *y)).collect()).collect();
                 let ended = End::of(run_kind, &s.case.stopping, p.reason.as_deref()).ended;
-                settling::of_its_own(&case, settling::settling_of(&reports.0, &p.samples, &values, ended, ctx.start))
+                let mut all = settling::of_its_own(&case, settling::settling_of(&reports.0, &p.samples, &values, ended, ctx.start));
+                // over a fire in still air the forces on the part never rest, and they are not what the run is for
+                let measured = crate::still_air::measured(&s.case);
+                all.retain(|x| measured.is_empty() || measured.iter().any(|r| r.name == x.report));
+                all
             }
             None => vec![],
         };

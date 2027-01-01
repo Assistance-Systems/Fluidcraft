@@ -243,14 +243,14 @@ const STEADY: Held = Held { mean: 0.1, place: 0.25, correlation: 0.7 };
 const IN_TIME: Held = Held { mean: 0.25, place: 0.4, correlation: 0.5 };
 
 /// Run it and hold it against the measurements, as `gives` has a point of them: the mean wind and its standard deviation.
-fn check(run: impl Fn(&[Point]) -> (WindMean, String), gives: impl Fn(&Point) -> [f64; 2], to: Held) {
+fn check(case: &str, run: impl Fn(&[Point]) -> (WindMean, String), gives: impl Fn(&Point) -> [f64; 2], to: Held) {
     let points = measured();
     assert_eq!(points.len(), 105);
     let was: Vec<[f64; 2]> = points.iter().map(gives).collect();
     let (wind, told) = run(&points);
     let swings = wind.deviation.as_ref().expect("the run tells how much the wind swings");
     let is: Vec<[f64; 2]> = wind.speed.iter().zip(swings).map(|(u, s)| [*u, *s].map(|v| f64::from(v) / U_H)).collect();
-    println!("{told}");
+    println!("{case}: {told}");
     // the streets in front of the tower and beside it, and its wake
     let place = |[x, y]: [f64; 2]| if x < -0.5 { 0 } else if x > 0.5 { 2 } else { assert!(y >= 0.5); 1 };
     let held = |name: &str, of: &dyn Fn(&[f64; 2]) -> f64| {
@@ -258,7 +258,7 @@ fn check(run: impl Fn(&[Point]) -> (WindMean, String), gives: impl Fn(&Point) ->
         let all = agreement(&was, &is);
         let [mean, r, twice, quarter] = all;
         let off = (was.iter().zip(&is).map(|(m, c)| (c - m) * (c - m)).sum::<f64>() / was.len() as f64).sqrt();
-        println!("{name}: mean {mean:.3} of the measured, correlation {r:.3}, {:.1} % within a factor of two, {:.1} % within 25 %, root mean square {off:.3}", 100.0 * twice, 100.0 * quarter);
+        println!("    {name}: mean {mean:.3} of the measured, correlation {r:.3}, {:.1} % within a factor of two, {:.1} % within 25 %, root mean square {off:.3}", 100.0 * twice, 100.0 * quarter);
         let at = |p: usize| {
             let on: Vec<usize> = (0..points.len()).filter(|&i| place(points[i].at) == p).collect();
             let mean = |v: &[f64]| on.iter().map(|&i| v[i]).sum::<f64>() / on.len() as f64;
@@ -266,7 +266,7 @@ fn check(run: impl Fn(&[Point]) -> (WindMean, String), gives: impl Fn(&Point) ->
         };
         let parts = [0, 1, 2].map(at);
         for (name, (n, was, is)) in ["in front of the tower", "beside it", "behind it"].iter().zip(parts) {
-            println!("    {name}: {n} points, {was:.3} measured, {is:.3} computed, {:+.1} %", 100.0 * (is / was - 1.0));
+            println!("        {name}: {n} points, {was:.3} measured, {is:.3} computed, {:+.1} %", 100.0 * (is / was - 1.0));
         }
         (all, parts)
     };
@@ -316,23 +316,23 @@ fn the_points_are_those_of_the_wind_tunnel() {
 #[test]
 #[ignore = "192 000 cells: 5 to 10 minutes; `cargo xtask validate fv-wind-tower --tier standard` runs it"]
 fn the_wind_round_a_tower_among_low_blocks() {
-    check(|points| computed(10.0, 500, points), Point::steady, STEADY);
+    check("fv-wind-tower", |points| computed(10.0, 500, points), Point::steady, STEADY);
 }
 
 #[test]
 #[ignore = "553 000 cells: 20 to 40 minutes; `cargo xtask validate fv-wind-tower --tier full` runs it"]
 fn the_same_on_finer_cells() {
-    check(|points| computed(15.0, 450, points), Point::steady, STEADY);
+    check("fv-wind-tower", |points| computed(15.0, 450, points), Point::steady, STEADY);
 }
 
 #[test]
 #[ignore = "0.45 million cells a step for 33 000 steps: an hour and a half; `cargo xtask validate lbm-wind-tower --tier standard` runs it"]
 fn the_wind_round_a_tower_on_a_lattice() {
-    check(|points| on_a_lattice([8, 1], 20.0, false, points), Point::in_time, IN_TIME);
+    check("lbm-wind-tower", |points| on_a_lattice([8, 1], 20.0, false, points), Point::in_time, IN_TIME);
 }
 
 #[test]
 #[ignore = "16 cells along a cube, on a graphics card; `cargo xtask validate lbm-wind-tower --tier full --gpu` runs it"]
 fn the_same_on_a_graphics_card() {
-    check(|points| on_a_lattice([16, 1], 20.0, true, points), Point::in_time, IN_TIME);
+    check("lbm-wind-tower", |points| on_a_lattice([16, 1], 20.0, true, points), Point::in_time, IN_TIME);
 }

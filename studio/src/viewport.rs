@@ -267,11 +267,11 @@ impl Viewport {
     }
 
     /// Draw the part and, when `tunnel` is true, the tunnel outline (same layout as
-    /// [`fluidcraft::tunnel::layout`]).
+    /// [`fluidcraft::tunnel::layout`]), with an arrow where the wind comes in when `wind` is.
     /// `highlight` draws those sides of the tunnel in the pick colour, `picked` the surfaces of
     /// the part it says (by surface index; a part highlight picks them all), and `preview`
     /// see-through over the part.
-    pub fn ui(&mut self, ui: &mut egui::Ui, tunnel: bool, highlight: Option<Highlight>, picked: &[bool], preview: Option<&Preview>) {
+    pub fn ui(&mut self, ui: &mut egui::Ui, (tunnel, wind): (bool, bool), highlight: Option<Highlight>, picked: &[bool], preview: Option<&Preview>) {
         let (rect, resp) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
         orbit_input(ui, rect, &resp, &mut self.yaw, &mut self.pitch, &mut self.zoom, &mut self.pan, (0.2, 50.0));
         if resp.double_clicked() {
@@ -343,9 +343,11 @@ impl Viewport {
                 }
             }
             // inflow arrow
-            let a0 = project([lo[0] - 0.8 * l, c[1], c[2]]).0;
-            let a1 = project([lo[0] + 0.2 * l, c[1], c[2]]).0;
-            painter.arrow(a0, a1 - a0, Stroke::new(2.0, Color32::from_rgb(90, 160, 255)));
+            if wind {
+                let a0 = project([lo[0] - 0.8 * l, c[1], c[2]]).0;
+                let a1 = project([lo[0] + 0.2 * l, c[1], c[2]]).0;
+                painter.arrow(a0, a1 - a0, Stroke::new(2.0, Color32::from_rgb(90, 160, 255)));
+            }
         }
 
         // a preview's faces after the tiles

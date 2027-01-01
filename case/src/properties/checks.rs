@@ -26,6 +26,20 @@ fn constant_again(m: &Material, which: &[Property]) -> Value {
     json!({ "material": j })
 }
 
+/// What a run whose solver (`by`, its name in a sentence) has one value for each property of the fluid says of a material `m` whose
+/// properties follow the temperature.
+pub fn laws_left_out(m: &Material, by: &str) -> Option<Issue> {
+    let has = |p: Property| m.laws.law(p).is_some_and(|l| *l != PropertyLaw::Constant);
+    (m.laws.problem().is_none() && ALL.into_iter().any(has)).then(|| {
+        Issue::warning(
+            NodePath::new(&["materials", &m.name]),
+            format!("{}'s laws of the temperature are left out of the run: {by} takes the material's constant values, warm or cold", m.name),
+        )
+        .rule("properties.laws_left_out")
+        .fix("Make the properties constant again", "material.set", constant_again(m, &ALL))
+    })
+}
+
 /// `species.transport`: give the mixture of physics `physics` mixture-averaged transport, or
 /// its constant diffusivities again (None).
 pub fn set_transport(s: &mut Setup, physics: &str, transport: Option<MixtureTransport>) -> Result<NodePath, String> {
@@ -274,6 +288,23 @@ mod tests {
         let mut bubbles = with_laws("Water", json!({}));
         bubbles.physics.0[0].eulerian = Some(serde_json::from_value(json!({"phases": [{"name": "Bubbles", "material": {"type": "bubbles", "gas": "air"}, "diameter": 0.003}]})).unwrap());
         assert_eq!(left(&bubbles, "properties.two_fluid_unused"), [false; 4]);
+    }
+
+    /// A solver that has one value for each property says so of a material with laws, and only of one: constant properties are what it takes.
+    #[test]
+    fn a_solver_without_laws_says_so() {
+        let mut m = crate::setup::material("Air").unwrap();
+        assert!(laws_left_out(&m, "the lattice Boltzmann solver").is_none());
+        m.laws.density = Some(PropertyLaw::Constant);
+        assert!(laws_left_out(&m, "the lattice Boltzmann solver").is_none());
+        for p in ALL {
+            let mut m = crate::setup::material("Air").unwrap();
+            *m.laws.law_mut(p) = Some(PropertyLaw::PowerLaw { temperature: 300.0, exponent: 0.7 });
+            let i = laws_left_out(&m, "the lattice Boltzmann solver").unwrap_or_else(|| panic!("{p:?}"));
+            assert!(i.rule == "properties.laws_left_out" && i.message.contains("the lattice Boltzmann solver"), "{i:?}");
+            let fixed: Material = serde_json::from_value(i.fix.unwrap().params["material"].clone()).unwrap();
+            assert!(laws_left_out(&fixed, "").is_none() && fixed.density == m.density);
+        }
     }
 
     /// A mixture's transport needs a mixture, and overrides the material's laws.
