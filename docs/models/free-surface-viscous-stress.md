@@ -126,11 +126,11 @@ low with the option on, so the case stays *partial*.** What is left, as far as i
   side and takes the velocity that balances it through the Laplacian's coupling to the liquid, a velocity that differs from
   the liquid's by about a cell's width times the liquid's shear beside it: the free-surface condition ∂_n u_t = −∂_t u_n
   set across the pair of cells. In a dam break of a liquid of 1 Pa s the fastest cell of the mixture is such a gas cell
-  on the floor beside the front, 2.7 m/s against 1.3 m/s of the liquid (1.36 m/s of the mixture without the option),
+  on the floor beside the front, 2.0 m/s against 1.3 m/s of the liquid (1.36 m/s of the mixture without the option),
   while the liquid's front is within 2 % of the run without the option and nothing grows; with water nothing shows (the
-  same front to 0.00 %). It is not the lag of the explicit term: an implicit isotropic share of the term in the matrix
+  same front to 0.00 %). Up to 0.14.0, when a wall gave the cells beside it too little of its push, it was 2.7 m/s. It is not the lag of the explicit term: an implicit isotropic share of the term in the matrix
   (deferred correction in the source) was tried, improved the standing wave at 32 cells to +0.8 % and worsened it at 16
-  cells to +41 % (at 64 cells −12 %), and left the gas speed at 2.5 m/s, so it was not kept. The explanation above is the
+  cells to +41 % (at 64 cells −12 %), and took the gas speed of then from 2.7 to 2.5 m/s, so it was not kept. The explanation above is the
   likely cause and was not isolated by a further test.
 * **Not on the GPU** (refused by name; the CPU runs it).
 * No-slip walls, surface tension and the turbulence models were not run together with the option on in the standing

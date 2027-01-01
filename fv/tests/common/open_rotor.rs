@@ -4,6 +4,7 @@
 //! right-handed about +z. k-ω SST with the first cells near y+ 1.
 
 use super::blade::{geometric, sector, Blade, Face, Fineness, Ring};
+use super::closure::Closure;
 use super::turned::two_sided;
 use fluidcraft_case::setup::{InletTurbulence, Setup};
 use fluidcraft_case::solver::{step_coupled, ReportQuantity, ReportSpec, Solver};
@@ -34,8 +35,7 @@ pub struct Rotor<'a> {
     pub speed: f64,
     pub intensity: f64,
     pub viscosity_ratio: f64,
-    /// The turbulence model feels that the flow turns: the curvature correction (SST-CC) is on.
-    pub corrected: bool,
+    pub closure: Closure,
 }
 
 pub struct Loads {
@@ -103,8 +103,8 @@ impl Rotor<'_> {
         let far = 4.0 * self.radius() * self.domain.iter().fold(0.0_f64, |a, b| a.max(*b));
         let setup: Setup = serde_json::from_value(json!({
             "materials": [{"name": "Fluid", "density": self.density, "viscosity": self.density * self.viscosity}],
-            "physics": [{"name": "Flow", "phases": {"type": "single", "material": "Fluid"}, "time": "steady", "gravity": null, "turbulence": "k_omega_sst",
-                "curvature_correction": self.corrected.then(|| json!({})),
+            "physics": [{"name": "Flow", "phases": {"type": "single", "material": "Fluid"}, "time": "steady", "gravity": null, "turbulence": self.closure.model(),
+                "curvature_correction": self.closure.correction(),
                 "initial": {"type": "uniform", "velocity": down}}],
             "regions": [{"name": "Stream", "physics": "Flow",
                 "domain": {"upstream": 1.0, "downstream": 1.0, "sides": 1.0, "above": 1.0, "below": 1.0},

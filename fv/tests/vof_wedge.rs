@@ -7,8 +7,9 @@
 //! V into still water (Galilean invariance). The pressure on the wedge is then self-similar:
 //! Cp = p / (½ ρ V²) as a function of η = z / (V t) − 1, where z is the height above the apex
 //! and η is measured from the undisturbed water level. For a deadrise of 30° the similarity
-//! solution has Cp_max = 6.927 at η_max = 0.4243 (Zhao & Faltinsen 1993, as tabulated by
-//! Iafrati, arXiv:1212.6699, Table 1, and de Divitiis & de Socio, arXiv:0901.3444, Table 1).
+//! solution has Cp_max = 6.927 at η_max = 0.4243 and a force F/(ρV³t) = 14.139 on the whole wedge
+//! (Zhao & Faltinsen 1993; the pressure as tabulated by Iafrati, arXiv:1212.6699, Table 1, the
+//! pressure and the force by de Divitiis & de Socio, arXiv:0901.3444, Table 1).
 //!
 //! `cargo test -p fluidcraft-fv --release --test vof_wedge -- --nocapture`; with
 //! `VOF_SURVEY=1` it runs the three-grid family quoted in VALIDATION.md.
@@ -375,7 +376,7 @@ fn wedge_30_degrees_peak_pressure() {
         // Vertical force of the averaged profile on the whole wedge, per unit length:
         // F/(ρV³t) = ∫Cp dη / tan β (the pressure acts on the horizontal projection dx = Vt dη/tan β).
         let cf: f64 = r.averaged.iter().map(|(_, cp)| cp * BIN).sum::<f64>() / 30f64.to_radians().tan();
-        println!("wedge 30° {n}x{n}: force coefficient of the averaged profile F/(ρV³t) = {cf:.2}");
+        println!("wedge 30° {n}x{n}: force coefficient of the averaged profile F/(ρV³t) = {cf:.2} (similarity: 14.139)");
         if std::env::var("VOF_PROFILE").is_ok() {
             for (e, c) in r.profile.iter().filter(|(e, _)| *e > -1.0 && *e < 1.0) {
                 println!("  η = {e:.3}  Cp = {c:.3}");
@@ -397,6 +398,8 @@ fn wedge_30_degrees_peak_pressure() {
             "peak at η = {:.3}, expected 0.4243",
             r.eta_avg
         );
+        // The force, which the whole wetted face carries and not the peak alone.
+        assert!((cf / 14.139 - 1.0).abs() < 0.10, "force {cf:.2}, expected 14.139");
     }
 }
 
@@ -918,17 +921,17 @@ fn wedge_drop_test_force() {
             std::fs::write(format!("{dir}/wedge_drop_n{n}.csv"), f).unwrap();
         }
         assert!(r.mass_error.abs() < 1e-9);
-        // Status "partial" (README): in the impact phase the 2D computation stays about 25 % above
+        // Status "partial" (README): in the impact phase the 2D computation stays 14 to 21 % above
         // the force measured on the 3D model, and before the flow leaves the knuckle it rises to
-        // twice the measured peak (open item). These gates hold the present level and the
+        // 1.7 to 1.8 times the measured peak (open item). These gates hold the present level and the
         // timing, so a change that moves the result is seen.
         if t_end >= 0.02 {
             assert!(
-                (1.15..1.40).contains(&c.impact_ratio),
-                "impact phase at {:.3} x the measurement (was 1.23-1.28)",
+                (1.05..1.30).contains(&c.impact_ratio),
+                "impact phase at {:.3} x the measurement (was 1.14, 1.19 and 1.21 on 30, 45 and 60 cells)",
                 c.impact_ratio
             );
-            assert!(c.peak < 1.3, "peak force {:+.1} % off the drop test", 100.0 * c.peak);
+            assert!(c.peak < 1.0, "peak force {:+.1} % off the drop test", 100.0 * c.peak);
             assert!(c.shift.abs() < 1.5e-3, "peak {:+.2} ms off", 1e3 * c.shift);
         }
     }
@@ -1146,9 +1149,9 @@ fn taltech_wedge_sections() {
             // Status "partial" (README): next to the keel the 2D section matches the measured
             // peak; farther out it is too high, as the water escapes along the 1.5 m long wedge
             // in the test. The gates hold today's level on 40 cells for the sensor nearest the
-            // keel (P1 0.84, P5 1.08), so a change is noticed.
+            // keel (P1 0.81, P5 0.97), so a change is noticed.
             if n == 40 && name == "m1_H100" {
-                let band = if sec == 0 { 0.74..0.94 } else { 0.98..1.18 };
+                let band = if sec == 0 { 0.71..0.91 } else { 0.87..1.07 };
                 assert!(
                     band.contains(&ratios[0]),
                     "P{} at {:.2} x the measured peak",
@@ -1197,20 +1200,22 @@ fn taltech_strip_force() {
         forces.push(r.history.iter().map(|h| (h.0, h.3)).collect::<Vec<_>>());
     }
     let mut out = String::from("t,force_20,force_25,force_30,total\n");
-    let mut peak = (0.0, 0.0);
+    let mut whole = Vec::new();
     for &(t, f25) in &forces[1] {
         let f20 = interp(&forces[0], t);
         let f30 = interp(&forces[2], t);
         let total = 1.5 / 6.0 * (f20 + 4.0 * f25 + f30);
-        if t > 1e-3 && total > peak.1 {
-            peak = (t, total);
-        }
+        whole.push((t, total));
         out.push_str(&format!("{t:.6},{f20:.1},{f25:.1},{f30:.1},{total:.1}\n"));
     }
+    // of the 0.25 and 1 ms running means: a single step's force carries the noise of the cells
+    let peak = [1.25e-4, 5e-4].map(|h| running_mean(&whole, h).into_iter().filter(|q| q.0 > 1e-3).fold((0.0, f64::MIN), |a, b| if b.1 > a.1 { b } else { a }));
     println!(
-        "taltech {name} strip force, {n} cells: peak {:.0} N at {:.1} ms",
-        peak.1,
-        1e3 * peak.0
+        "taltech {name} strip force, {n} cells: peak {:.0} N at {:.1} ms (0.25 ms mean), {:.0} N at {:.1} ms (1 ms mean)",
+        peak[0].1,
+        1e3 * peak[0].0,
+        peak[1].1,
+        1e3 * peak[1].0
     );
     if let Ok(dir) = std::env::var("VOF_WRITE") {
         std::fs::create_dir_all(&dir).unwrap();

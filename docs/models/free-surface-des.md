@@ -135,8 +135,8 @@ Status *partial*. Each benchmark case below has a quick run on a closed-box test
 `vof-interface-damping-stratified` (Fabre, Masbernat & Suzanne 1987).
 
 **`vof-dam-break-scale-resolving`** (Martin & Moyce 1952, Tables 2 and 6; status *partial*; `fv/tests/vof_dam_break_scale.rs`, quick tier 50 s, all eight runs 2 minutes) is the dam break of the laminar case `vof-dam-break` with SST-DES, SST-DDES, SST-IDDES, LES (WALE, Smagorinsky), SST-SAS and
-SST-IDDES with interface damping (B = 10 and 10000) switched on, 16 cells per column width, one cell thick. The surge front is compared with the record as the laminar case does (time shifted to pass Z = 1.44 at T = 1.19): the largest error is 4.13 % without a model and 4.43 to 4.91 % with
-one, the residual column height at the wall deviates by 0.022 to 0.035 of the initial height (0.035 without), the eddy viscosity in the water reaches 27 to 67 times the water's, the water volume is kept to 1e-14. The front moves by 0.3 to 0.8 points between the laminar run and any model: the test is
+SST-IDDES with interface damping (B = 10 and 10000) switched on, 16 cells per column width, one cell thick. The surge front is compared with the record as the laminar case does (time shifted to pass Z = 1.44 at T = 1.19): the largest error is 4.11 % without a model and 4.75 to 4.86 % with
+one, the residual column height at the wall deviates by 0.022 to 0.036 of the initial height (0.036 without), the eddy viscosity in the water reaches 27 to 69 times the water's, the water volume is kept to 1e-14. The front moves by 0.6 to 0.8 points between the laminar run and any model: the test is
 not sensitive to the model (a wrong eddy viscosity would pass), and the mesh has no third direction for an LES. It checks the coupling with the interface and the wall treatment against a measurement.
 
 **`vof-standing-wave-viscous-decay`** (exact: Lamb 1932 art. 349, Chandrasekhar 1961 sec. 92, Prosperetti 1976, 1981; status *partial*) is built and run

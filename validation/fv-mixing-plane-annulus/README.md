@@ -12,7 +12,8 @@ fan, compressor and turbine stages whose rows have different blade counts. The e
 not change a flow that is already uniform round the circumference, must pass every band's mass
 (and with mass averaging its angular momentum, turbulence and scalars) to round-off, also
 between rows meshed as sectors of different pitch, and must make a non-uniform flow uniform
-round the circumference. A case set up with a mixing plane must run end to end, and a case
+round the circumference. Fluid that comes back through the plane must have taken its speed from the
+pressure behind it, or it grows without end. A case set up with a mixing plane must run end to end, and a case
 whose interface is glued must run exactly as before mixing planes existed.
 
 ## Reference
@@ -32,7 +33,12 @@ Plane Model", 2009):
   circumference each band's flow downstream is 5/7 of its flow upstream;
 * the mass average weighted by each face's outflow carries the band's fluxes of angular
   momentum r·u_θ, turbulence and scalars unchanged;
-* one value per band crosses, so the downstream flow is uniform round the circumference.
+* one value per band crosses, so the downstream flow is uniform round the circumference;
+* fluid that comes back in through the upstream side comes out of the band behind the plane, so by
+  Bernoulli's equation its faces have the band's pressure less u_n²/2, as at an open boundary where
+  the flow turns (C.-H. Bruneau and P. Fabrie, "Effective downstream boundary conditions for
+  incompressible Navier-Stokes equations", *International Journal for Numerical Methods in Fluids*
+  19(8), 693–705, 1994).
 
 No data files; reference.csv holds the exact values.
 
@@ -48,10 +54,15 @@ No data files; reference.csv holds the exact values.
   pressure, k, ω and a passive scalar varying with radius only; one exchange.
 * `rings-40x4-32x3-and-sectors-5-7`: 40 × 4 faces upstream, 32 × 3 downstream (3 bands after
   merging), and two sectors, 1/5 of the circumference upstream (8 × 3 faces) and 1/7
-  downstream (6 × 3); a flow varying round the circumference (axial speed, swirl, a little
-  radial flow, pressure, k, ω, scalar); one exchange.
+  downstream (6 × 3), with straight sides and with sides that lean (the casing turned by 0.2 rad
+  against the hub upstream and by −0.4 rad downstream); a flow varying round the circumference
+  (axial speed, swirl, a little radial flow, pressure, k, ω, scalar); one exchange. A whole ring
+  whose casing is uneven by 3 % must count as a whole ring.
 * `rings-40x4-32x3-uneven`: the same rings and flow; the band averages, the uniformity of the
   downstream side and the band fluxes after one exchange.
+* `rings-24x4-20x4-jet`: 24 × 4 faces upstream, 20 × 4 downstream; laminar, ν = 0.01 m²/s; 3 m/s
+  through the part of the inlet where x > 0.8 m and 0.02 m/s through the rest. The jet draws along the
+  fluid beside it, and more comes in through the plane, at up to 0.14 m/s; 200 outer iterations.
 * `stage-24x4-20x4`: a case (`fv/tests/mixing_plane.rs`, `case()`): ρ = 1000 kg/m³,
   μ = 100 Pa·s, laminar, steady; rotating zone *Rotor* (frozen rotor, 30 rpm about z) holding the
   upstream block, its hub turning with it; interface *Stage* of kind mixing plane between
@@ -70,13 +81,14 @@ No data files; reference.csv holds the exact values.
 | rings-24x4-24x4 | downstream face values against the upstream values at their radius | equal | to 1e-12 (relative) |
 | rings-24x4-24x4 | mixing loss, mass imbalance | 0 | below 1e-9 of the total pressure, below 1e-10 % |
 | rings-40x4-32x3 | each band's flow out against its flow in | equal | to 1e-13 |
-| sectors-5-7 | each band's flow downstream over upstream | 5/7 | to 1e-12 |
+| sectors-5-7 | each band's flow downstream over upstream, with straight sides between the passages and with sides that lean | 5/7 | to 1e-12 |
 | uneven | variation round each downstream band | 0 | below 1e-12 |
 | uneven | band fluxes of mass, scalar, angular momentum, k | equal on both sides | to 1e-12 |
+| jet | pressure on the faces that fluid comes back through | the band's less u_n²/2 | to 1e-5 m²/s² (0.010 at the fastest) |
 | stage-24x4-20x4 | mass imbalance after 30 iterations; mass flow | 0; ρ U A | below 0.01 %; within 2 % |
 | glued-16x2 | face fluxes, pressure and axial velocity after 5 iterations | as before | bit for bit |
 
-All runs pass (`cargo test -p fluidcraft-fv --profile fast --test mixing_plane`: 7 tests, about
+All runs pass (`cargo test -p fluidcraft-fv --profile fast --test mixing_plane`: 8 tests, about
 0.3 s).
 
 ## Tolerances
@@ -89,12 +101,12 @@ against ρ U A to 2 % (the polygonal rings' area differs from π (r2² − r1²)
 The status is verified: the exact results of the exchange are met to round-off on every mesh, so
 there is no order to observe. These are checks of the exchange and of the case wiring, not of a
 turbomachine:
-see `fv-utrc-turbine-stage` and the mixing-plane variants of `fv-centrifugal-pump` and
-`fv-stirred-tank-rushton` for stages against measurements. A stage of two sectors closed by
-rotational periodic pairs is not yet run end to end (the pitch ratio itself is checked here).
+`fv-utrc-turbine-stage` holds three rows, sectors closed by rotational periodic pairs, to
+measurements, and the mixing-plane variants of `fv-centrifugal-pump` and `fv-stirred-tank-rushton`
+are not run yet. The pitch ratio itself is checked here, also between passages whose sides lean.
 
 ## How to run
-`cargo xtask validate fv-mixing-plane-annulus` (quick tier: the five runs, seconds), or
+`cargo xtask validate fv-mixing-plane-annulus` (quick tier: the six runs, seconds), or
 `cargo test -p fluidcraft-fv --profile fast --test mixing_plane`.
 
 ## Sources (clean-room)
@@ -104,4 +116,7 @@ rotational periodic pairs is not yet run end to end (the pitch ratio itself is c
   Turbomachinery* 128(1), 120–129, 2006.
 * ANSYS Fluent 12.0 Theory Guide, section 2.3.2, "The Mixing Plane Model", ANSYS Inc., 2009:
   concepts only.
+* C.-H. Bruneau and P. Fabrie, "Effective downstream boundary conditions for incompressible
+  Navier-Stokes equations", *International Journal for Numerical Methods in Fluids* 19(8), 693–705,
+  1994.
 * docs/models/mixing-plane.md.

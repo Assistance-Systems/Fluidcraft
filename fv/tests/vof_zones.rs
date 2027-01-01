@@ -82,9 +82,15 @@ fn a_porous_slab_in_a_channel_of_water_takes_the_single_phase_pressure_drop() {
     // the pressure itself drops by it across the slab (slip walls: nothing else takes any)
     let p = run.fields().cell_values(0, "Pressure").unwrap().to_vec();
     let m = &run.solver.m;
-    let drop = mean_over(m, &p, 0.1, 0.2, |_| true) - mean_over(m, &p, 0.8, 0.9, |_| true);
+    // (close to it: nearer the inlet a little of the start is still on its way through)
+    let drop = mean_over(m, &p, 0.2, 0.24, |_| true) - mean_over(m, &p, 0.8, 0.9, |_| true);
     println!("porous slab full of water: {notes:?}; pressure drop across it {drop:.4} Pa");
     assert!((drop - 20.0).abs() < 0.2, "pressure drop across the slab {drop} Pa");
+    // the water keeps the speed it comes in with: the cells beside the inlet were 8 % off it
+    let slowest = run.solver.u[0].cells.iter().copied().fold(f64::INFINITY, f64::min);
+    let fastest = run.solver.u[0].cells.iter().copied().fold(0.0, f64::max);
+    println!("speed along the channel from {slowest:.4} to {fastest:.4} m/s, 1 comes in");
+    assert!(slowest > 0.997 && fastest < 1.003, "{slowest} to {fastest} m/s");
     // the zone's resistance is a field for scenes: 2·10⁻² 1/s (Darcy) + 0.02 1/s (Forchheimer)
     let names: Vec<String> = run.fields().names(0).into_iter().map(|f| f.name).collect();
     assert!(names.iter().any(|n| n == "Zone resistance"), "{names:?}");

@@ -24,7 +24,7 @@ viscous model, with its *Curvature Correction Coefficient* (C_scale).
 
 It costs little: the rate at which the strain changes along the streamlines, one more pass over
 the faces per iteration. It is a setting of the physics, off by default, for k-ω SST (also with the transition model), Spalart–Allmaras and
-DES on top of either, on the pressure-based finite-volume solver.
+DES on top of either, on the pressure-based finite-volume solver and on the free-surface solver.
 
 ## How it works
 
@@ -68,8 +68,8 @@ f_r1 = 1 and the model is the one calibrated.
 
 Select the physics (or its *Turbulence* model node). Under the turbulence model, tick
 *Curvature correction*; it is offered for k-ω SST, SST with the transition model,
-Spalart–Allmaras and DES, and greyed out (with the reason on hover) for the free-surface and the
-density-based solvers. While it is on, *Curvature correction strength* shows C_scale, *Auto* at
+Spalart–Allmaras and DES, and greyed out (with the reason on hover) for the two-fluid solver and
+for a compressible gas. While it is on, *Curvature correction strength* shows C_scale, *Auto* at
 1; type another value to set it (shown as *set by you*), *Reset* hands it back. Hover a label
 for the STAR-CCM+ and Fluent names.
 
@@ -109,14 +109,17 @@ curvature_correction = {}                # on, automatic strength 1
 | Rule | Severity | When |
 |---|---|---|
 | `physics.curvature_correction_scale` | error | a strength that is not a number above zero (fix: the published strength 1) |
-| `physics.curvature_correction_unused` | warning | the correction is on, but the run would go without it: another turbulence model, the free-surface or the density-based solver (fix: switch it off) |
+| `physics.curvature_correction_unused` | warning | the correction is on, but the run would go without it: another turbulence model, the two-fluid solver or a compressible gas (fix: switch it off) |
 | `bp.physics.curvature_correction` | advice | something in the setup turns the flow (a rotating zone, a wall that turns on its own, a propeller disk with torque, a rotational periodic pair) and SST, Spalart–Allmaras or DES runs without the correction (fix: switch it on). Sources: Spalart & Shur (1997); Shur et al. (2000); Smirnov & Menter (2009) |
 
 ## Limitations
 
-* Only the pressure-based finite-volume solver with one fluid applies it. The free-surface
-  (VOF) solver and the density-based solver run without it, and so do k-ε, k-ω (Wilcox), LES
-  and laminar runs (the check says so). The lattice Boltzmann method has no RANS models.
+* The pressure-based finite-volume solver with one fluid and the free-surface (VOF) solver apply
+  it, both on the processor: a run with the correction does not go to the graphics card. The
+  density-based and the two-fluid solver run without it, and so do k-ε, k-ω (Wilcox), LES and
+  laminar runs (the check says so). The lattice Boltzmann method has no RANS models.
+* Under a free surface the factor comes from the one velocity that water and air share. At the
+  surface it feels the strain between the two, whatever the water does: judge it in the water.
 * The advisor sees only what the setup says turns the flow. A curved duct, a U-bend or a
   cyclone fed through a tangential inlet does not show in the setup: switch the correction on
   yourself for those.
@@ -131,15 +134,14 @@ curvature_correction = {}                # on, automatic strength 1
   frame rotation included. Without the correction that alone makes it respond to the rotation,
   in a rotating channel the wrong way round (more eddy viscosity on the stable side); the
   correction outweighs it.
-* A restarted transient run has no strain rate of the previous step: its first step after the
-  restart takes the convective part of DS/Dt alone.
+* A restart file of 0.13.0 or before does not hold the strain rate of the previous step: a
+  transient run that goes on from one takes the convective part of DS/Dt alone in its first step.
 * The measured rotors that are run as sectors
   ([VALIDATION.md](../../VALIDATION.md#rotating-parts-with-the-curvature-correction)) are runs with
   0.13.0, which took the strain rate across a rotational periodic pair as it stands in the other cell.
   DS/Dt and the factor were wrong in the row of cells beside each side. It is turned by the pair's
   angle now, and on those rotors that moved nothing by more than 0.5 %.
-* Free-surface and multiphase rotating machinery (pumps with cavitation, stirred tanks with a
-  free surface) are not covered.
+* Multiphase rotating machinery (pumps with cavitation) is not covered.
 
 ## Validation
 
@@ -153,14 +155,21 @@ curvature_correction = {}                # on, automatic strength 1
   as the wall that turns); `cargo test -p fluidcraft-case curvature`;
   `cargo test -p fluidcraft-advisor curvature`; `cargo test --profile fast -p fluidcraft-api
   --test curvature` (the advisor's suggestion and its fix, the commands, a run with the factor
-  field, the case check's fix, the glossary).
+  field, the case check's fix, the glossary). With a free surface: `cargo test --profile fast -p
+  fluidcraft-fv --test vof_case_turbulence --test vof_rotation --test vof_turbulence -- curvature
+  redone` (the case's correction is the run's, the factor is the same in a frame that turns, a step
+  that is taken again gives the same).
 * Measured rotors, k-ω SST without and with it on the same grids
   ([VALIDATION.md](../../VALIDATION.md#rotating-parts-with-the-curvature-correction)): an axial
-  fan's pressure rise (`fv-fan-fan01`) comes from 7 to 2 % over the measurement at its design flow
-  on 120 000 cells, and from 9 to 1 % on 355 000, and hardly moves from 1.49 m³/s up; the power
-  number of a stirred tank's thin blades (`fv-stirred-tank-rushton`) comes from 15 to 13 % under
-  it. The torque of a disk in a casing, the thrust and torque of a ship propeller and the power
-  and thrust of a wind turbine move by 1 % of the measurement or less.
+  fan's pressure rise (`fv-fan-fan01`) comes from 8 to 3 % over the measurement at its design flow
+  on 120 000 cells, and from 5 % over it to 3 % under it on 355 000, and hardly moves from 1.49 m³/s
+  up; the power number of a stirred tank's thin blades (`fv-stirred-tank-rushton`) comes from 15 to
+  13 % under it. The torque of a disk in a casing, the thrust and torque of a ship propeller and the
+  power and thrust of a wind turbine move by 1 % of the measurement or less.
+* A tank without baffles (`vof-stirred-tank-vortex`), whose water turns fast in the middle and slowly
+  outside: without the correction the turbine takes 2.4 times the measured power, with it the tank takes
+  up 4 to 11 % too much and the vortex in the middle is up to a fifth too deep
+  ([VALIDATION.md](../../VALIDATION.md#rotating-parts-a-tank-without-baffles)).
 * Not validated yet (set-ups and references recorded): `fv-rotating-channel` (Kristoffersen &
   Andersson 1993; Johnston, Halleen & Lezius 1972), `fv-u-bend` (Monson, Seegmiller &
   McConnaughey 1990).

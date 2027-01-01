@@ -8,9 +8,17 @@
 //! * A closed annular tank turning as a solid body takes the paraboloid surface
 //!   h(r) = h₀ + Ω² r²/(2g), with the whole tank a frozen rotor and with its inner ring a sliding
 //!   mesh (the surface crossing the sliding interface), on a tiny mesh.
+//! * The same tank full of water, with its inner ring a sliding mesh, turns as one body from the first step on, with the
+//!   pressure rising outwards by ρ Ω² r. (The solver used to make the fluxes of the last step divergence free on the turned
+//!   mesh first, and that left the pressure of the turning ring nothing to do.)
 //! * Through the sliding interface every fluid's volume is conserved to round-off and α stays
 //!   bounded.
+//! * A box full of water that turns with its whole mesh takes the water with it, and the tank that turns with its whole
+//!   mesh has the paraboloid surface too. (The flux of the step before the last used to stay on the old faces, and the
+//!   water left the walls behind.)
+//! * Still water stays still in a frame that turns, with and without the momentum predictor.
 //! * A rotating zone at rest (0 rpm) gives bit for bit the run without it, built from the case.
+//! * The curvature correction of the turbulence is the same in a frame that turns and in one at rest.
 #![allow(clippy::needless_range_loop)]
 
 mod golden;
@@ -44,8 +52,11 @@ fn hash(values: &[&[f64]]) -> u64 {
 }
 
 /// The hash of the sloshing tank after 20 steps, taken before rotating zones existed, on the reference
-/// machine's floating point (see `golden/mod.rs`).
-const GOLDEN_SLOSH: u64 = 0x0ae2_f572_3e32_a237;
+/// machine's floating point (see `golden/mod.rs`). Taken again on 2026-12-30 (it was 0x0ae2_f572_3e32_a237),
+/// when a cell beside a wall took the part of its velocity that goes across the wall from the fluxes
+/// (`vof_walls.rs`): the velocities moved by 1 % of themselves (3.7e-4 of 3.6e-2 m/s, root mean squares), all
+/// of it across the walls in the cells beside them, and the fraction of water by 2e-6 at most.
+const GOLDEN_SLOSH: u64 = 0xed85_ab52_f0af_d550;
 
 /// The hash of the sloshing box tank after 20 steps.
 fn sloshing_tank() -> u64 {
@@ -84,7 +95,6 @@ const R1: f64 = 0.04;
 const RM: f64 = 0.07;
 const R2: f64 = 0.1;
 const H: f64 = 0.08;
-const NZ: usize = 8;
 /// Water up to this height at rest.
 const DEPTH: f64 = 0.04;
 /// Rate of turn, rad/s, and gravity, m/s².
@@ -92,9 +102,9 @@ const OMEGA: f64 = 9.0;
 const G: f64 = 9.81;
 
 /// The tank meshed in `rings` (inner radius, outer radius, cells across, cells round), each
-/// ring NZ cells high; neighbouring rings touch without sharing points, the inner one's surface
+/// ring `nz` cells high; neighbouring rings touch without sharing points, the inner one's surface
 /// there is patch "rotor_out", the outer one's "stator_in".
-fn tank(rings: &[(f64, f64, usize, usize)]) -> PolyMesh {
+fn tank(rings: &[(f64, f64, usize, usize)], nz: usize) -> PolyMesh {
     let mut points = Vec::new();
     let mut cells = Vec::new();
     let mut first = Vec::new();
@@ -102,15 +112,15 @@ fn tank(rings: &[(f64, f64, usize, usize)]) -> PolyMesh {
         let base = points.len();
         first.push(base);
         let id = |i: usize, j: usize, k: usize| base + i + (nr + 1) * (j % nt + nt * k);
-        for k in 0..=NZ {
+        for k in 0..=nz {
             for j in 0..nt {
                 for i in 0..=nr {
                     let (r, t) = (r0 + (r1 - r0) * i as f64 / nr as f64, std::f64::consts::TAU * j as f64 / nt as f64);
-                    points.push([r * t.cos(), r * t.sin(), H * k as f64 / NZ as f64]);
+                    points.push([r * t.cos(), r * t.sin(), H * k as f64 / nz as f64]);
                 }
             }
         }
-        for k in 0..NZ {
+        for k in 0..nz {
             for j in 0..nt {
                 for i in 0..nr {
                     let c =
@@ -223,7 +233,7 @@ fn spin_up(s: &TwoPhase) -> f64 {
 
 #[test]
 fn a_tank_turning_as_a_frozen_rotor_takes_the_paraboloid_surface() {
-    let mut s = start(tank(&[(R1, R2, 4, 24)]));
+    let mut s = start(tank(&[(R1, R2, 4, 24)], 8));
     let n = s.m.n_cells();
     let nb = s.m.mesh.n_faces() - s.m.n_internal();
     // the whole tank is the zone, and all its walls turn with it
@@ -246,9 +256,100 @@ fn a_tank_turning_as_a_frozen_rotor_takes_the_paraboloid_surface() {
     assert!(((s.water_volume() - v0) / v0).abs() < 1e-12);
 }
 
-/// The tank in two rings, the inner one a sliding mesh joined to the outer one at r = RM.
-fn sliding_tank() -> (TwoPhase, SlidingMesh, Vec<bool>) {
-    let base = tank(&[(R1, RM, 2, 16), (RM, R2, 2, 20)]);
+/// The mesh points `start` turned by the angle `a` about the z axis.
+fn turned(start: &[[f64; 3]], a: f64) -> Vec<[f64; 3]> {
+    let (s, c) = a.sin_cos();
+    start.iter().map(|x| [c * x[0] - s * x[1], s * x[0] + c * x[1], x[2]]).collect()
+}
+
+/// A square box full of water that turns about its middle, and the whole mesh with it. Its walls push the water round, and
+/// nothing moves inside it.
+#[test]
+fn a_full_box_that_turns_with_its_whole_mesh_takes_the_water_with_it() {
+    let (omega, dt) = (5.0, 5e-3);
+    let mut mesh = BlockMesh::new_2d(16, 16, [-0.5; 2], [0.5; 2], 0.1);
+    for side in 0..4 {
+        mesh = mesh.side(side, "walls", PatchKind::Wall);
+    }
+    let phases = Phases { rho_water: 1000.0, rho_air: 1.0, mu_water: 1e-6, mu_air: 1e-9 };
+    let mut s =
+        TwoPhase::new(FvMesh::new(mesh.build().unwrap()), &[("walls", FreeSurfaceBc::Wall([0.0; 3]))], Settings { phases, gravity: [0.0; 3], ..Default::default() }).unwrap();
+    let speed = |x: [f64; 3]| [-omega * x[1], omega * x[0], 0.0];
+    s.set_water(|_| true);
+    s.set_wall_speed(|_, x| Some(speed(x)));
+    s.set_velocity(speed);
+    let start = s.m.mesh.points().to_vec();
+    let (mut off, mut alpha) = (0.0f64, 0.0f64);
+    for step in 1..=40 {
+        s.move_mesh(turned(&start, omega * dt * step as f64), dt);
+        s.set_wall_speed(|_, x| Some(speed(x)));
+        s.step(dt);
+        for (c, x) in s.m.mesh.cell_centres().iter().enumerate() {
+            let v = speed(*x);
+            off = off.max((s.u[0].cells[c] - v[0]).hypot(s.u[1].cells[c] - v[1]));
+            alpha = alpha.max((s.alpha.cells[c] - 1.0).abs());
+        }
+    }
+    println!("a full box that turns by {:.0}° with its whole mesh: the water at most {off:.4} m/s off the box, α at most {alpha:.1e} off 1", (40.0 * omega * dt).to_degrees());
+    assert!(off < 0.005, "the water is {off} m/s off the box, whose corners move at {:.1} m/s", omega * 0.5f64.sqrt());
+    assert!(alpha < 1e-9, "α is {alpha} off 1");
+}
+
+/// The tank whose whole mesh turns. The surface is further off than in the frame that turns with it (1.5 % of its rise):
+/// the pressure has to turn the water beside the surface in every step, and there it is not as exact as the frame's own
+/// force. The viscous stress is taken whole, or the surface of so thick a liquid drives it round 2 % too fast.
+#[test]
+fn a_tank_that_turns_with_its_whole_mesh_takes_the_paraboloid_surface() {
+    let mut s = start(tank(&[(R1, R2, 4, 24)], 8));
+    s.settings.full_viscous_stress = true;
+    let (v0, points) = (s.water_volume(), s.m.mesh.points().to_vec());
+    let dt = 5e-3;
+    for step in 1..=100 {
+        s.move_mesh(turned(&points, OMEGA * dt * step as f64), dt);
+        s.set_wall_speed(|_, x| Some(spin().velocity(x)));
+        let r = s.step(dt);
+        assert!(r.max_speed.is_finite());
+    }
+    let (worst, rings) = paraboloid_error(&s, &[R1, 0.055, 0.07, 0.085, R2]);
+    let l = spin_up(&s);
+    println!(
+        "the whole mesh turned by {:.0}°: water heights against the paraboloid {rings:?}, worst {worst:.4} of the rise, angular momentum of the liquid {l:.4} of the solid body's",
+        (OMEGA * 0.5).to_degrees()
+    );
+    assert!(worst < 0.04, "{worst}: {rings:?}");
+    assert!((l - 1.0).abs() < 0.004, "{l}");
+    assert!(((s.water_volume() - v0) / v0).abs() < 1e-12);
+}
+
+/// Still water in a tank at rest, with a frame that turns laid over all of it: the frame's centrifugal and
+/// Coriolis forces cancel, face by face, so nothing starts to move. The momentum predictor had the first of
+/// them alone, and the water ran at 3 % of the rim's speed.
+#[test]
+fn still_water_stays_still_in_a_frame_that_turns() {
+    for momentum_predictor in [false, true] {
+        for outer_iterations in [1, 2] {
+            let mesh = tank(&[(R1, R2, 4, 24)], 8);
+            let names: Vec<String> = mesh.patches().iter().map(|p| p.name.clone()).collect();
+            let bcs: Vec<(&str, FreeSurfaceBc)> = names.iter().map(|n| (n.as_str(), FreeSurfaceBc::Wall([0.0; 3]))).collect();
+            let st = Settings { momentum_predictor, outer_iterations, ..settings() };
+            let mut s = TwoPhase::new(FvMesh::new(mesh), &bcs, st).unwrap();
+            s.set_water(|x| x[2] < DEPTH);
+            let (n, nb) = (s.m.n_cells(), s.m.mesh.n_faces() - s.m.n_internal());
+            s.rotation = Some(VofRotation::frozen(&s.m, vec![("Tank".into(), spin(), (0..n).collect(), vec![false; nb])]));
+            let mut most = 0.0f64;
+            for _ in 0..20 {
+                most = most.max(s.step(5e-3).max_speed);
+            }
+            println!("predictor {momentum_predictor}, {outer_iterations} outer iterations: the fastest cell at {most:.1e} m/s of the rim's {:.2}", OMEGA * R2);
+            assert!(most < 1e-9 * OMEGA * R2, "predictor {momentum_predictor}, {outer_iterations} outer iterations: {most:.2e} m/s in still water");
+        }
+    }
+}
+
+/// The tank in two rings, the inner one a sliding mesh joined to the outer one at r = RM: `across` cells across each,
+/// eight and ten times as many round them, four times as many high.
+fn sliding_tank(across: usize) -> (TwoPhase, SlidingMesh, Vec<bool>) {
+    let base = tank(&[(R1, RM, across, 8 * across), (RM, R2, across, 10 * across)], 4 * across);
     let zone = region_of(&base, "inner");
     let spec = InterfaceSpec { name: "gap".into(), side_a: vec!["rotor_out".into()], side_b: vec!["stator_in".into()] };
     let (sliding, glued) = SlidingMesh::new(base, &zone, [0.0; 3], [0.0, 0.0, 1.0], OMEGA, vec![spec]).unwrap();
@@ -271,11 +372,48 @@ fn walls(_patch: usize, x: [f64; 3], _on_zone: bool) -> [f64; 3] {
     spin().velocity(x)
 }
 
+/// Water that turns with its tank as one body goes on doing so, though the inner ring of cells turns with it and the outer
+/// one stands still. The ring that turned had 6 % of its pressure in the first step, never more than two thirds of it, and
+/// its water moved outwards at 0.07 m/s.
+#[test]
+fn a_full_tank_with_a_sliding_inner_ring_turns_as_one_body() {
+    let across = 4;
+    let (mut s, mut mesh, inside) = sliding_tank(across);
+    s.set_water(|_| true);
+    s.reset_mass_monitor();
+    let dt = 1.5e-3;
+    for step in 0..40 {
+        sliding::advance(&mut mesh, &mut s, dt, &inside, &walls).unwrap();
+        s.step(dt);
+        if ![0, 39].contains(&step) {
+            continue;
+        }
+        // each ring of cells: r², the pressure, the speed round the axis over Ω r, the speed outwards, all as means
+        let (cc, vol) = (s.m.mesh.cell_centres(), s.m.mesh.cell_volumes());
+        let mut rings = vec![[0.0f64; 5]; 2 * across];
+        for (c, x) in cc.iter().enumerate() {
+            let r = x[0].hypot(x[1]);
+            let u = [0, 1].map(|i| s.u[i].cells[c]);
+            let ring = &mut rings[((r - R1) / (R2 - R1) * (2 * across) as f64 + 0.1) as usize];
+            for (sum, y) in ring.iter_mut().zip([1.0, r * r, s.p_rgh.cells[c], (x[0] * u[1] - x[1] * u[0]) / (OMEGA * r * r), (x[0] * u[0] + x[1] * u[1]) / r]) {
+                *sum += vol[c] * y;
+            }
+        }
+        let mean = |i: usize| (0..2 * across).map(|k| rings[k][i] / rings[k][0]).collect::<Vec<f64>>();
+        let (r2, p, round, outwards) = (mean(1), mean(2), mean(3), mean(4));
+        let rise: Vec<f64> = (1..2 * across).map(|k| (p[k] - p[k - 1]) / (500.0 * OMEGA * OMEGA * (r2[k] - r2[k - 1]))).collect();
+        println!("full tank with a sliding ring, step {}: the pressure's rise from ring to ring over the exact {rise:.3?}, speed round the axis {round:.4?}, outwards {outwards:.4?} m/s", step + 1);
+        assert!(rise.iter().all(|x| (x - 1.0).abs() < 0.03), "step {step}: the pressure rises by {rise:?} of the exact");
+        assert!(round.iter().all(|x| (x - 1.0).abs() < 0.002), "step {step}: the water turns at {round:?} of the tank's rate");
+        assert!(outwards.iter().all(|x| x.abs() < 0.002), "step {step}: the water moves outwards at {outwards:?} m/s");
+    }
+}
+
 #[test]
 fn a_tank_with_a_sliding_inner_ring_takes_the_paraboloid_surface() {
-    let (mut s, mut mesh, inside) = sliding_tank();
-    let dt = 3e-3;
-    for _ in 0..100 {
+    let (mut s, mut mesh, inside) = sliding_tank(3);
+    let dt = 2e-3;
+    for _ in 0..225 {
         sliding::advance(&mut mesh, &mut s, dt, &inside, &walls).unwrap();
         let r = s.step(dt);
         assert!(r.max_speed.is_finite());
@@ -287,14 +425,12 @@ fn a_tank_with_a_sliding_inner_ring_takes_the_paraboloid_surface() {
         mesh.angle().to_degrees()
     );
     assert!(worst < 0.05, "{worst}: {rings:?}");
-    // here the fluid turns through the fixed outer ring, and the cells next to its wall miss
-    // part of the pressure gradient that turns it (see the module documentation)
-    assert!((l - 1.0).abs() < 0.06, "{l}");
+    assert!((l - 1.0).abs() < 0.006, "{l}");
 }
 
 #[test]
 fn every_fluid_crosses_the_sliding_interface_without_loss_and_alpha_stays_bounded() {
-    let (mut s, mut mesh, inside) = sliding_tank();
+    let (mut s, mut mesh, inside) = sliding_tank(2);
     let total: f64 = s.m.mesh.cell_volumes().iter().sum();
     let water0 = s.water_volume();
     let air0 = total - water0;
@@ -337,7 +473,12 @@ fn box_case(zones: serde_json::Value, floor: serde_json::Value) -> Setup {
 }
 
 fn box_mesh() -> PolyMesh {
-    BlockMesh::new([8, 6, 6], [0.0; 3], [0.2, 0.15, 0.15])
+    box_mesh_of([8, 6, 6])
+}
+
+/// [`box_mesh`] with `n` cells along x, y and z.
+fn box_mesh_of(n: [usize; 3]) -> PolyMesh {
+    BlockMesh::new(n, [0.0; 3], [0.2, 0.15, 0.15])
         .side(0, "walls", PatchKind::Wall)
         .side(1, "walls", PatchKind::Wall)
         .side(2, "walls", PatchKind::Wall)
@@ -372,6 +513,44 @@ fn a_rotating_zone_at_rest_gives_the_run_without_it_bit_for_bit() {
     let (with, some) = run(rotor(0.0));
     assert!(some, "the zone is built");
     assert_eq!(with, without, "{with:#018x} against {without:#018x}");
+}
+
+/// The curvature correction of the turbulence is the same whether the water is solved in a frame that turns or not: a frozen rotor laid
+/// over water that swirls round its axis moves the factor next to nothing, and far more if the correction is not told of the frame.
+#[test]
+fn the_curvature_correction_does_not_hang_on_the_frame() {
+    let factor = |rpm: f64, told: bool| {
+        let mut case = serde_json::to_value(box_case(rotor(rpm), serde_json::Value::Null)).unwrap();
+        case["physics"][0]["turbulence"] = json!("k_omega_sst");
+        // (weak enough to meet none of its limits, which hide what they cut off)
+        case["physics"][0]["curvature_correction"] = json!({"scale": 0.1});
+        let (mut r, _) = free_surface_run(&serde_json::from_value(case).unwrap(), "Tank", box_mesh_of([32, 24, 6])).unwrap();
+        if !told {
+            let c = r.solver.turbulence.as_mut().unwrap().curvature.as_mut().unwrap();
+            c.add_frame([0.0; 3], &(0..c.factor.len()).collect::<Vec<usize>>());
+        }
+        let off_axis = |x: [f64; 3]| [x[0] - 0.1, x[1] - 0.075];
+        r.solver.set_velocity(|x| {
+            let [a, b] = off_axis(x);
+            // (no motion at the walls, which would push back)
+            let turn = 10.0 * (1.0 - (a * a + b * b) / 0.07f64.powi(2)).max(0.0).powi(2);
+            [-turn * b, turn * a, 0.0]
+        });
+        r.solver.step(1e-5);
+        // two cells and more inside the zone
+        let cc = r.solver.m.mesh.cell_centres();
+        let inside = (0..cc.len()).filter(|&c| off_axis(cc[c])[0].hypot(off_axis(cc[c])[1]) < 0.03 && (cc[c][2] - 0.03).abs() < 0.01);
+        let f = &r.solver.turbulence.as_ref().unwrap().curvature.as_ref().unwrap().factor;
+        inside.map(|c| f[c]).collect::<Vec<f64>>()
+    };
+    let still = factor(0.0, true);
+    let moved = |f: Vec<f64>| still.iter().zip(&f).map(|(a, b)| (a - b).abs()).fold(0.0, f64::max);
+    let (turning, untold) = (moved(factor(300.0, true)), moved(factor(300.0, false)));
+    let range = still.iter().fold([f64::MAX, f64::MIN], |r, f| [r[0].min(*f), r[1].max(*f)]);
+    println!("{} cells, the factor from {:.3} to {:.3}: a frame that turns moves it by {turning:.4} at most, and by {untold:.4} untold", still.len(), range[0], range[1]);
+    assert!(still.len() > 50 && range[1] < 0.9, "the swirl damps the turbulence: {range:?}");
+    assert!(turning < 0.006, "a frame that turns moves the factor by {turning}");
+    assert!(untold > 0.05, "or the test shows nothing: {untold}");
 }
 
 #[test]

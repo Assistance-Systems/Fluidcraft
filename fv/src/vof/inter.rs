@@ -16,7 +16,8 @@
 //! p_rgh not at all, so the pressure equation sees only the dynamic part. Gravity enters as a
 //! face flux −(g·x_f) (∂ρ/∂n)_f |S| built with exactly the same face difference as the
 //! pressure Laplacian ("balanced force"): in water at rest the two cancel to round-off on any
-//! mesh, so a still tank stays still. Cell velocities are rebuilt from the same face forces.
+//! mesh, so a still tank stays still. Cell velocities are rebuilt from the same face forces, but for how fast the
+//! cells beside a wall go across it, which the fluxes say ([`walls`]).
 //!
 //! The transient Rhie–Chow correction (Choi 1999) keeps the face fluxes consistent with the
 //! previous step's fluxes, so results do not depend on the time-step size through the
@@ -52,7 +53,7 @@ use crate::ops::{self, Convection, TimeScheme};
 use crate::solve::{self, Controls};
 use crate::turbulence::{Inflow, Model, TurbBc, Turbulence, WallTreatment};
 use crate::{par, FvMesh, PatchKind, V3};
-use fluidcraft_mesh::geom::{dot, norm};
+use fluidcraft_mesh::geom::{dot, norm, sub};
 use fluidcraft_waves::WaveField;
 use rayon::prelude::*;
 use std::borrow::Cow;
@@ -64,6 +65,7 @@ mod hand_over;
 mod projection;
 mod remesh;
 mod stress;
+pub(crate) mod walls;
 
 use hand_over::HandOver;
 use projection::{Found, Projection};
@@ -371,6 +373,9 @@ pub struct TwoPhase {
     /// Whether the mesh moves ([`TwoPhase::move_mesh`]): the walls go with it, but for those that stay
     /// (`stays`), and nothing passes them.
     moves: bool,
+    /// Whether the faces have turned under the fluxes since the last step ([`TwoPhase::move_mesh`],
+    /// [`TwoPhase::replace_mesh`]).
+    turned: bool,
     /// Whether the step to come is done again from its start ([`TwoPhase::restore`]), and the potentials that
     /// made its fluxes divergence free the time before (overset).
     again: bool,
@@ -596,6 +601,7 @@ impl TwoPhase {
             previous: None,
             volume_before_move: None,
             moves: false,
+            turned: false,
             again: false,
             potentials: Found::new(),
             stays,
@@ -971,8 +977,7 @@ impl TwoPhase {
         put
     }
 
-    /// Make the face fluxes divergence free again after they were taken to other faces
-    /// ([`TwoPhase::replace_mesh`]) or made from the cells' velocities.
+    /// Make the face fluxes divergence free after they were made from the cells' velocities.
     pub fn correct_flux(&mut self) {
         let mut flux = std::mem::take(&mut self.flux);
         self.projection(Found::new()).apply(self, &mut flux);
@@ -1152,7 +1157,12 @@ impl TwoPhase {
     /// mesh (their velocity is the face velocity), the normal velocity on slip patches too.
     /// Cell values stay with their cells; the flux keeps its part that is not the cell
     /// velocities' (the transient Rhie–Chow correction) and its velocity part is rebuilt on the
-    /// moved faces.
+    /// moved faces. So does the flux of the earlier time level (BDF2), or the water of a mesh that
+    /// turns would be told to go another way than its velocity does.
+    ///
+    /// Where the faces turn, those fluxes no longer add up to nothing in a cell. The step then makes the
+    /// flux that carries α divergence free first, as after [`TwoPhase::replace_mesh`]. A mesh that is
+    /// pushed without turning keeps its fluxes as they were.
     pub fn move_mesh(&mut self, points: Vec<V3>, dt: f64) {
         let nf = self.m.mesh.n_faces();
         let swept: Vec<f64> = {
@@ -1173,6 +1183,8 @@ impl TwoPhase {
             self.u[2].cells.clone(),
         ];
         let before = self.face_flux(&uc);
+        let previous = self.previous.take();
+        let before_previous = previous.as_ref().map(|p| self.face_flux(&p.u));
         // Each cell keeps the pressure of the hydrostatic line through its own surface level
         // (from its α in its old place): p changes by −g ∫ρ dh from the old to the new centre
         // height, water below the level and air above. A pure cell keeps its p_rgh; a cut cell
@@ -1181,6 +1193,7 @@ impl TwoPhase {
         let col = self.columns();
         let gh_old = std::mem::take(&mut self.gh);
         self.volume_before_move = Some(self.m.mesh.cell_volumes().to_vec());
+        let faces_before = self.m.mesh.face_areas().to_vec();
         self.m.set_points(points);
         self.refresh_gravity_heights();
         let gm = norm(self.settings.gravity);
@@ -1201,6 +1214,13 @@ impl TwoPhase {
         // then: it is the old flux of the step that follows
         let after = self.face_flux(&uc);
         par::update(&mut self.flux, |f, x| x + (after[f] - before[f]));
+        if let (Some(mut p), Some(b)) = (previous, before_previous) {
+            let a = self.face_flux(&p.u);
+            par::update(&mut p.flux, |f, x| x + (a[f] - b[f]));
+            self.previous = Some(p);
+        }
+        let turned = |(now, was): (&V3, &V3)| norm(sub(*now, *was)) > SAME_FACE * norm(*was);
+        self.turned = self.m.mesh.face_areas().iter().zip(&faces_before).any(turned);
         let fc = self.m.mesh.face_centres().to_vec();
         let vel = |f: usize| [0, 1, 2].map(|i| (fc[f][i] - fc_old[f][i]) / dt);
         self.set_wall_speed(|f, _| Some(vel(f)));
@@ -2145,6 +2165,9 @@ impl TwoPhase {
         let ph = self.settings.phases;
         let nu_w = ph.mu_water / ph.rho_water;
         let mut t = Turbulence::new(&self.m, model, treatment, &bcs, inflow, nu_w)?;
+        // the model's equations are solved once in a time step: an under-relaxation left in would let through
+        // a part of the step's change only, and the turbulence would live more slowly than the flow
+        t.model.set_relaxation(1.0);
         t.refresh_wall(&self.m, &self.u, nu_w);
         self.turbulence = Some(t);
         Ok(())
@@ -2346,6 +2369,11 @@ impl TwoPhase {
             let held = c.frozen();
             let (own, nb) = (self.m.mesh.owner(), self.m.mesh.neighbour());
             par::update(&mut carried[..ni], |f, x| if held[own[f]] && held[nb[f]] { 0.0 } else { x });
+        }
+        // So is it where the faces have turned under the fluid, with a sliding zone or the whole mesh. The pressure of
+        // the step turns the fluid with them.
+        if std::mem::take(&mut self.turned) && projection.is_none() {
+            self.projection(Found::new()).apply(self, &mut carried);
         }
         self.potentials = projection.map_or_else(Found::new, |by| by.found);
         let rel = self.relative_to_faces(carried);
@@ -2684,7 +2712,15 @@ impl TwoPhase {
         // Where the cells slant: the net force of the last pressure, for what the lines between the centres
         // miss (`askew_force`). α does not change below, so how much a cell counts is made once.
         let alike = self.slanted().then(|| self.alike());
-        let mut net = alike.as_ref().map(|_| self.net_force(&phig, &r_auf, &seam));
+        // The forces the velocities start the step from: a predictor needs the Coriolis force of a frozen rotor's
+        // frame too, from the velocities as they stand, or it has the centrifugal force without what goes with it
+        // and throws still water outwards.
+        let coriolis = frame_terms.as_ref().filter(|_| st.momentum_predictor).and_then(|_| self.frame_coriolis_flux(&r_auf));
+        let started = match &coriolis {
+            Some(c) => Cow::Owned(par::map(nf, |f| phig[f] + c[f])),
+            None => Cow::Borrowed(&phig),
+        };
+        let mut net = alike.as_ref().map(|_| self.net_force(&started, &r_auf, &seam));
 
         // Momentum predictor: each velocity component from its own matrix, with the cell force
         // of the balanced face forces (gravity, the pressure of the last solve and the rest of
@@ -2698,7 +2734,7 @@ impl TwoPhase {
                 }
                 _ => {
                     let p_flux0 = ops::laplacian_flux(m, &r_auf, &self.p_rgh, None);
-                    self.reconstruct(&self.force_on_the_faces(&phig, &p_flux0, &r_auf, &seam))
+                    self.reconstruct(&self.force_on_the_faces(&started, &p_flux0, &r_auf, &seam))
                 }
             };
             let lambda = if last_outer { 1.0 } else { st.relax_u.clamp(1e-3, 1.0) };
@@ -2709,6 +2745,10 @@ impl TwoPhase {
                 par::update(&mut a.source, |c, x| {
                     x + vol[c] * fc[c][i] + (1.0 - lambda) / lambda * a.diag[c] * u0[c]
                 });
+                // the shift of the Coriolis force, from the same velocities as the force
+                if let (Some(r), Some(_), true) = (&self.rotation, &frame_terms, outer > 0) {
+                    r.shift_update(&self.u, &u_old, &self.rho, dt, i, &vol, &mut a.source);
+                }
                 par::update(&mut a.diag, |_, d| d / lambda);
                 let held_cells = frozen.as_ref();
                 // overset hole and fringe cells keep their prescribed values in the solve, so
@@ -2738,6 +2778,7 @@ impl TwoPhase {
         // Where no boundary gives the pressure, the first solved cell holds its level (overset: cell 0
         // may be interpolated).
         let c0 = frozen.as_ref().and_then(|fr| fr.iter().position(|f| !f)).unwrap_or(0);
+        let beside = self.beside_given_fluxes();
         for corr in 0..st.correctors {
             let mut hbya: [Vec<f64>; 3] = [vec![0.0; n], vec![0.0; n], vec![0.0; n]];
             for i in 0..self.dims {
@@ -2760,7 +2801,8 @@ impl TwoPhase {
                     h
                 });
                 // the Coriolis force's shift from the latest velocities, as the neighbours' terms
-                if let (Some(r), Some(_), true) = (&self.rotation, &frame_terms, corr > 0) {
+                let moved = corr > 0 || outer > 0 || st.momentum_predictor;
+                if let (Some(r), Some(_), true) = (&self.rotation, &frame_terms, moved) {
                     r.shift_update(&self.u, &u_old, &self.rho, dt, i, &vol, &mut h);
                 }
                 par::update(&mut h, |c, h| h / a.diag[c]);
@@ -2902,9 +2944,19 @@ impl TwoPhase {
                 let r = &r_a[i.min(each - 1)];
                 // Held cells keep their values (interpolated ones are set again below).
                 par::update(&mut self.u[i].cells, |c, x| if frozen.as_ref().is_none_or(|fr| !fr[c]) { hbya[i][c] + r[c] * fc[c][i] } else { x });
-                self.u[i].update_boundary(m, None);
             }
+            // Across a wall the fluxes say how fast the cell beside it goes (see `walls`), and that says with
+            // what force the wall holds it.
             latest_force = fc;
+            for (c, u) in self.led_by_the_fluxes(&beside, frozen.as_deref()) {
+                for i in 0..self.dims {
+                    self.u[i].cells[c] = u[i];
+                    latest_force[c][i] = (u[i] - hbya[i][c]) / r_a[i.min(each - 1)][c];
+                }
+            }
+            for u in &mut self.u[..self.dims] {
+                u.update_boundary(m, None);
+            }
         }
         if thick && last_outer {
             let (more, hit) = self.finish_friction(&mats, each, &latest_force, &remembered, c0, frozen.as_deref());
@@ -3082,6 +3134,10 @@ pub(crate) const ALIKE: [f64; 2] = [0.5, 0.9];
 /// How much of a column of cells must be air, and how much water, for the level of its surface to count
 /// in full (see [`TwoPhase::level_gravity_flux`]). A surface in the cell or the one above leaves far more.
 pub(crate) const CLEARLY_CUT: f64 = 0.05;
+
+/// A face that has turned (or changed its size) by a smaller share than this in a step lies as it did. A mesh that is
+/// only pushed gives back its faces to rounding, and an angle of 1e-7 between two steps moves α by some 1e-14.
+const SAME_FACE: f64 = 1e-7;
 
 fn height_axis(g: V3) -> V3 {
     let n = norm(g);

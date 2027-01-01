@@ -1,7 +1,8 @@
 case,metric,value,lo,hi,source
-# Rieger, F., Ditl, P. & Novák, V. (1979), Vortex depth in mixed unbaffled vessels, Chem. Eng. Sci. 34(3), 397-403: measured central vortex depths H_v
-# for several impeller types and their correlation in the Galileo and Froude numbers (Ga = d^3 g / nu^2, Fr = N^2 d / g) with the tank-to-impeller ratio D/d.
-# Still to be transcribed: the correlation's coefficient for the impeller type closest to the flat paddle and its exponents (equation number), and
-# the measured depths for D/d = 2 (table or figure number, how digitised).
-# Nagata, S. (1975), Mixing: Principles and Applications, Kodansha (Tokyo) and Wiley (New York), ch. 1: the surface profile of the Rankine
-# (forced inside r_c, free outside) vortex and Nagata's relation for r_c; still to be transcribed with page and equation numbers.
+# F. Scargiali, A. Busciglio, F. Grisafi, A. Tamburini, G. Micale and A. Brucato, "Power consumption in uncovered-unbaffled stirred tanks: influence of viscosity and flow regime", Ind. Eng. Chem. Res. 52(42), 14998-15005, 2013, doi:10.1021/ie402466w: the torque on the tank, which stood on a turntable without static friction. The fit N_P = 19.5 Re^-0.3 (Re = N D^2 / nu, as long as the vortex does not reach the blades) and the 0.93 measured at 400 rpm as quoted by L. Schembri and others, Chem. Eng. Sci. 302, 120824, 2025, https://iris.unipa.it/retrieve/c7387aca-9e40-4c3b-91db-9214087171e0/Schembri_CES_2025.pdf.
+200 rpm (Re 14 083),N_P,1.110,,,"the fit"
+300 rpm (Re 21 125),N_P,0.983,,,"the fit"
+400 rpm (Re 28 167),N_P,0.902,0.902,0.93,"the fit; 0.93 as measured"
+500 rpm (Re 35 208),N_P,0.843,,,"the fit"
+# F. Scargiali, A. Busciglio, F. Grisafi and A. Brucato, "Influence of viscosity on mass transfer performance of unbaffled stirred vessels", Chemical Engineering Transactions 32, 2013, doi:10.3303/CET1332248, https://www.aidic.it/cet/13/32/248.pdf: the speed at which the vortex was seen to reach the blades in water. The text has about 550 rpm. Table 1 has 400 rpm, which cannot be: the power there, 125 W/m3 with N_P 0.86, belongs to 527 rpm. A. Busciglio, G. Caputo and F. Scargiali (2013), Chem. Eng. Sci. 104, 868-880, have it between 500 and 600 rpm in the same tank.
+critical speed,rpm,550,500,600,"text; 527 from the power at it"

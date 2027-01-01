@@ -6,7 +6,7 @@
 //! (no turbulence at all); a mesh without a no-slip wall stays laminar and says so; any other
 //! model is refused, if the case check was skipped. With heat, a no-slip wall conducts with the
 //! eddy viscosity of the wall law (not the wall cell's), and the wall y+ output counts the wall
-//! faces the liquid wets only.
+//! faces the liquid wets only. The physics' curvature correction is the run's.
 //!
 //! The same box, 2 m × 1 m × 1 m with water to half its height and gravity along −z: an inlet
 //! on x− and another on y−, a calm-sea outlet on x+, a slip side on y+, the floor on z− and an
@@ -173,6 +173,48 @@ fn a_model_the_free_surface_solver_does_not_run_is_refused() {
         assert_eq!(e.node.as_ref().map(|n| n.0.as_str()), Some("physics/Flow"), "{t}");
         assert!(e.hint.as_deref().is_some_and(|h| h.contains("k-ω SST")), "{t}");
     }
+}
+
+/// The physics' curvature correction is the run's: its factor is a field of the run and stands in the report, a strength of the case scales it,
+/// and it changes the turbulence of water that turns. A model that has no such correction runs without it, as the case check says.
+#[test]
+fn the_physics_curvature_correction_is_the_runs() {
+    let turning = |model: &str, correction: Value| {
+        let extra = if correction.is_null() { json!({}) } else { json!({"curvature_correction": correction}) };
+        let (mut run, _) = free_surface_run(&box_setup(model, false, extra), "Tank", box_mesh()).unwrap();
+        // round the middle of the box, slower outside
+        run.solver.set_velocity(|x| {
+            let (a, b) = (x[0] - 1.0, x[1] - 0.5);
+            let turn = 2.0 / (1.0 + 4.0 * (a * a + b * b));
+            [-turn * b, turn * a, 0.0]
+        });
+        for _ in 0..4 {
+            step(&mut run, 0.01);
+        }
+        run
+    };
+    let factor = |run: &FreeSurfaceRun| {
+        let named = run.solver.names(0).iter().any(|f| f.name == "Curvature correction factor");
+        let told = run.report_lines().iter().any(|l| l.starts_with("curvature correction "));
+        let values = run.solver.cell_values(0, "Curvature correction factor").map(|v| v.into_owned());
+        assert_eq!((named, told), (values.is_some(), values.is_some()), "{:?}", run.report_lines());
+        values
+    };
+    let k = |run: &FreeSurfaceRun| run.solver.turbulence.as_ref().unwrap().k().unwrap().to_vec();
+    for model in ["k_omega_sst", "spalart_allmaras", "des"] {
+        let (off, on) = (turning(model, Value::Null), turning(model, json!({})));
+        assert!(factor(&off).is_none(), "{model}: off unless it is asked for");
+        let f = factor(&on).unwrap_or_else(|| panic!("{model}: no correction"));
+        assert!(f.iter().all(|v| (0.0..=1.25).contains(v)) && f.iter().any(|v| *v < 0.5), "{model}: {f:?}");
+        let nut = |run: &FreeSurfaceRun| run.solver.turbulence.as_ref().unwrap().nut().to_vec();
+        assert_ne!(nut(&on), nut(&off), "{model}: it changes the eddy viscosity");
+        // a thousandth as strong, next to nothing is left of it
+        let weak = factor(&turning(model, json!({"scale": 1e-3}))).unwrap();
+        assert!(weak.iter().all(|v| (v - 1.0).abs() < 1e-2), "{model}: {weak:?}");
+    }
+    let (off, on) = (turning("realizable_k_epsilon", Value::Null), turning("realizable_k_epsilon", json!({})));
+    assert!(factor(&on).is_none());
+    assert_eq!(k(&on), k(&off), "a model without a correction runs as it does without the setting");
 }
 
 fn step(run: &mut FreeSurfaceRun, dt: f64) {

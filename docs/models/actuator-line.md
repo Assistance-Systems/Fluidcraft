@@ -72,9 +72,11 @@ N equal stretches from the hub to the tip.
 **The force at a point.** The velocity at a point is that of the nearest cell carried to the
 point with the cell's gradient. It holds the induction of the rotor and its wake, so no
 induction factors are needed. With it the section takes its lift and drag exactly as on the
-blade-element disk (relative velocity, inflow angle φ, angle of attack α = σ(φ − θ), the polars,
-Prandtl's or Shen's tip loss), and the point's force is the force per unit span times its
-stretch (Troldborg 2008, eqs. 2.2–2.5).
+blade-element disk (relative velocity, inflow angle φ, angle of attack α = σ(φ − θ), the polars),
+and the point's force is the force per unit span times its stretch (Troldborg 2008, eqs. 2.2–2.5).
+Prandtl's or Shen's tip loss multiplies that force. A disk takes Prandtl's factor on the flow that its
+blades meet instead, but the lines leave tip vortices of their own, and the factor only makes up for a
+part of what the spreading of the force takes from them.
 
 **Spreading it.** A point's force reaches the cells around it through the Gaussian
 η(d) = exp(−(d/ε)²)/(ε³π^{3/2}) of Sørensen & Shen (2002), normalised on the mesh so that the
@@ -118,8 +120,11 @@ would jump over cells (Troldborg 2008, §3.3).
   its near wake (Troldborg 2008); 15 is the least that still shows tip vortices.
 * **Gaussian width**: ε = 2 cells; 1.5 left the loading oscillating (Troldborg 2008, §3.2).
   The best ε for the blade alone is 0.14 to 0.25 of its chord (Martínez-Tossas, Churchfield &
-  Meneveau 2017), which needs cells several times smaller than most meshes have; with ε set by
-  the mesh the loads near the tip come out somewhat high.
+  Meneveau 2017), which needs cells several times smaller than most meshes have. With ε set by
+  the mesh the loads near the tip come out too high, and with them the power: on the NTNU turbine
+  by 18 % at the design point with 8 cells along the radius and 10 % with 16, and by 39 and 23 %
+  when it turns a third faster. For a rotor's power use the
+  [blade-element disk](propeller-disk.md#blade-elements), and the lines for its wake in time.
 * **Points**: at least 25 along each blade, no farther apart than ε (the force ripples along
   the line by about 2 exp(−π²ε²/Δr²), 17 % at Δr = 2ε).
 * **Time step**: the tips at most one cell per step; leave it automatic.
@@ -142,15 +147,20 @@ would jump over cells (Troldborg 2008, §3.3).
 
 ## Validation
 
-* `fv-line-ntnu-bt1`: the NTNU Blind test 1 turbine's C_P and C_T against tip speed ratio and its
-  wake (Krogstad & Eriksen 2013, to be digitised; skeleton). The blade-element disk of the same
-  rotor is `fv-blade-ntnu-bt1`.
+* `fv-line-ntnu-bt1`: a model wind turbine in NTNU's wind tunnel (Bartl & Sætran 2017), with the
+  section's measured lift and drag. Power +10 % and thrust −7 % off at the design point on 16 cells
+  along the radius; status partial ([VALIDATION.md](../../VALIDATION.md#rotating-parts-the-same-wind-turbine-without-its-blades-in-the-grid)).
+  The blade-element disk of the same rotor is `fv-blade-ntnu-bt1`. Its wake has not been compared
+  with measurements yet.
 * The smoke test `fv/tests/blade_element.rs` turns a three-bladed turbine for a few steps and
   checks its report, its force field and its warnings in seconds.
 
 ## References
 
 * Abbott, I. H. & von Doenhoff, A. E. (1959), Theory of Wing Sections, Dover.
+* Bartl, J. & Sætran, L. (2017), Blind test comparison of the performance and wake flow between two
+  in-line wind turbines exposed to different turbulent inflow conditions, Wind Energy Science 2,
+  55–76, doi:10.5194/wes-2-55-2017.
 * Hansen, M. O. L. (2015), Aerodynamics of Wind Turbines, 3rd ed., Routledge, ch. 6.
 * Jha, P. K., Churchfield, M. J., Moriarty, P. J. & Schmitz, S. (2014), Guidelines for volume
   force distributions within actuator line modeling of wind turbines on large-eddy simulation-type

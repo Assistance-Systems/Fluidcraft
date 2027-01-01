@@ -503,7 +503,8 @@ fn model_on_cpu(p: &Continuum) -> Option<String> {
             ),
         });
     }
-    if p.curvature_correction.is_some() {
+    // (a model that has no such correction runs without it)
+    if p.curvature_correction.is_some() && fluidcraft_case::curvature::applies(p.turbulence) {
         return Some("the curvature correction of the turbulence model".into());
     }
     if p.qcr.is_some() {

@@ -207,6 +207,11 @@ fn the_device_told_before_the_run_is_the_one_the_solver_takes() {
     for t in ["laminar", "k_omega_sst", "realizable_k_epsilon"] {
         set(&format!("a free surface, {t}"), &[("physics.set", sea(t))]);
     }
+    for corrected in ["k_omega_sst", "realizable_k_epsilon"] {
+        let correction = ("curvature_correction.set", json!({"physics": "Fluid", "on": true}));
+        set(&format!("curved streamlines, {corrected}"), &[("physics.set", json!({"name": "Fluid", "time": "steady", "turbulence": corrected})), correction.clone()]);
+        set(&format!("curved streamlines under a free surface, {corrected}"), &[("physics.set", sea(corrected)), correction]);
+    }
     set(
         "a free surface that damps the turbulence",
         &[("physics.set", sea("k_omega_sst")), ("free_surface_turbulence.set", json!({"physics": "Fluid", "interface_damping": true}))],

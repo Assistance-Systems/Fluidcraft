@@ -204,7 +204,14 @@ impl TwoPhase {
         for i in 0..self.dims {
             let w = &w[i.min(each - 1)];
             par::update(&mut self.u[i].cells, |c, x| if is_held(c) { x } else { x + gain[i][c] + w[c] * back[c][i] });
-            self.u[i].update_boundary(&self.m, None);
+        }
+        for (c, u) in self.led_by_the_fluxes(&self.beside_given_fluxes(), held) {
+            for i in 0..self.dims {
+                self.u[i].cells[c] = u[i];
+            }
+        }
+        for u in &mut self.u[..self.dims] {
+            u.update_boundary(&self.m, None);
         }
         // the potential's force is the pressure's: with it the pressure on a floor carries the fluid's weight
         par::update(&mut self.p_rgh.cells, |c, p| if is_held(c) { p } else { p + psi.cells[c] });

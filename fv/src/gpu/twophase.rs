@@ -119,6 +119,7 @@ use crate::field::Bc;
 use crate::FvMesh;
 use crate::ops::{Convection, TimeScheme};
 use crate::solve::{Controls, SolveInfo};
+use crate::vof::inter::walls::{ONE_WALL, TOO_THIN};
 use crate::vof::inter::{up_axis, GradientLimiter, PreviousLevel, Settings, StepReport, TwoPhase, ALIKE, LEAN_ON_FIT};
 use fluidcraft_mesh::geom::{dot, norm};
 use fluidcraft_mesh::{PatchKind, V3};
@@ -320,6 +321,16 @@ impl InTheCells {
             None => push(plan, dev.op("k_tp_recon", &[Cst, Cfc, Sf], &[a, b, c, (Id, &self.rough.buf), (Ie, &self.fit.buf), (Oa, &out.buf)], &[LEAN_ON_FIT], &flags, n)),
         }
     }
+}
+
+/// Append to the `force` in the cells beside walls, planes of symmetry and inlets what makes them go across those faces as the
+/// new `flux` says (`TwoPhase::led_by_the_fluxes`), where the velocities are `h` and `r` times the force.
+fn hold_at_walls(dev: &FvDevice, plan: &mut Plan, [flux, conditions]: [&wgpu::Buffer; 2], h: [&GpuArray; 3], r: [&GpuArray; 3], force: &GpuArray) -> Result<(), String> {
+    let mut buffers = vec![(Ia, flux), (Ic, conditions), (Oa, &force.buf)];
+    buffers.extend([Ib, Id, Ie].into_iter().zip(h.map(|x| &x.buf)));
+    buffers.extend([Ig, Ih, Ii].into_iter().zip(r.map(|x| &x.buf)));
+    let too_thin = TOO_THIN[usize::from(dev.prec == Precision::F32)];
+    push(plan, dev.op("k_tp_walls", &[Own, Cst, Cfc, Fpat, Sf], &buffers, &[ONE_WALL, too_thin], &[], dev.n_boundary()))
 }
 
 /// What runs after a pressure solve: by itself, after the last one of a step with the report's sums, and with the outputs of
@@ -1012,8 +1023,8 @@ impl GpuTwoPhase {
         }
 
         // the correction: the boundary values of p_rgh, the pressure flux (with what the solve was made with), the corrected
-        // flux, the net force of the new pressure where rough cells lean on it, the cell force of the balanced face forces and the
-        // velocities
+        // flux, the net force of the new pressure where rough cells lean on it, the cell force of the balanced face forces, what
+        // walls hold the cells beside them with, and the velocities
         let mut correct = Plan::new();
         dev.update_boundary(&mut correct, &p_rgh, None)?;
         pressure_flux(&mut correct)?;
@@ -1022,6 +1033,7 @@ impl GpuTwoPhase {
             correct.extend(&net);
         }
         recon(&mut correct)?;
+        hold_at_walls(&dev, &mut correct, [&flux.buf, &p_rgh.bc_table], [0, 1, 2].map(|i| &hbya[i]), [0, 1, 2].map(|i| &r_a[i.min(each - 1)]), &fc)?;
         for i in 0..dims {
             let r = &r_a[i.min(each - 1)];
             push(&mut correct, dev.op("k_tp_ucorr", &[], &[(Ia, &hbya[i].buf), (Ib, &r.buf), (Ic, &fc.buf), (Oa, &u[i].cells.buf)], &[], &[i as u32], n))?;

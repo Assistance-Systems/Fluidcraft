@@ -550,6 +550,96 @@ fn k_tp_recon(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgrou
     oa[2u * p.nc + c] = r.z;
 }
 
+struct Fit { v: V, found: bool }
+
+// The velocity that the fluxes of a cell say, t v = b, by elimination from the largest pivot on (vof::inter::walls::fit): the
+// inverse by cofactors loses twice as many digits in a thin cell that leans. Not found in a cell that is too thin.
+fn fit(sums: array<real, 9>, right: array<real, 3>, too_thin: real) -> Fit {
+    var t = sums;
+    var b = right;
+    var v: array<real, 3>;
+    var o = array<u32, 3>(0u, 1u, 2u);
+    let least = too_thin * (t[0] + t[4] + t[8]);
+    for (var k = 0u; k < 3u; k = k + 1u) {
+        for (var i = k + 1u; i < 3u; i = i + 1u) {
+            if (t[4u * o[i]] > t[4u * o[k]]) {
+                let other = o[i];
+                o[i] = o[k];
+                o[k] = other;
+            }
+        }
+        let q = o[k];
+        if (!(t[4u * q] > least)) { return Fit(V(real(0), real(0), real(0)), false); }
+        for (var i = k + 1u; i < 3u; i = i + 1u) {
+            let r = o[i];
+            let share = t[3u * r + q] / t[4u * q];
+            for (var j = k + 1u; j < 3u; j = j + 1u) { t[3u * r + o[j]] = t[3u * r + o[j]] - share * t[3u * q + o[j]]; }
+            b[r] = b[r] - share * b[q];
+        }
+    }
+    for (var k = 3u; k > 0u; k = k - 1u) {
+        let q = o[k - 1u];
+        var left = b[q];
+        for (var j = k; j < 3u; j = j + 1u) { left = left - t[3u * q + o[j]] * v[o[j]]; }
+        v[q] = left / t[4u * q];
+    }
+    return Fit(V(v[0], v[1], v[2]), true);
+}
+
+// The force with which a wall, a plane of symmetry or an inlet holds the cell beside it (TwoPhase::led_by_the_fluxes): with
+// it the cell goes across such faces as fast as the fluxes through its faces say. One thread per boundary face (p.n = nb);
+// the first face of a cell whose flux is given does it for the cell.
+// own, cst, cfc, fpat, sf; ia the flux, ic the conditions of p_rgh, ib, id, ie HbyA, ig, ih, ii r_A for each component; sc
+// [ONE_WALL, TOO_THIN]; oa the cell force (3 planes of nc).
+@compute @workgroup_size(256)
+fn k_tp_walls(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+    let i = gid(g, nw);
+    if (i >= p.n) { return; }
+    let c = own[p.ni + i];
+    var t: array<real, 9>;
+    var b: array<real, 3>;
+    var w: array<real, 9>;
+    var first = p.nf;
+    for (var k = cst[c]; k < cst[c + 1u]; k = k + 1u) {
+        let f = cfc[k];
+        let sv = sf_at(f);
+        let s = array<real, 3>(sv.x, sv.y, sv.z);
+        let a = sqrt(dotv(sv, sv));
+        var given = false;
+        if (f >= p.ni) {
+            let kind = bc_kind(f);
+            given = kind != K_FIXED && kind != K_EMPTY;
+        }
+        if (given) { first = min(first, f); }
+        for (var r = 0u; r < 3u; r = r + 1u) {
+            for (var q = 0u; q < 3u; q = q + 1u) {
+                t[3u * r + q] = t[3u * r + q] + s[r] * s[q] / a;
+                if (given) { w[3u * r + q] = w[3u * r + q] + s[r] * s[q] / (a * a); }
+            }
+            b[r] = b[r] + s[r] * ia[f] / a;
+        }
+    }
+    if (first != p.ni + i) { return; }
+    let said = fit(t, b, sc[1]);
+    // a cell too thin for the fit goes as the forces have it
+    if (!said.found) { return; }
+    let through = said.v;
+    let n = p.nc;
+    let r_a = V(ig[c], ih[c], ii[c]);
+    let off = V(through.x - (ib[c] + r_a.x * oa[c]), through.y - (id[c] + r_a.y * oa[n + c]), through.z - (ie[c] + r_a.z * oa[2u * n + c]));
+    var seen: array<real, 3>;
+    for (var r = 0u; r < 3u; r = r + 1u) {
+        seen[r] = w[3u * r] * off.x + w[3u * r + 1u] * off.y + w[3u * r + 2u] * off.z;
+    }
+    w[0] = w[0] + sc[0];
+    w[4] = w[4] + sc[0];
+    w[8] = w[8] + sc[0];
+    let more = scalev(solve3(w, seen), real(1) + sc[0]);
+    oa[c] = oa[c] + more.x / r_a.x;
+    oa[n + c] = oa[n + c] + more.y / r_a.y;
+    oa[2u * n + c] = oa[2u * n + c] + more.z / r_a.z;
+}
+
 // The velocity from HbyA and the cell force: u = HbyA + r_A f.  ia HbyA, ib r_A, ic the cell force (3 planes of nc),
 // p.i0 the component; oa u.
 @compute @workgroup_size(256)
