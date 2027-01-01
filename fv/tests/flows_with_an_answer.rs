@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Steady flows whose answer is known, on the cells that a mesher makes and set up as the program does it: water through a nozzle on four kinds of cells and round a
-//! bend on two, a cylinder that draws in the water round it through thin layers, one that turns and takes the fluid along, and a stream that goes up a ramp and
-//! down a step with thin layers on them. All but the step were wrong in 0.14.0, and most hung on the relaxation or on the shape of the cells: what pushes a cell
-//! came from the slope of the pressure in it and not from the pressure on its faces, and what goes through a face took the pressure's slope apart in another way
-//! than the cell.
+//! bend on two, a cylinder that draws in the water round it through thin layers, one that turns and takes the fluid along, and a stream that leaves the edges of a ramp, of
+//! a slanted back and of square steps up and down with thin layers on them. All were wrong in 0.14.0, and most hung on the relaxation or on the shape of the cells: what
+//! pushes a cell came from the slope of the pressure in it and not from the pressure on its faces, what goes through a face took the pressure's slope apart in another way
+//! than the cell, and the layers on the two sides of an edge were taken for one.
 
 use fluidcraft_fv::ops::Convection;
 use fluidcraft_fv::simple::{FlowBc, Settings, Simple};
@@ -353,18 +353,116 @@ const LAYERS: (f64, usize) = (0.0025, 8);
 fn a_stream_leaves_a_ramp_at_its_upper_edge() {
     let drag = drag_of_a_ramp(45.0, false, LAYERS, 600);
     println!("drag of the ramp by pressure: {drag:.4}");
-    assert!((0.6..0.78).contains(&drag), "a drag of {drag:.4}");
+    assert!((0.67..0.83).contains(&drag), "a drag of {drag:.4}");
 }
 
-/// Down a step of 80° the stream leaves the wall for good at the edge. With cells that resolve the friction layer there the drag is 0.32. On these it was 0.40 while
-/// the two layers at the edge counted as one: what came over the edge was mixed with the slow fluid behind it, and the pressure there was too low.
-///
-/// With layers an eighth as thick the cells at the edge are 400 times as long as thick. A rule that gave the step 0.33 on the thick ones lost the flow there.
+/// Down a ramp of 35°, as steep as the back of a car that its stream no longer follows, the drag is 0.323 with such cells. In 0.14.0 it was 0.245 on these: the pressure
+/// behind the edge was too high.
 #[test]
-fn a_stream_leaves_a_steep_step_at_its_edge() {
-    for layers in [LAYERS, (0.0003, 16)] {
-        let drag = drag_of_a_ramp(80.0, true, layers, 300);
-        println!("drag of the step by pressure: {drag:.4} with {} layers", layers.1);
-        assert!((0.3..0.39).contains(&drag), "a drag of {drag:.4} with {} layers", layers.1);
+fn a_stream_leaves_a_slanted_back_at_its_edge() {
+    let drag = drag_of_a_ramp(35.0, true, LAYERS, 400);
+    println!("drag of the slanted back by pressure: {drag:.4}");
+    assert!((drag - 0.323).abs() < 0.03, "a drag of {drag:.4}");
+}
+
+/// The pressure on the walls of a channel 6 m high whose floor goes down a square step of 1 m, or `up` one, at a Reynolds number of a million, over ρ U²/2 and after `n`
+/// iterations, each value with the way along the wall from the edge: less than 0 on the step, more on the wall above it. The cells are those of an automated mesh
+/// there: thin layers that meet at the edge in a mitre, the first of them `first` high, each `grows` times as high as the one below, and square cells of an eighth of a
+/// metre over them.
+fn along_a_square_step(up: bool, (first, many, grows): (f64, usize, f64), n: usize) -> Vec<(f64, f64)> {
+    let (d, top) = (0.125, 6.0);
+    let h: Vec<f64> = (0..=many).map(|j| first * (grows.powi(j as i32) - 1.0) / (grows - 1.0)).collect();
+    let t = h[many];
+    // the lines between the square cells: back along the wall above the step, on along the floor, up the step, and up to the top
+    let (above, below) = if up { (14.0, 6.0) } else { (6.0, 14.0) };
+    let line = |from: f64, way: f64, even: usize, long: f64| -> Vec<f64> { spread(d, even, 1.2, 8.0 * d, long).iter().map(|x| from + way * x).collect() };
+    let (left, right) = (line(t, -1.0, 24, above), line(t, 1.0, if up { 24 } else { 64 }, below));
+    let (low, high) = (line(t, 1.0, 8, 1.0), line(1.0 + t, 1.0, 12, top - 1.0 - t));
+    let mut quads: Vec<[[f64; 2]; 4]> = vec![];
+    for (near, far) in h.iter().zip(&h[1..]) {
+        let on_top = |i: usize, h: f64| [if i == 0 { h } else { left[i] }, 1.0 + h];
+        let on_the_step = |i: usize, h: f64| {
+            [
+                h,
+                if i == 0 {
+                    h
+                } else if i == 8 {
+                    1.0 + h
+                } else {
+                    low[i]
+                },
+            ]
+        };
+        let on_the_floor = |i: usize, h: f64| [if i == 0 { h } else { right[i] }, h];
+        let mut row = |walls: usize, at: &dyn Fn(usize, f64) -> [f64; 2]| (0..walls).for_each(|i| quads.push([at(i, *near), at(i + 1, *near), at(i + 1, *far), at(i, *far)]));
+        row(left.len() - 1, &on_top);
+        row(8, &on_the_step);
+        row(right.len() - 1, &on_the_floor);
+    }
+    let xs: Vec<f64> = left.iter().rev().chain(&right[1..]).copied().collect();
+    let ys: Vec<f64> = low.iter().chain(&high[1..]).copied().collect();
+    for (x, y) in xs.windows(2).flat_map(|x| ys.windows(2).map(move |y| (x, y))).filter(|(x, y)| x[0] > t - 1e-9 || y[0] > 1.0 + t - 1e-9) {
+        quads.push([[x[0], y[0]], [x[1], y[0]], [x[1], y[1]], [x[0], y[1]]]);
+    }
+    let (mut points, mut known) = (vec![], std::collections::HashMap::new());
+    let mut point = |[x, y]: [f64; 2]| {
+        *known.entry([x, y].map(|x| (x * 1e9).round() as i64)).or_insert_with(|| {
+            points.extend([[x, y, 0.0], [x, y, 0.1]]);
+            points.len() - 2
+        })
+    };
+    let cells = quads.iter().map(|q| {
+        let c = q.map(&mut point);
+        let sides = (0..4).map(|i| vec![c[i], c[(i + 1) % 4], c[(i + 1) % 4] + 1, c[i] + 1]);
+        sides.chain([c.to_vec(), c.map(|p| p + 1).to_vec()]).collect()
+    });
+    let cells: Vec<Vec<Vec<usize>>> = cells.collect();
+    let patches = [("left", PatchKind::Patch), ("right", PatchKind::Patch), ("top", PatchKind::Symmetry), ("sides", PatchKind::Empty), ("floor", PatchKind::Wall)];
+    let ends = [(0, t - above), (0, t + below), (1, top), (2, 0.0), (2, 0.1)];
+    let mesh = build(points, &cells, &patches.map(|(name, kind)| PatchSpec::new(name, kind)), |_, face| {
+        ends.iter().position(|(k, at)| face.iter().all(|p| (p[*k] - at).abs() < 1e-9)).map_or(4, |i| i.min(3))
+    });
+    let (way, front, back) = if up { (-1.0, "right", "left") } else { (1.0, "left", "right") };
+    let sides = [(front, FlowBc::inlet(move |_| [way, 0.0, 0.0])), (back, FlowBc::Outlet(0.0)), ("floor", FlowBc::Wall([0.0; 3])), ("top", FlowBc::Symmetry)];
+    let mut s = steady(mesh.unwrap(), &sides, 1e-6, Convection::LimitedLinear, 0.6);
+    s.potential_start();
+    s.enable_turbulence(Model::KOmegaSst, WallTreatment::AllYPlus, Inflow::from_intensity(1.0, 0.01, 1.0, 1e-6), &[]).unwrap();
+    iterate(&mut s, n);
+    let floor = s.m.mesh.patch("floor").unwrap().faces().map(|f| (s.m.mesh.face_centres()[f], s.p.boundary[f - s.m.n_internal()] / 0.5));
+    floor.filter(|(at, _)| at[1] > 1e-9).map(|(at, p)| (if at[1] > 1.0 - 1e-9 { -at[0] } else { at[1] - 1.0 }, p)).collect()
+}
+
+/// What the values of [`along_a_square_step`] between two places come to in the mean. (All cells are as long, but those next to the edge.)
+fn mean(walls: &[(f64, f64)], from: f64, to: f64) -> f64 {
+    let there: Vec<f64> = walls.iter().filter(|(at, _)| (from..to).contains(at)).map(|(_, p)| *p).collect();
+    there.iter().sum::<f64>() / there.len() as f64
+}
+
+/// Eight layers of 2.5 mm and more, and fourteen of 0.3 mm and more: cells at the edge that are 50 and 400 times as long as thick.
+const AT_THE_EDGE: [(f64, usize, f64); 2] = [(0.0025, 8, 1.3), (0.0003, 14, 1.35)];
+
+/// Down a square step the stream leaves the wall for good at the edge, and the air before the edge has nearly the pressure of the still air under it: −0.28 to −0.33, on cells
+/// half as large too. 0.14.0 drew the stream round the edge: on the cells next to it −0.71 on the wall above and −0.62 on the step.
+#[test]
+fn a_stream_leaves_a_step_down_at_its_edge() {
+    for layers in AT_THE_EDGE {
+        let walls = along_a_square_step(false, layers, 400);
+        println!("{} layers: on the step {:.3}, before its edge {:.3}", layers.1, mean(&walls, -1.0, 0.0), mean(&walls, 0.0, 0.5));
+        let off = walls.iter().filter(|(at, p)| at.abs() < 0.5 && !(-0.37..-0.25).contains(p));
+        assert_eq!(off.collect::<Vec<_>>(), Vec::<&(f64, f64)>::new(), "with {} layers", layers.1);
+    }
+}
+
+/// Up a square step it leaves the wall at the edge too, and the roof behind it lies in still air, whose pressure changes little along it. With cells that resolve the friction
+/// layer at the edge the mean on the step is 1.25. 0.14.0 drew the stream round the edge here too: −2.43 on the first cell of the roof and −1.21 on the next.
+#[test]
+fn a_stream_leaves_a_roof_at_its_front_edge() {
+    for layers in AT_THE_EDGE {
+        let walls = along_a_square_step(true, layers, 400);
+        let (step, roof, behind) = (mean(&walls, -1.0, 0.0), mean(&walls, 0.0, 0.25), mean(&walls, 0.25, 1.0));
+        println!("{} layers: on the step {step:.3}, on the roof {roof:.3} at the edge, {behind:.3} behind it", layers.1);
+        assert!((step - 1.25).abs() < 0.15, "with {} layers {step:.3} on the step", layers.1);
+        let off = walls.iter().filter(|(at, p)| (0.0..1.0).contains(at) && !(-1.55..-0.9).contains(p));
+        assert_eq!(off.collect::<Vec<_>>(), Vec::<&(f64, f64)>::new(), "on the roof with {} layers", layers.1);
     }
 }

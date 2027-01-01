@@ -117,10 +117,9 @@ fn contour(r: f64, z: f64) -> f64 {
     }
 }
 
-/// One blade's sector in metres; `fine` is the number of cells along each direction over the base grid's.
-pub fn mesh(fine: f64) -> PolyMesh {
+/// The blade, and the cells round it on a grid `fine` times as fine along each direction as the base grid.
+fn blade_and_block(fine: f64) -> (Blade<'static>, Fineness) {
     let n = |x: f64| (x * fine).round().max(2.0) as usize;
-    let h = |x: f64| x / fine;
     let blade = Blade {
         count: BLADES,
         stations: STATIONS.iter().map(|[r, c, stagger]| [r * 1e-3, c * 1e-3, 90.0 - stagger, 1.0, 1.0]).collect(),
@@ -129,8 +128,16 @@ pub fn mesh(fine: f64) -> PolyMesh {
         // the sections at the hub nearly fill the pitch: in its middle
         at: 0.045,
     };
-    let mut block = Fineness { side: 2 * n(24.0), edge: 2 * n(3.0), out: n(32.0), first: h(1.5e-5), shift: 0 };
+    let mut block = Fineness { side: 2 * n(24.0), edge: 2 * n(3.0), out: n(32.0), first: 1.5e-5 / fine, shift: 0 };
     block.shift = block.upright() - 1;
+    (blade, block)
+}
+
+/// One blade's sector in metres; `fine` is the number of cells along each direction over the base grid's.
+pub fn mesh(fine: f64) -> PolyMesh {
+    let n = |x: f64| (x * fine).round().max(2.0) as usize;
+    let h = |x: f64| x / fine;
+    let (blade, block) = blade_and_block(fine);
     let above = pieces(ROUNDED, &[(FRONT, n(6.0), h(3.0), h(0.8)), (BELL_MOUTH, n(14.0), h(0.8), h(15.0)), (START, n(10.0), h(15.0), h(150.0))]);
     let below = pieces(BACK, &[(DIFFUSER, n(12.0), h(0.8), h(5.0)), (EXIT, n(16.0), h(5.0), h(5.0)), (ROOM, n(24.0), h(5.0), h(400.0))]);
     let radii = pieces(0.0, &[(HUB, n(14.0), h(14.0), h(1.0)), (TIP, n(40.0), h(0.15), h(0.3)), (DUCT, n(10.0), h(0.15), h(0.04)), (FAR, n(18.0), h(0.5), h(150.0))]);
@@ -361,6 +368,87 @@ fn within(flow: f64, p: &Point, rise: f64, power: f64) {
 fn a_coarse_fan_takes_about_the_measured_power() {
     let p = run(DESIGN, 0.4, 150, 0.01, Closure::Sst);
     within(DESIGN, &p, 0.3, 0.15);
+}
+
+/// The blades as they are 200 mm from the axis, rolled out to a straight row that stands still in the air it meets: one cell thick, between two sides that the air
+/// slides along. Along x it runs as the fan does round its axis.
+fn row(fine: f64) -> PolyMesh {
+    let n = |x: f64| (x * fine).round().max(2.0) as usize;
+    let h = |x: f64| x / fine;
+    let (blade, block) = blade_and_block(fine);
+    let above = pieces(ROUNDED, &[(150.0, n(16.0), h(1.5), h(12.0)), (300.0, n(8.0), h(12.0), h(30.0))]);
+    let below = pieces(BACK, &[(-150.0, n(20.0), h(1.5), h(6.0)), (-500.0, n(20.0), h(6.0), h(40.0))]);
+    let metres = |v: &[f64]| v.iter().map(|x| x * 1e-3).collect::<Vec<f64>>();
+    let rings: Vec<Ring> = [0.199, 0.201].into_iter().map(|r| Ring { r, above: metres(&above), below: metres(&below) }).collect();
+    let names = [("blade", PatchKind::Wall), ("sides", PatchKind::Wall), ("inlet", PatchKind::Patch), ("outlet", PatchKind::Patch)];
+    let bent = sector(
+        &blade,
+        &block,
+        &rings,
+        |_, _| false,
+        |r, _| r,
+        &names,
+        |face| match face {
+            Face::Blade => 0,
+            Face::Ring { .. } => 1,
+            Face::Level { z, .. } if z > 0.0 => 2,
+            Face::Level { .. } => 3,
+        },
+    );
+    let p = bent.points();
+    let inner = |a: usize| p[a][0].hypot(p[a][1]) < 0.2;
+    // both ends of an edge through the thickness go to the mean of their places
+    let mut other = vec![0; p.len()];
+    for f in 0..bent.owner().len() {
+        let q = bent.face(f);
+        for (a, b) in q.iter().zip(q.iter().cycle().skip(1)).filter(|(a, b)| inner(**a) != inner(**b)) {
+            (other[*a], other[*b]) = (*b, *a);
+        }
+    }
+    let along = |a: usize| 0.2 * p[a][1].atan2(p[a][0]);
+    let points = (0..p.len()).map(|a| [0.5 * (along(a) + along(other[a])), if inner(a) { 1e-3 } else { -1e-3 }, 0.5 * (p[a][2] + p[other[a]][2])]).collect();
+    let faces = (0..bent.owner().len()).map(|f| bent.face(f).to_vec()).collect();
+    PolyMesh::new(points, faces, bent.owner().to_vec(), bent.neighbour().to_vec(), bent.patches().to_vec()).expect("the row")
+}
+
+/// The flow past a sharp edge where it counts most, a blade's trailing edge (0.6 mm thick): it sets how much the row turns the air. On a grid twice as fine with
+/// cells four times as short at that edge the row raises the pressure by 153.5 Pa. On this one it was 143 Pa before the solver had its rules for layers along
+/// walls and round edges (`grad/layers.rs`, `grad/edges.rs`), and 151 Pa with the first alone.
+#[test]
+fn a_row_of_the_fans_blades_raises_the_pressure_as_on_finer_grids() {
+    let mesh = row(0.5);
+    let cells = mesh.n_cells();
+    assert!(mesh.cell_volumes().iter().all(|v| *v > 0.0), "folded cells");
+    let along = 9.9;
+    let wind = [-0.2 * RPM * PI / 30.0, 0.0, -along];
+    let speed = wind[0].hypot(along);
+    let mut turbulence = InletTurbulence::auto(speed, VISCOSITY / DENSITY);
+    (turbulence.intensity.value, turbulence.intensity.locked) = (0.01 * along / speed, true);
+    (turbulence.viscosity_ratio.value, turbulence.viscosity_ratio.locked) = (5.0, true);
+    turbulence.refresh(speed, VISCOSITY / DENSITY);
+    let setup: Setup = serde_json::from_value(json!({
+        "materials": [{"name": "Air", "density": DENSITY, "viscosity": VISCOSITY}],
+        "physics": [{"name": "Flow", "phases": {"type": "single", "material": "Air"}, "time": "steady", "gravity": null, "turbulence": Closure::Sst.model(),
+            "initial": {"type": "uniform", "velocity": wind}}],
+        "regions": [{"name": "Row", "physics": "Flow",
+            "domain": {"upstream": 1.0, "downstream": 1.0, "sides": 1.0, "above": 1.0, "below": 1.0},
+            "boundaries": [
+                {"name": "blade", "surfaces": ["blade"], "type": "wall"},
+                {"name": "sides", "surfaces": ["sides"], "type": "wall", "slip": true},
+                {"name": "inlet", "surfaces": ["inlet"], "type": "inlet", "speed": speed, "direction": wind.map(|w| w / speed), "turbulence": turbulence},
+                {"name": "outlet", "surfaces": ["outlet"], "type": "outlet", "pressure": 0.0, "backflow": "prevent"}],
+            "periodic": [{"name": "Pitch", "side_a": ["side_a"], "side_b": ["side_b"],
+                "transform": {"type": "translation", "offset": [0.4 * PI / BLADES as f64, 0.0, 0.0]}}]}]
+    }))
+    .expect("the case");
+    let mut solver = FvSolver::new(&setup, "Row", mesh).unwrap_or_else(|e| panic!("{}", e.message));
+    for it in 1..=500 {
+        step_coupled(&mut solver, &mut [], 1.0, 1, 0.0).unwrap_or_else(|e| panic!("iteration {it}: {}", e.message));
+    }
+    let pressure = ReportSpec { id: "inlet".into(), quantity: ReportQuantity::SurfaceAverage { field: "Pressure".into(), surface: "inlet".into(), component: 0 } };
+    let rise = -(solver.sample(&[pressure])[0].value + 0.5 * DENSITY * along * along);
+    println!("a row of blades on {cells} cells raises the pressure by {rise:.1} Pa, on finer grids 153.5");
+    assert!((rise / 153.5 - 1.0).abs() < 0.015, "{rise:.1} Pa");
 }
 
 /// At the flow the velocities were measured at: rise, power, and the velocities away from hub and tip. The room behind the fan comes to rest after some 1700
