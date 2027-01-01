@@ -104,10 +104,10 @@ wall there, and SST's wall ω is the same in both. Only the iterations differ a 
 | 20.196 | 1.816e-3 | 1.810e-3 | 2.020e-3 | 1.838e-3 | −1.2 % | −1.5 % |
 | 35.994 | 1.934e-3 | 1.906e-3 | 2.300e-3 | 1.977e-3 | −2.2 % | −3.6 % |
 
-A coarse run continued to 4 000 iterations (residuals u 8.6e-7 and 7.0e-7, p 5.3e-7, turbulence
-4.0e-6) keeps x_r/H at 6.360 and changes C_f by −0.2 % at x/H = 20.2, +0.6 % at 28.1, +1.4 % at
-32.2 and +2.1 % at 36.0 (1.962e-3, 0.8 % below CFL3D's): the recovery within 1.3 % of CFL3D's
-instead of 2.8 %, ahead of the step and in the bubble unchanged.
+A coarse run continued to 4 000 iterations (residuals u 3.4e-7 and 2.0e-7, p 1.5e-7, turbulence
+2.3e-6) has x_r/H at 6.374 and changes C_f by −0.2 % at x/H = 20.2, +0.6 % at 28.1, +1.0 % at
+32.2 and +1.3 % at 36.0 (1.960e-3, 0.9 % below CFL3D's): the recovery within 1.6 % of CFL3D's
+instead of 2.2 %, ahead of the step and in the bubble unchanged.
 
 On the coarse grid the corner bubble at the foot of the step ends at x/H = 1.19 (CFL3D 1.34),
 on the fine grid at 1.25. **Pressure:** C_p follows CFL3D within 0.016 on the coarse grid; the
@@ -131,16 +131,15 @@ recovery's wall shear within 0.25 % over 600 iterations).
 
 ### Convergence
 
-The quick test stops (Settled) after 1 900 iterations with LowYPlus and 1 875 with AllYPlus:
-u residuals 1.1e-5 and 8.3e-6, p 3.9e-6, turbulence 3.3e-5 and 3.2e-8; x_r has stayed within
-0.0004 H over the last 300 iterations, and the recovery's mean wall shear within 0.47 % (0.49 %
-with AllYPlus). The solution settles from the step outwards: x_r is 6.331 after 1 000
-iterations and 6.361 after 1 500, and C_f at x/H = 20, 30 and 40 rises by 1.3, 4.6 and 6.6 %
-in those 500 iterations (1.792, 1.792 and 1.764e-3 to 1.816, 1.875 and 1.881e-3). The test
-stops while the far recovery still creeps: continued to 4 000 iterations, C_f at x/H = 20, 30
-and 40 reads 1.812, 1.921 and 1.990e-3, against 1.816, 1.907 and 1.940e-3 at 2 000 iterations
-(x_r/H stays at 6.360 from iteration 1 975 on; the C_f table above changes by 0.2 % or less up
-to x/H = 24).
+The quick test stops (Settled) after 1 700 iterations, with both treatments: u residuals 4.2e-6
+and 5.9e-6, p 2.4e-6, turbulence 3.9e-5 and 2.9e-8; x_r has stayed within 0.0005 H over the
+last 300 iterations, and the recovery's mean wall shear within 0.49 %. The solution settles
+from the step outwards: x_r is 6.350 after 1 000 iterations and 6.375 after 1 500, and C_f at
+x/H = 20, 30 and 40 rises by 1.5, 3.5 and 4.6 % in those 500 iterations (1.786, 1.831 and
+1.853e-3 to 1.812, 1.895 and 1.939e-3). The test stops while the far recovery still creeps:
+continued to 4 000 iterations, C_f at x/H = 20, 30 and 40 reads 1.809, 1.919 and 1.989e-3,
+against 1.812, 1.913 and 1.971e-3 at 2 000 iterations (x_r/H stays at 6.374 to 6.375 from
+iteration 1 400 on; the C_f table above changes by 0.2 % or less up to x/H = 24).
 
 The fine grid settles more slowly, its far recovery slowest of all. With the coarse grid's
 criterion (0.5 % over 300 iterations) it stopped after 4 400 iterations, before the ω change,
@@ -219,7 +218,7 @@ solver improves.
   the mesh keeps rectangles; the shear layer is resolved by the fine rows along y = 1, which
   run on to the outlet. `Grid::spread` keeps the option.
 * **Slow recovery.** The recovery downstream of x/H ≈ 20 settles last, and more slowly the
-  finer the grid (see Convergence): the coarse test leaves 1.4 % in C_f at x/H = 32 and 2.1 %
+  finer the grid (see Convergence): the coarse test leaves 1.0 % in C_f at x/H = 32 and 1.3 %
   at x/H = 36, below the value of a run continued to 4 000 iterations. The fine test was not
   continued.
 * **Incompressible.** TMR runs M = 0.128; compressibility effects are negligible at that Mach

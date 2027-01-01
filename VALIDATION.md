@@ -1064,9 +1064,9 @@ CFL3D's do.
 SIMPLEC with α_u = 0.8, α_p = 1.0 settles the coarse grid in about 1 700 iterations and the
 fine grid in about 5 900; the run stops once the reattachment point and the recovery's wall
 shear have stopped changing, with every residual below 4e-5 (the limit is 1e-3). The recovery
-settles last, and more slowly the finer the grid: the coarse run leaves 1.4 % in C_f at
-x/H = 32 and 2.1 % at x/H = 36 (found by continuing it to 4 000 iterations, where x_r stays at
-6.360 and the recovery lies within 1.3 % of CFL3D's), the fine run's remainder has not been
+settles last, and more slowly the finer the grid: the coarse run leaves 1.0 % in C_f at
+x/H = 32 and 1.3 % at x/H = 36 (found by continuing it to 4 000 iterations, where x_r is
+6.374 and the recovery lies within 1.6 % of CFL3D's), the fine run's remainder has not been
 measured since 2026-12-19 (then 2–5 % at x/H = 30–40). The mesh needs a thin first column at the step: with columns as wide
 as the bubble's spacing (0.125 H), two or three cells at the step's edge run through a limit
 cycle and the residuals level off at 1e-2, and no relaxation short of α_u = 0.5, α_p = 0.2
