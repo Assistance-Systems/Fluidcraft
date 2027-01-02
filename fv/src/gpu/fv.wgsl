@@ -540,6 +540,18 @@ fn k_update_bnd(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgr
     }
 }
 
+// What the flow carries out through the zero-gradient face of an opening keeps the share id of the gradient along it (grad::openings), after k_update_bnd.
+// own, fpat; ia phi, ic conditions, id one number for each boundary face; oa boundary values.
+@compute @workgroup_size(256)
+fn k_keep_along(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+    let i = gid(g, nw);
+    if (i >= p.n) { return; }
+    let f = p.ni + i;
+    if (id[i] == real(1) || bc_kind(f) != K_ZERO) { return; }
+    let cell = ia[own[f]];
+    oa[i] = cell + id[i] * (oa[i] - cell);
+}
+
 // what the flow brings in through a zero-gradient face is like the fluid in the cell it comes into (ScalarField::update_carried), after
 // k_update_bnd.  own, fpat; ia phi, ib the flux that carries it, ic conditions, id 1 for each patch that is a wall; oa boundary values.
 @compute @workgroup_size(256)

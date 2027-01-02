@@ -1072,7 +1072,19 @@ impl FvDevice {
             &[grad.is_some() as u32],
             self.n_boundary(),
         );
-        self.push(plan, op)
+        self.push(plan, op)?;
+        if grad.is_some() && phi.carried {
+            self.keep_along_openings(plan, phi)?;
+        }
+        Ok(())
+    }
+
+    /// Take as much of the gradient along the openings out of the boundary values of `phi`, just made with it, as would leave the cells behind them with little
+    /// of their own value there ([`kept_along_openings`](crate::FvMesh::kept_along_openings)).
+    fn keep_along_openings(&self, plan: &mut Plan, phi: &GpuField) -> Result<(), String> {
+        let Some(kept) = &self.geom.kept_along_openings else { return Ok(()) };
+        let io = [(Ia, &phi.cells.buf), (Ic, &phi.bc_table), (Id, kept), (Oa, &phi.boundary.buf)];
+        self.push(plan, self.op("k_keep_along", &[Own, Fpat], &io, &[], &[], self.n_boundary()))
     }
 
     /// After [`FvDevice::update_boundary`] of a quantity that the face flux `flux` carries: what comes in through an opening that
@@ -1083,6 +1095,9 @@ impl FvDevice {
         self.expect("flux", flux, self.n_faces(), 1)?;
         let held: Vec<f64> = (0..phi.bcs.len().max(1)).map(|k| f64::from(walls.contains(&k))).collect();
         let held = self.ctx.storage_from("walls", &pack(self.prec, &held));
+        if !phi.carried {
+            self.keep_along_openings(plan, phi)?;
+        }
         let io = [(Ia, &phi.cells.buf), (Ib, &flux.buf), (Ic, &phi.bc_table), (Id, &held), (Oa, &phi.boundary.buf)];
         let op = self.op("k_carry_in", &[Own, Fpat], &io, &[], &[], self.n_boundary());
         self.push(plan, op)

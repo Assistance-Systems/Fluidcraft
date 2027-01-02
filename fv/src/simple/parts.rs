@@ -15,12 +15,16 @@
 //! * what walls and porous bodies take, which HbyA is the less for, with its own;
 //! * the rest, which the fluid brings from cell to cell or in from outside, or a step in time from the velocity before it, with those of u*.
 //!
+//! Beside a mirror, a plane of symmetry or a wall without friction, what is kept of the latest velocity goes with HbyA's own slopes instead, in cells with fewer
+//! than six faces and where much is kept ([`beside_mirrors`]).
+//!
 //! On even meshes of triangles (their diagonals all one way, and in turn), tetrahedra, bricks laid in turn, boxes, and where the size of
 //! the boxes doubles, up to three times as long as high, no noise grows at any relaxation from 0.02 to 0.8, with any hold and
 //! any resistance, in a stream along the cells or askew to them; by at most 1.02 times on triangles askew to it.
 
 use super::Held;
-use crate::V3;
+use crate::grad::walls::Side;
+use crate::{FvMesh, V3};
 
 /// What HbyA has that a velocity has not, for taking it to the faces ([`Simple::face_flux_with`](super::Simple)).
 pub(super) struct Hbya<'a> {
@@ -42,9 +46,50 @@ pub(super) struct Parts {
     /// Those of the latest velocity before it.
     pub latest: [Vec<V3>; 3],
     /// For each component and cell the shares of the diagonal that keep the latest velocity, that resist the flow from outside
-    /// the fluid, and that hold the velocity to that of the fluxes, which do not go to the faces this way ([`super::resistance`]).
+    /// the fluid, and that hold the velocity to that of the fluxes, which do not go to the faces this way ([`super::resistance`]). What is kept beside a
+    /// mirror counts to the second of them ([`with_its_own`]).
     pub shares: Vec<Vec<[f64; 3]>>,
 }
+
+/// The cells of `m` with fewer than six faces that have one on a mirror, a side (`sides`, one for each patch) that lets nothing through and holds nothing back.
+/// `None` where there are none.
+///
+/// With the slopes of the latest velocity for what is kept of it, noise in the velocity along the mirror grew there, the more of it was kept. (The velocity
+/// across it goes as well with the one as with the other, and so does all of it beside a wall with friction and in boxes, in even layers and in such that
+/// bend.) In a stream through a duct with such sides, by these factors in every iteration:
+///
+/// | relaxation | 0.2 | 0.3 | 0.4 | 0.5 | 0.6 |
+/// |---|---|---|---|---|---|
+/// | boxes cut into six tetrahedra, in turn: with the slopes of the latest velocity | 1.10 | 1.07 | 1.01 | 0.89 | 0.80 |
+/// | with HbyA's own | 0.98 | 0.93 | 0.87 | 0.82 | 0.80 |
+/// | the same five times as wide as long both ways across the stream | 1.50 | 1.36 | 1.25 | 1.11 | 0.94 |
+/// | | 0.99 | 0.95 | 0.98 | 0.98 | 0.94 |
+/// | the same five times as long as wide | 1.28 | 1.23 | 1.14 | 1.03 | 0.81 |
+/// | | 0.99 | 0.94 | 0.83 | 0.83 | 0.81 |
+/// | boxes cut into two prisms that lie along the stream | 1.07 | 1.03 | 0.98 | 0.92 | 0.84 |
+/// | | 0.90 | 0.82 | 0.90 | 0.88 | 0.84 |
+///
+/// (Upwind, with the velocity given at both ends.) In rings of thin prisms round a shaft, two between one mirror and the other, fluid at rest with a little noise
+/// had 7 million times as much after 120 iterations at a relaxation of 0.2, and has a twentieth.
+pub(crate) fn beside_mirrors(m: &FvMesh, sides: &[Side]) -> Option<Vec<bool>> {
+    let mut beside = vec![false; m.n_cells()];
+    for (p, _) in m.mesh.patches().iter().zip(sides).filter(|(_, s)| **s == Side::Closed) {
+        p.faces().map(|f| m.mesh.owner()[f]).filter(|c| m.mesh.cell_faces(*c).len() < 6).for_each(|c| beside[c] = true);
+    }
+    beside.contains(&true).then_some(beside)
+}
+
+/// How much of what the equation keeps of the latest velocity goes with HbyA's own slopes beside a mirror, where it keeps the share `kept` of its diagonal: all of it from
+/// the second of [`MUCH`] on, and nothing up to the first.
+pub(crate) fn with_its_own(kept: f64) -> f64 {
+    ((kept - MUCH[0]) / (MUCH[1] - MUCH[0])).clamp(0.0, 1.0)
+}
+
+/// Where the rule beside mirrors begins and where it holds in full, as a share of the diagonal that keeps the latest velocity ([`with_its_own`]).
+///
+/// With less of it kept no noise grew. And on prisms 32 times as long as high it died out more slowly with the rule: a relaxation of 0.6 left 0.96 to 0.97 of it from
+/// iteration to iteration, and leaves 0.91 to 0.92.
+pub(crate) const MUCH: [f64; 2] = [0.4, 0.5];
 
 impl Parts {
     /// The slopes that HbyA goes to the faces with, where its own are `own`.

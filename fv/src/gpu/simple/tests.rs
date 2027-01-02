@@ -71,9 +71,30 @@ fn in_all_precisions(go: impl Fn(&Arc<GpuContext>, Precision)) {
 #[test]
 fn a_steady_flow_goes_as_on_the_processor() {
     in_all_precisions(|ctx, prec| {
+        let mut held = [0, 0];
         for (name, m) in meshes() {
             let settings = Settings { nu: 1e-2, alpha_u: 0.7, alpha_p: 0.8, convection: Convection::LinearUpwind, ..Default::default() };
-            both(&mut flow(m, settings), ctx, prec, 3, 1e-9, name);
+            let mut s = flow(m, settings);
+            held[0] += usize::from(s.m.kept_along_openings().is_some());
+            held[1] += usize::from(s.m.beside_mirrors().is_some());
+            both(&mut s, ctx, prec, 3, 1e-9, name);
+        }
+        assert!(held[0] >= 4 && held[1] >= 8, "cells stretched along the outlet in {} meshes, and with few sides beside the mirror in {}", held[0], held[1]);
+    });
+}
+
+/// (Beside a mirror a part of what is kept goes to the faces in another way at the first of these relaxations, and all of it at the second: `simple::parts`.)
+#[test]
+fn a_flow_that_keeps_much_of_its_velocity_goes_as_on_the_processor() {
+    in_all_precisions(|ctx, prec| {
+        for alpha_u in [0.55, 0.3] {
+            for (name, m) in meshes() {
+                let settings = Settings { nu: 1e-2, alpha_u, alpha_p: 0.8, ..Default::default() };
+                let mut s = flow(m, settings);
+                if s.m.beside_mirrors().is_some() && !as_thin_as_paper(name) {
+                    both(&mut s, ctx, prec, 2, 1e-9, name);
+                }
+            }
         }
     });
 }

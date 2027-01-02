@@ -11,6 +11,7 @@ use super::super::fvk::Role::*;
 use super::super::fvops::{FvDevice, Op, Plan, Step};
 use super::super::geom::mark;
 use super::{view, GpuForce};
+use crate::simple::parts::MUCH;
 use crate::simple::Simple;
 
 /// What the equations have of the velocity, for HbyA's parts.
@@ -20,6 +21,8 @@ pub(super) struct Equations<'a> {
     pub most: &'a GpuArray,
     /// What each component's equation keeps of the latest velocity, as a part of its diagonal (one plane for each).
     pub kept: &'a GpuArray,
+    /// The equations.
+    pub a: &'a [DeviceMatrix],
 }
 
 /// What pushes the fluid in HbyA.
@@ -104,12 +107,19 @@ impl ToFaces {
         &self.closed
     }
 
-    /// Take down what the equation of component `i` keeps of the velocity `u`, which it started from, with the slopes `g` that take it to the
+    /// Take down what the equation `a` of component `i` keeps of the velocity `u`, which it started from, with the slopes `g` that take it to the
     /// faces.
-    pub fn keep(&self, dev: &FvDevice, plan: &mut Plan, i: usize, u: &GpuField, g: &GpuArray, kept: &GpuArray) -> Result<(), String> {
+    #[allow(clippy::too_many_arguments)]
+    pub fn keep(&self, dev: &FvDevice, plan: &mut Plan, i: usize, a: &DeviceMatrix, u: &GpuField, g: &GpuArray, kept: &GpuArray) -> Result<(), String> {
         let How::Parts(parts) = &self.how else { return Ok(()) };
         let g = dev.to_faces(plan, u, g, true, &self.held)?;
-        self.slopes(dev, plan, parts, i, g, Some((kept, i)), 1 + u32::from(i > 0), &parts.latest)
+        let mut share = (kept, i);
+        if dev.geom.has(mark::BESIDE_MIRROR) {
+            let io = [(Ia, &kept.buf), (Id, &a.diag.buf), (Oa, &parts.share.buf)];
+            put(plan, dev.op("k_parts_kept", &[Mrk], &io, &MUCH, &[i as u32], dev.n_cells()))?;
+            share = (&parts.share, 0);
+        }
+        self.slopes(dev, plan, parts, i, g, Some(share), 1 + u32::from(i > 0), &parts.latest)
     }
 
     /// Begin the flux of HbyA: what is kept of the latest velocity goes with its slopes. `a` is the matrix of the first component, `carried` the flux
@@ -236,8 +246,8 @@ impl ToFaces {
 
     /// The share of HbyA in every cell that goes with its own slopes (`own` = 1) or with those of the velocity that the equation gave (0).
     fn share(&self, dev: &FvDevice, plan: &mut Plan, parts: &Parts, i: usize, eq: Equations, own: u32) -> Result<(), String> {
-        let io = [(Ia, &eq.kept.buf), (Ib, &eq.most.buf), (Ic, &parts.brought.buf), (Oa, &parts.share.buf)];
-        put(plan, dev.op("k_parts_share", &[], &io, &[], &[i as u32, own], dev.n_cells()))
+        let io = [(Ia, &eq.kept.buf), (Ib, &eq.most.buf), (Ic, &parts.brought.buf), (Id, &eq.a[i].diag.buf), (Oa, &parts.share.buf)];
+        put(plan, dev.op("k_parts_share", &[Mrk], &io, &MUCH, &[i as u32, own], dev.n_cells()))
     }
 
     /// What the slopes `g` of component `i` give the flux, times a plane of the cells' shares, put in `out` in the way `how` of `k_parts_slopes`.

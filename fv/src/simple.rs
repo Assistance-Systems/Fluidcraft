@@ -58,7 +58,7 @@ mod stress;
 #[cfg(feature = "gpu")]
 pub(crate) use stress::Through;
 // what HbyA is made of, for taking it to the faces of cells with few sides
-mod parts;
+pub(crate) mod parts;
 use parts::{Hbya, Parts};
 // how a narrow and a wide cell beside each other count in what goes through the face between them
 pub(crate) mod coefficient;
@@ -371,7 +371,7 @@ pub struct StepReport {
 impl Simple {
     /// Set up a case. `bcs` gives the condition for each patch by name; every non-empty patch
     /// needs one (`Empty` patches get it automatically).
-    pub fn new(m: FvMesh, bcs: &[(&str, FlowBc)], settings: Settings) -> Result<Simple, String> {
+    pub fn new(mut m: FvMesh, bcs: &[(&str, FlowBc)], settings: Settings) -> Result<Simple, String> {
         let mut u = [0, 1, 2].map(|i| ScalarField::carried(&m, ["Ux", "Uy", "Uz"][i], 0.0, Bc::Fixed));
         let mut p = ScalarField::uniform(&m, "p", 0.0, Bc::ZeroGradient);
         let mut pressure_fixed = false;
@@ -487,6 +487,14 @@ impl Simple {
         } else {
             3
         };
+        let sides = m.mesh.patches().iter().zip(&kinds).map(|(p, kind)| match kind {
+            TurbBc::Wall => Side::Wall,
+            TurbBc::Empty => Side::Empty,
+            _ if p.faces().next().is_some_and(|f| no_flux[f - ni]) => Side::Closed,
+            _ => Side::Open,
+        });
+        let sides = sides.collect();
+        m.tell_sides(sides);
         let mut s = Simple {
             flux: vec![0.0; m.mesh.n_faces()],
             m,
@@ -1032,14 +1040,7 @@ impl Simple {
     /// The cells on the no-slip walls whose slopes the walls must not make too steep ([`grad::walls`]): those whose sides lean over the wall, and
     /// all of them where the scheme takes the velocity to a cell's faces with its slope alone.
     pub(crate) fn leaning(&self) -> std::sync::Arc<LeaningCells> {
-        let ni = self.m.n_internal();
-        let sides = self.m.mesh.patches().iter().zip(&self.kinds).map(|(p, kind)| match kind {
-            TurbBc::Wall => Side::Wall,
-            TurbBc::Empty => Side::Empty,
-            _ if p.faces().next().is_some_and(|f| self.no_flux[f - ni]) => Side::Closed,
-            _ => Side::Open,
-        });
-        leaning_cells(&self.m, &sides.collect::<Vec<Side>>(), grad::extrapolates(self.settings.convection))
+        leaning_cells(&self.m, self.m.sides(), grad::extrapolates(self.settings.convection))
     }
 
     /// Correct the slopes `g` of the velocity `u`, made for taking it to the faces, in the cells beside no-slip walls ([`Simple::leaning`]).
@@ -1490,10 +1491,13 @@ impl Simple {
             for f in m.n_internal()..m.mesh.n_faces() {
                 brought[own[f]] += (-conv_flux[f]).max(0.0);
             }
+            let mirrors = m.beside_mirrors();
             let share = |i: usize, c: usize| {
                 let held = held.as_ref().map_or(0.0, |h| h.share[c]);
                 let resists = most[c] * (1.0 - held) - kept[i][c] - inertia.as_ref().map_or(0.0, |t| t[c]) - brought[c];
-                [kept[i][c] / most[c], (resists / most[c]).max(0.0), held]
+                let apart = if mirrors.is_some_and(|b| b[c]) { parts::with_its_own(kept[i][c] / mats[i].diag[c]) } else { 0.0 };
+                let (kept, resists) = (kept[i][c] / most[c], (resists / most[c]).max(0.0));
+                [(1.0 - apart) * kept, resists + apart * kept, held]
             };
             let shares = (0..self.dims).map(|i| crate::team::map(n, crate::par::MIN_LEN, |c| share(i, c))).collect();
             Parts { given: std::mem::take(&mut gs), latest, shares }

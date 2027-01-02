@@ -10,6 +10,11 @@
 //! where a flow-split outlet takes it all. The velocity on those was held at zero: in the last cells the stream was off by 94 % of its
 //! speed even on straight boxes, and on many other meshes it was lost.
 //!
+//! On tetrahedra twice as long across the stream as along it or longer, it grew at the outlet up to 0.14.0, by up to 1.3 times in every iteration, and a duct
+//! with such cells was lost: what left a cell was mostly the velocity of the cells beside it (`grad::openings`). And beside a plane of symmetry it grew
+//! on tetrahedra and prisms, by up to 1.5 times, where an iteration keeps more than half of the latest velocity and takes that to the faces with its own slopes
+//! (`simple::parts`).
+//!
 //! A stream whose speed is given and changes with time stays uniform as well, a breath or a gust: the pressure that makes it go faster
 //! is there from the first cells on. Until December 2026 the cells at an inlet got half of it, and the slowest were 50 to 86 % behind.
 
@@ -38,6 +43,11 @@ fn numbers(mut seed: u64) -> impl FnMut() -> f64 {
 /// cell that is farthest off. It leaves through `out`. The numerics are the ones the program picks for the shape of the cells
 /// (`FvSolver::new`).
 fn left_after(iterations: usize, mesh: PolyMesh, out: &FlowBc) -> f64 {
+    left_at((0.6, None), iterations, mesh, out)
+}
+
+/// [`left_after`] with this relaxation of the velocity, and with that of the pressure where it is given.
+fn left_at((alpha_u, alpha_p): (f64, Option<f64>), iterations: usize, mesh: PolyMesh, out: &FlowBc) -> f64 {
     let m = FvMesh::new(mesh);
     let patches: Vec<(String, PatchKind)> = m.mesh.patches().iter().map(|p| (p.name.clone(), p.kind)).collect();
     let bcs: Vec<(&str, FlowBc)> = patches
@@ -50,8 +60,8 @@ fn left_after(iterations: usize, mesh: PolyMesh, out: &FlowBc) -> f64 {
         })
         .collect();
     let faces = m.faces_per_cell();
-    let alpha_p = if (5.0..=8.0).contains(&faces) { 1.0 } else { 0.7 };
-    let settings = Settings { nu: 1.5e-5, alpha_u: 0.6, alpha_p, non_orth_correctors: (faces <= 8.0) as usize, ..Default::default() };
+    let alpha_p = alpha_p.unwrap_or(if (5.0..=8.0).contains(&faces) { 1.0 } else { 0.7 });
+    let settings = Settings { nu: 1.5e-5, alpha_u, alpha_p, non_orth_correctors: (faces <= 8.0) as usize, ..Default::default() };
     let plane = patches.iter().any(|(_, kind)| *kind == PatchKind::Empty);
     let mut s = Simple::new(m, &bcs, settings).unwrap();
     s.limit_convection = faces < 5.0;
@@ -106,6 +116,74 @@ fn noise_in_a_stream_dies_out_on_flat_cells_in_space() {
             });
         }
     }
+}
+
+/// Six by six by six boxes with sides of these lengths over [`HEIGHT`], cut into cells of this `shape`; each box the mirror image of those beside it where
+/// they are cut `in turn`.
+fn cut_boxes(shape: CellShape, sides: [f64; 3], in_turn: bool) -> PolyMesh {
+    let n = 6;
+    let named = |mut b: BlockMesh| {
+        b = b.side(0, "in", PatchKind::Patch).side(1, "out", PatchKind::Patch);
+        for (k, side) in ["left", "right", "low", "high"].into_iter().enumerate() {
+            b = b.side(k + 2, side, PatchKind::Symmetry);
+        }
+        b
+    };
+    let all = named(BlockMesh::new([n; 3], [0.0; 3], sides.map(|s| n as f64 * HEIGHT * s)));
+    if !in_turn {
+        return all.shape(shape).build().unwrap();
+    }
+    let corner = |at: [usize; 3]| at[0] + (n + 1) * (at[1] + (n + 1) * at[2]);
+    let points = (0..(n + 1).pow(3)).map(|p| [p % (n + 1), p / (n + 1) % (n + 1), p / (n + 1).pow(2)].map(|i| i as f64));
+    let points = points.map(|at| [0, 1, 2].map(|k| at[k] * HEIGHT * sides[k])).collect();
+    // (the cells of one box, by its corners)
+    let one = BlockMesh::new([1; 3], [0.0; 3], [1.0; 3]).shape(shape).build().unwrap();
+    let mut cells = Vec::new();
+    for b in 0..n.pow(3) {
+        let at = [b % n, b / n % n, b / n.pow(2)];
+        let moved = |p: usize| corner([0, 1, 2].map(|k| at[k] + usize::from((one.points()[p][k] > 0.5) != (at[k] % 2 == 1))));
+        cells.extend((0..one.n_cells()).map(|c| one.cell_faces(c).iter().map(|f| one.face(*f).iter().map(|p| moved(*p)).collect::<Vec<_>>()).collect::<Vec<_>>()));
+    }
+    let far = sides.map(|s| n as f64 * HEIGHT * s);
+    let specs: Vec<PatchSpec> = all.build().unwrap().patches().iter().map(|p| PatchSpec::new(&p.name, p.kind)).collect();
+    build(points, &cells, &specs, |_, p| {
+        let on = |k: usize, v: f64| p.iter().all(|q| (q[k] - v).abs() < 1e-9);
+        (0..6).position(|i| on(i / 2, [0.0, far[i / 2]][i % 2])).unwrap()
+    })
+    .unwrap()
+}
+
+/// Fails when more than a thousandth of the speed is left as noise after 200 iterations on boxes with these `sides` (along the stream and across it), cut into cells of this
+/// `shape`, with any of these relaxations of the velocity and the pressure. (Out through a flow split noise can still grow where the boxes are five times as wide as long, and
+/// that is left out here: `docs/known-limits.md`.)
+fn dies_out_in_boxes(shape: CellShape, sides: &[[f64; 3]], in_turn: bool, relaxations: &[(f64, Option<f64>)]) {
+    for sides in sides {
+        let wide = sides[1].max(sides[2]) > 3.0 * sides[0];
+        for relaxation in relaxations {
+            let ways = [("an outlet", FlowBc::Outlet(0.0)), ("a given velocity", FlowBc::inlet(|_| [SPEED, 0.0, 0.0])), ("a flow split", FlowBc::Outflow(1.0))];
+            for (way, out) in &ways[..if wide { 2 } else { 3 }] {
+                let left = left_at(*relaxation, 200, cut_boxes(shape, *sides, in_turn), out);
+                let what = format!("{shape:?} from boxes of {sides:?}{}, relaxation {relaxation:?}, out through {way}", if in_turn { ", cut in turn" } else { "" });
+                println!("{what}: {left:.1e} of the speed is left");
+                assert!(left < 1e-3, "{what}: {left:.1e} of the speed is left");
+            }
+        }
+    }
+}
+
+#[test]
+fn noise_in_a_stream_dies_out_on_cells_stretched_across_it() {
+    let sides = [[1.0, 3.0, 1.0], [1.0, 5.0, 1.0], [1.0, 1.0, 5.0], [1.0, 3.0, 3.0], [1.0, 5.0, 5.0]];
+    dies_out_in_boxes(CellShape::Tet, &sides, false, &[(0.3, None), (0.6, None)]);
+    dies_out_in_boxes(CellShape::Prism, &[[1.0, 3.0, 1.0], [1.0, 1.0, 5.0]], false, &[(0.3, None), (0.6, None)]);
+}
+
+/// (With all of the pressure's correction, as meshes get whose cells have five sides or more in the mean.)
+#[test]
+fn noise_in_a_stream_dies_out_beside_mirrors_where_much_of_the_velocity_is_kept() {
+    dies_out_in_boxes(CellShape::Tet, &[[1.0; 3], [5.0, 1.0, 1.0], [1.0, 3.0, 3.0]], true, &[(0.2, Some(1.0)), (0.4, Some(1.0))]);
+    dies_out_in_boxes(CellShape::Tet, &[[1.0, 5.0, 5.0]], true, &[(0.2, Some(1.0))]);
+    dies_out_in_boxes(CellShape::Prism, &[[1.0; 3], [1.0, 3.0, 3.0], [1.0, 5.0, 5.0]], false, &[(0.2, Some(1.0)), (0.4, Some(1.0))]);
 }
 
 const LOWER_HALF: [f64; 3] = [6.0, 6.0, 2.9];

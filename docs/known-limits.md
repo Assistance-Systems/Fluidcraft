@@ -145,6 +145,11 @@ have to find them by trial. Each one is checked against the code or the docs of 
   two meshes.
 * Tetrahedra more than about a hundred times as wide as they are high can lose a run. Layers along a wall that are made of
   tetrahedra alone may be that flat. Use a mesh with layers of prisms there, as FluidCraft's own meshers make them.
+  At an outlet, small disturbances can still grow by 1 to 3 % an iteration on tetrahedra five to ten times as wide along it as
+  they are deep. Most of those die out at the standard relaxation of the velocity, 0.6, where they grow at 0.3 and 0.8.
+* An outlet that takes a share of the flow (a flow split) can lose a run where tetrahedra or prisms lie flat against it,
+  five times as wide as they are deep or more. Use a pressure outlet there, or cells of an even shape. Up to 0.14.0 a flow
+  split lost runs on tetrahedra of every shape.
 * Fluids a hundred times as heavy as each other, cell by cell (a cloud of dust that breaks up in air, a gas that mixes with
   a far heavier one), are followed in time on every usual cell. Small disturbances still grow in tetrahedra far out of shape
   where one fluid is a thousand times as heavy as the other and friction is strong (up to 90 times in twenty steps; 0.14.0

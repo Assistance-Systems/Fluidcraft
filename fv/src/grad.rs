@@ -20,6 +20,7 @@ use rayon::prelude::*;
 pub(crate) mod edges;
 pub(crate) mod jumps;
 pub(crate) mod layers;
+pub(crate) mod openings;
 pub(crate) mod walls;
 pub(crate) mod warped;
 

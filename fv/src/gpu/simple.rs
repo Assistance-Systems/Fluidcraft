@@ -587,7 +587,7 @@ impl GpuSimple {
                 }
                 relax_ops.push(dev.relax_held(plan, i, &a[i], &u[i].cells, st.alpha_u, hold.as_ref().map(|h| &h.1), &kept)?);
                 dev.take_walls_off(plan, i, &gu)?;
-                faces.keep(&dev, plan, i, &u[i], &gu, &kept)?;
+                faces.keep(&dev, plan, i, &a[i], &u[i], &gu, &kept)?;
                 dev.put_walls_back(plan, i, &gu)?;
             }
             for i in 0..dims {
@@ -642,7 +642,7 @@ impl GpuSimple {
                 )?;
             }
             brought = faces.begin(&dev, plan, &a[0], &most, &conv_flux, gas.as_ref().map(|g| &g.r), &flux_hbya)?;
-            let eq = Equations { most: &most, kept: &kept };
+            let eq = Equations { most: &most, kept: &kept, a: &a };
             // the boundary values of the new velocity, with its gradient
             dev.look_beside_walls(plan, [&u[0], &u[1], &u[2]], dims, &gtmp)?;
             for i in 0..dims {

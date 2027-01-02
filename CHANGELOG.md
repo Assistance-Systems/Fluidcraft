@@ -194,6 +194,10 @@ From one answer to a choice: runs side by side, studies of any number in the cas
 - **A flow-split outlet lets the flow out.** The velocity was held at zero on it, so the last cells before it were 94 % off even on straight boxes, and on many
   other meshes the flow was lost. In a duct that warms the air by 200 K, 57 % of the mass went missing. The shares are shares of the mass now, and what
   comes back in through such an outlet was at rest outside.
+- **A plain stream no longer runs away at its outlet.** Where tetrahedra or prisms are wider along an outlet than they are deep (twice as wide was enough),
+  the fluid left with a speed that was mostly that of the cells beside. So a cell that went faster let out no more for it, and went faster still. A steady
+  stream of 3 m/s came to more than 10 000 m/s in 91 iterations, and in time it was lost in eight steps. At least 85 % of the speed is the cell's own
+  now. Flow-split outlets, which lost runs on tetrahedra of every shape, hold on all but very flat ones.
 - **Filters, heat exchangers, honeycombs and nets take the pressure they should.** What holds the flow back was put on the cells alone, so the cells at both
   sides of a tight filter had 44 % the wrong speed on boxes and up to 35 times the stream's on prisms, and the pressure fell by 4 to 43 % too little. Both are
   exact now, on every shape of cell and however tight the filter is. A gas through a filter was lost on prisms and tetrahedra, and is not.

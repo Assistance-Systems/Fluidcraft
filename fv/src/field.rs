@@ -117,8 +117,15 @@ impl ScalarField {
 
     /// Bring the boundary values of non-fixed patches (and of the faces that are [`ScalarField::shut`]) up to date with
     /// the cell values.
-    /// With a cell gradient the extrapolation to the face is second-order accurate.
+    /// With a cell gradient the extrapolation to the face is second-order accurate. What the flow carries ([`ScalarField::carried`]) keeps less of it
+    /// out through an opening where it would leave the cell with little of its own value there (`grad::openings`).
     pub fn update_boundary(&mut self, m: &FvMesh, grad: Option<&[V3]>) {
+        let kept = m.kept_along_openings().filter(|_| self.carried && grad.is_some());
+        self.extrapolate(m, grad, kept);
+    }
+
+    /// The boundary values of [`ScalarField::update_boundary`], where the faces keep `kept` of the gradient along the boundary.
+    fn extrapolate(&mut self, m: &FvMesh, grad: Option<&[V3]>, kept: Option<&[f64]>) {
         let ni = m.n_internal();
         let own = m.mesh.owner();
         let sf = m.mesh.face_areas();
@@ -140,7 +147,7 @@ impl ScalarField {
                 };
                 self.boundary[f - ni] = match bc {
                     Bc::Gradient(gn) => self.cells[c] + tangential + gn * dn,
-                    _ => self.cells[c] + tangential,
+                    _ => self.cells[c] + kept.map_or(tangential, |k| k[f - ni] * tangential),
                 };
             }
         }
@@ -151,7 +158,7 @@ impl ScalarField {
     /// in what the cell has more of than its neighbours, or less, and a little more each time round.) `wall` says which faces
     /// are of a wall that holds the fluid: one that moves along itself has a flux there of the size of a rounding, in or out.
     pub fn update_carried(&mut self, m: &FvMesh, grad: &[V3], flux: &[f64], wall: impl Fn(usize) -> bool) {
-        self.update_boundary(m, Some(grad));
+        self.extrapolate(m, Some(grad), m.kept_along_openings());
         let (ni, own) = (m.n_internal(), m.mesh.owner());
         for f in ni..m.mesh.n_faces() {
             if flux[f] < 0.0 && *self.bc_of(m, f) == Bc::ZeroGradient && !wall(f) {

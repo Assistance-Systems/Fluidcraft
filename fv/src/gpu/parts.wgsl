@@ -309,13 +309,29 @@ fn k_parts_brought(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_wor
     oa[c] = s + sc[0] * vol[c] * r;
 }
 
+// How much of what an equation keeps of the latest velocity goes with HbyA's own slopes in the cell c, where it keeps `kept` of its diagonal `diag`
+// (simple/parts.rs, with_its_own; sc[0] and sc[1] are MUCH).
+fn with_its_own(c: u32, kept: real, diag: real) -> real {
+    if ((mrk[c] & BESIDE_MIRROR) == 0u) { return real(0); }
+    return min(max((kept / diag - sc[0]) / (sc[1] - sc[0]), real(0)), real(1));
+}
+
+// What of ia, kept of the latest velocity (plane p.i0), goes with the slopes of that; id the diagonal of its equation; oa.
+@compute @workgroup_size(256)
+fn k_parts_kept(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+    let c = gid(g, nw);
+    if (c >= p.n) { return; }
+    let kept = ia[p.i0 * p.nc + c];
+    oa[c] = (real(1) - with_its_own(c, kept, id[c])) * kept;
+}
+
 // The share of HbyA that goes with its own slopes (p.i1 = 1), or with those of the velocity that the momentum equation gave (Parts::shares).
-// ia what the equations kept (plane p.i0), ib the diagonal, ic what k_parts_brought gives; oa.
+// mrk; ia what the equations kept (plane p.i0), ib the diagonal, ic what k_parts_brought gives, id the diagonal of this component's equation; oa.
 @compute @workgroup_size(256)
 fn k_parts_share(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
     let c = gid(g, nw);
     if (c >= p.n) { return; }
     let kept = ia[p.i0 * p.nc + c];
     let resists = max((ib[c] - kept - ic[c]) / ib[c], real(0));
-    if (p.i1 == 1u) { oa[c] = resists; } else { oa[c] = real(1) - kept / ib[c] - resists; }
+    if (p.i1 == 1u) { oa[c] = resists + with_its_own(c, kept, id[c]) * (kept / ib[c]); } else { oa[c] = real(1) - kept / ib[c] - resists; }
 }

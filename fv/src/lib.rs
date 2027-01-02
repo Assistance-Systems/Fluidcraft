@@ -148,6 +148,12 @@ pub struct FvMesh {
     kept_slopes: std::sync::OnceLock<Option<Vec<f64>>>,
     /// The cells that send on little of their own value (see [`FvMesh::giving_way`]).
     giving_way: std::sync::OnceLock<Option<Vec<bool>>>,
+    /// What each patch is to the fluid, none before a solver has told it (see [`FvMesh::tell_sides`]).
+    sides: Vec<grad::walls::Side>,
+    /// How much of its slope along an opening a cell's value takes out through each boundary face (see [`FvMesh::kept_along_openings`]).
+    kept_along_openings: std::sync::OnceLock<Option<Vec<f64>>>,
+    /// The cells with few sides beside a mirror (see [`FvMesh::beside_mirrors`]).
+    beside_mirrors: std::sync::OnceLock<Option<Vec<bool>>>,
     /// The thin cells of layers that bend (see `grad::layers`).
     bent_layers: std::sync::OnceLock<Option<grad::layers::BentLayers>>,
     /// Whether they count as any other cell (see [`FvMesh::keep_straight`]).
@@ -365,6 +371,9 @@ impl FvMesh {
             overreaching: Default::default(),
             kept_slopes: Default::default(),
             giving_way: Default::default(),
+            sides: vec![],
+            kept_along_openings: Default::default(),
+            beside_mirrors: Default::default(),
             bent_layers: Default::default(),
             straight: false,
             shape: another_shape(),
@@ -402,6 +411,9 @@ impl FvMesh {
             overreaching: Default::default(),
             kept_slopes: Default::default(),
             giving_way: Default::default(),
+            sides: vec![],
+            kept_along_openings: Default::default(),
+            beside_mirrors: Default::default(),
             bent_layers: Default::default(),
             straight: false,
             shape: another_shape(),
@@ -435,6 +447,8 @@ impl FvMesh {
         self.overreaching = Default::default();
         self.kept_slopes = Default::default();
         self.giving_way = Default::default();
+        self.kept_along_openings = Default::default();
+        self.beside_mirrors = Default::default();
         self.bent_layers = Default::default();
         self.thin_boxes = Default::default();
         self.warped = Default::default();
@@ -462,6 +476,31 @@ impl FvMesh {
     /// each lost a laminar run in time in its first step.
     pub fn overreaching(&self) -> Option<&[bool]> {
         self.overreaching.get_or_init(|| grad::overreaching_cells(self)).as_deref()
+    }
+
+    /// Tell the mesh what its patches are to the fluid, one of `sides` for each. Two rules for cells with few sides hang on it
+    /// ([`FvMesh::kept_along_openings`], [`FvMesh::beside_mirrors`]), and neither holds on a mesh that has not been told.
+    pub(crate) fn tell_sides(&mut self, sides: Vec<grad::walls::Side>) {
+        self.sides = sides;
+        self.kept_along_openings = Default::default();
+        self.beside_mirrors = Default::default();
+    }
+
+    /// What its patches are to the fluid ([`FvMesh::tell_sides`]).
+    pub(crate) fn sides(&self) -> &[grad::walls::Side] {
+        &self.sides
+    }
+
+    /// How much of its slope along an opening a cell's value takes with it out through each boundary face, 1 on all but those of cells that would send
+    /// out little of their own (`grad::openings`). `None` on a mesh without any.
+    pub(crate) fn kept_along_openings(&self) -> Option<&[f64]> {
+        self.kept_along_openings.get_or_init(|| grad::openings::kept_along(self, &self.sides)).as_deref()
+    }
+
+    /// The cells with fewer than six faces that have one on a side that lets nothing through and holds nothing back, a mirror. What an iteration keeps of the
+    /// latest velocity goes from there to the faces as the rest of HbyA does (`simple::parts`). `None` on a mesh without any.
+    pub(crate) fn beside_mirrors(&self) -> Option<&[bool]> {
+        self.beside_mirrors.get_or_init(|| simple::parts::beside_mirrors(self, &self.sides)).as_deref()
     }
 
     /// How much of its slopes every cell keeps where they take its velocity to the faces that the fluid crosses, 1 in all but those that overreach

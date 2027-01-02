@@ -26,7 +26,7 @@ impl Simple {
     /// the time scheme), so the space conservation law holds as long as every cell's faces sweep
     /// what its volume changes (nothing, for a zone that turns rigidly). The wall state of a
     /// turbulence model is built again on the new faces; the wall distance is kept.
-    pub fn replace_mesh(&mut self, m: FvMesh, from: &[Option<usize>], swept: &[f64], wall: Option<&[V3]>) {
+    pub fn replace_mesh(&mut self, mut m: FvMesh, from: &[Option<usize>], swept: &[f64], wall: Option<&[V3]>) {
         let t = self.transient.as_ref().expect("replacing the mesh needs a transient run: call start_transient first");
         let (dt, scheme) = (t.dt, t.scheme);
         let nf = m.mesh.n_faces();
@@ -49,6 +49,7 @@ impl Simple {
         let before: Vec<Option<Vec<f64>>> = olds.iter().map(|v| v.as_ref().map(|v| self.face_flux(v))).collect();
         let fc_old = self.m.mesh.face_centres().to_vec();
         let ni_old = self.m.n_internal();
+        m.tell_sides(self.m.sides().to_vec());
         self.m = m;
         let bdf2 = scheme == TimeScheme::Bdf2 && self.u[0].old_old.is_some();
         let mm = self.motion.as_mut().unwrap();
@@ -103,12 +104,13 @@ impl Simple {
     /// checkpoint), whose face data the checkpoint holds. `m` has the same cells and patches.
     /// The face fluxes are zero, and the mesh motion and the old fluxes are dropped, until the
     /// checkpoint is read ([`Simple::load_motion`]).
-    pub fn restore_mesh(&mut self, m: FvMesh) {
+    pub fn restore_mesh(&mut self, mut m: FvMesh) {
         assert_eq!(m.n_cells(), self.m.n_cells(), "the new mesh must have the same cells");
         assert_eq!(m.mesh.patches().len(), self.m.mesh.patches().len(), "the new mesh must have the same patches");
         self.flux = vec![0.0; m.mesh.n_faces()];
         self.resisted = None;
         self.walls = vec![0.0; m.mesh.n_faces() - m.n_internal()];
+        m.tell_sides(self.m.sides().to_vec());
         self.m = m;
         self.motion = None;
         if let Some(t) = self.transient.as_mut() {

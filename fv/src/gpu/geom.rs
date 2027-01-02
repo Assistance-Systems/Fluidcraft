@@ -50,8 +50,8 @@ pub(crate) fn size(bytes: u64) -> String {
 }
 
 /// What a cached geometry upload is keyed by: the mesh's addresses and sizes
-/// ([`mesh_key`]) and a sample of its geometry, so that a mesh whose points have moved
-/// ([`FvMesh::set_points`]) is uploaded again.
+/// ([`mesh_key`]), and a sample of its geometry with what its sides are to the fluid, so that a mesh whose points have moved
+/// ([`FvMesh::set_points`]), or that another solver has with other conditions, is uploaded again.
 pub type GeomKey = (MeshKey, [u64; 2]);
 
 /// The key of `m`'s geometry.
@@ -59,6 +59,7 @@ pub fn geom_key(m: &FvMesh) -> GeomKey {
     let vol = m.mesh.cell_volumes();
     let a = (0..vol.len()).step_by(37).fold(0u64, |h, c| h.rotate_left(11) ^ vol[c].to_bits());
     let b = (0..m.weight.len()).step_by(61).fold(0u64, |h, f| h.rotate_left(13) ^ m.weight[f].to_bits() ^ m.delta[f][0].to_bits());
+    let a = m.sides().iter().fold(a, |h, side| h.rotate_left(3) ^ (1 + *side as u64));
     (mesh_key(m), [a, b])
 }
 
@@ -122,9 +123,18 @@ pub mod mark {
     pub const FEW_SIDES: u32 = 16;
     /// It is in a crushed stack, and its slopes are made of what stands on its faces (`grad::made_by_faces`).
     pub const BY_FACES: u32 = 32;
+    /// It has fewer than six faces, and one of them on a side that lets nothing through and holds nothing back (`FvMesh::beside_mirrors`).
+    pub const BESIDE_MIRROR: u32 = 64;
 
-    pub(crate) const ALL: [(&str, u32); 6] =
-        [("OVERREACHES", OVERREACHES), ("LAYER", LAYER), ("GIVES_WAY", GIVES_WAY), ("THIN_BOX", THIN_BOX), ("FEW_SIDES", FEW_SIDES), ("BY_FACES", BY_FACES)];
+    pub(crate) const ALL: [(&str, u32); 7] = [
+        ("OVERREACHES", OVERREACHES),
+        ("LAYER", LAYER),
+        ("GIVES_WAY", GIVES_WAY),
+        ("THIN_BOX", THIN_BOX),
+        ("FEW_SIDES", FEW_SIDES),
+        ("BY_FACES", BY_FACES),
+        ("BESIDE_MIRROR", BESIDE_MIRROR),
+    ];
 
     /// The marks of the cells of `m`.
     pub(crate) fn of(m: &crate::FvMesh) -> Vec<u32> {
@@ -132,7 +142,8 @@ pub mod mark {
         let mut marks = crate::team::map(m.n_cells(), crate::par::MIN_LEN, |c| {
             let layer = if m.in_bent_layer(c) { LAYER } else { 0 };
             let few = if m.mesh.cell_faces(c).len() < 6 { FEW_SIDES } else { 0 };
-            has(m.overreaching(), c, OVERREACHES) | layer | has(m.giving_way(), c, GIVES_WAY) | has(m.thin_boxes(), c, THIN_BOX) | few
+            let mirror = has(m.beside_mirrors(), c, BESIDE_MIRROR);
+            has(m.overreaching(), c, OVERREACHES) | layer | has(m.giving_way(), c, GIVES_WAY) | has(m.thin_boxes(), c, THIN_BOX) | few | mirror
         });
         crate::grad::made_by_faces(m).for_each(|c| marks[c] |= BY_FACES);
         marks
@@ -202,6 +213,9 @@ pub struct GpuGeom {
     pub layers: Option<wgpu::Buffer>,
     /// How much of its slopes every cell keeps where they take the velocity to the faces (`FvMesh::kept_slopes`); `None` on a mesh where all keep them whole.
     pub kept_slopes: Option<wgpu::Buffer>,
+    /// How much of its slope along an opening a cell's value takes out through each face of the boundary (`FvMesh::kept_along_openings`); `None` on a mesh
+    /// where all take the whole.
+    pub kept_along_openings: Option<wgpu::Buffer>,
     /// The faces that are not flat, `None` on a mesh without any.
     pub warped: Option<GpuWarped>,
     /// Name and kind of every patch (the order of the boundary-condition tables).
@@ -331,6 +345,7 @@ impl GpuGeom {
             marks: ctx.storage_from("cell-marks", bytemuck::cast_slice(&marks)),
             layers,
             kept_slopes: m.kept_slopes().map(|kept| up("slopes-kept", kept)),
+            kept_along_openings: m.kept_along_openings().map(|kept| up("slopes-kept-along-openings", kept)),
             warped,
             by_faces: GpuList::upload(ctx, prec, "gradients-by-faces", &by_faces),
             patches,
@@ -371,7 +386,8 @@ impl GpuGeom {
         rs * (self.n_cells * (4 + 4 * self.layers.is_some() as usize + self.kept_slopes.is_some() as usize)
             + self.plane_stride * (9 + 3 * self.fcn.is_some() as usize)
             + self.n_internal
-            + if self.layers.is_some() { self.n_internal.div_ceil(OVER_EDGES) } else { 0 })
+            + if self.layers.is_some() { self.n_internal.div_ceil(OVER_EDGES) } else { 0 }
+            + if self.kept_along_openings.is_some() { self.n_faces - self.n_internal } else { 0 })
             + 4 * (self.n_faces - self.n_internal + self.n_cells)
             + warped
     }
