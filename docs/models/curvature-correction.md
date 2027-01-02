@@ -161,14 +161,14 @@ curvature_correction = {}                # on, automatic strength 1
   that is taken again gives the same).
 * Measured rotors, k-ω SST without and with it on the same grids
   ([VALIDATION.md](../../VALIDATION.md#rotating-parts-with-the-curvature-correction)): an axial
-  fan's pressure rise (`fv-fan-fan01`) comes from 8 to 3 % over the measurement at its design flow
-  on 120 000 cells, and from 5 % over it to 3 % under it on 355 000, and hardly moves from 1.49 m³/s
-  up; the power number of a stirred tank's thin blades (`fv-stirred-tank-rushton`) comes from 15 to
-  13 % under it. The torque of a disk in a casing, the thrust and torque of a ship propeller and the
-  power and thrust of a wind turbine move by 1 % of the measurement or less.
-* A tank without baffles (`vof-stirred-tank-vortex`), whose water turns fast in the middle and slowly
-  outside: without the correction the turbine takes 2.4 times the measured power, with it the tank takes
-  up 4 to 11 % too much and the vortex in the middle is up to a fifth too deep
+  fan's pressure rise (`fv-fan-fan01`) comes from 8 % over the measurement at its design flow to 4 %
+  over it on 120 000 cells, and from 2 % over to 7 % under it on 355 000, and hardly moves from
+  1.49 m³/s up; the power number of a stirred tank's thin blades (`fv-stirred-tank-rushton`) goes
+  from 8 % to 10 % under it. The torque of a disk in a casing, the thrust and torque of a ship
+  propeller and the power and thrust of a wind turbine move by 1.5 % of the measurement or less.
+* A tank without baffles (`vof-stirred-tank-vortex`), whose water turns fast in the middle and
+  slowly outside: without the correction the turbine takes 2.6 times the measured power, with it the
+  tank takes up 7 to 17 % too much and the vortex in the middle is up to 16 % too deep
   ([VALIDATION.md](../../VALIDATION.md#rotating-parts-a-tank-without-baffles)).
 * A channel that turns about its span (`fv-rotating-channel`,
   [VALIDATION.md](../../VALIDATION.md#rotating-parts-a-channel-that-turns-about-its-span)), against

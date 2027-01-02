@@ -70,57 +70,59 @@ ways, so bands near the ends may turn back (the run warns; area averaging is ste
 and the trailing vortices are averaged away at the plane.
 
 ## Results
-With FluidCraft 0.14.0, k-ω SST:
+With the version after 0.14.0, k-ω SST:
 
 | t/D | N_P, measured (the fit) | 84 000 to 92 000 cells | | 388 000 to 441 000 cells | |
 |---|---|---|---|---|---|
-| 0.0082 | 5.95 | 5.08 | −15 % | 5.51 | −7 % |
-| 0.0204 | 5.27 | 5.07 | −4 % | 4.97 | −6 % |
-| 0.0337 | 4.53 | 4.67 | +3 % | 4.64 | +2 % |
+| 0.0082 | 5.95 | 5.44 | −8 % | 5.67 | −5 % |
+| 0.0204 | 5.27 | 5.01 | −5 % | 5.24 | −1 % |
+| 0.0337 | 4.53 | 4.70 | +4 % | 4.85 | +7 % |
 
-The thinner the blades, the more power the turbine takes in the runs too, but by 9 % and 19 % on the
-two grids from the thickest to the thinnest where the fit has 31 %. The middle blades come out at
-5.07, next to the 4.99 that Gimbun and others interpolate between the measurements themselves. On
+The thinner the blades, the more power the turbine takes in the runs too, but by 16 % and 17 % on
+the two grids from the thickest to the thinnest where the fit has 31 %. The middle blades come out
+at 5.01, next to the 4.99 that Gimbun and others interpolate between the measurements themselves. On
 the coarser grid a blade is two cells thick, and four on the finer one. The flow does not come quite
-to rest: tank and baffles take up the turbine's torque within 2 to 7 %, and in long runs the power
+to rest: tank and baffles take up the turbine's torque within 1 to 5 %, and in long runs the power
 number swings by up to 2 % about its mean. The numbers here are means over 200 iterations in which
-it stood still within half a per cent, after 450 to 2000 of them.
+it stood still within half a per cent, after 650 to 1250 of them.
 
 **The turbine turning past the baffles** (sliding mesh, t/D 0.0204). N_P is 5.27 by the fit and 4.99
 between the measurements themselves:
 
 | Cells, the whole tank | Frozen rotor, steady | | Frozen rotor, in time | Turning, the fifth revolution | |
 |---|---|---|---|---|---|
-| 51 128 | 4.38 | −17 % | 4.51 | 4.57 | −13 % |
-| 146 900 | 4.99 | −5 % | 5.09 | 5.14 | −2 % |
+| 51 128 | 4.45 | −16 % | 4.62 | 4.66 | −11 % |
+| 146 900 | 4.97 | −6 % | 5.09 | 5.01 | −5 % |
 
-The turning itself does little to the power: the turbine takes 1.2 % more on the coarser grid and
-1.1 % more on the finer one than the same rotor standing still, both stepped in time. The steps in
-time do more. A steady run of the frozen rotor takes 3 and 2 % less power than one in time, since it
+The turning itself does little to the power: the turbine takes 0.9 % more on the coarser grid and
+1.5 % less on the finer one than the same rotor standing still, both stepped in time. The steps in
+time do more. A steady run of the frozen rotor takes 4 and 2 % less power than one in time, since it
 smooths the pressure from cell to cell more ([known limits](../../docs/known-limits.md)). With the
-turbine turning, the power is 13 % under the fit on 51 000 cells and 2 % under it on 147 000. From
-the second turn on it stands still within 0.2 %. In the fifth, tank and baffles take up 0.8 % and
-2.8 % more torque than the turbine gives. The turbine pumps 0.66 and 0.73 N D³ out between the edges
-of its blades, where 0.69 to 0.79 have been measured.
+turbine turning, the power is 11 % under the fit on 51 000 cells and 5 % under it on 147 000. From
+the second turn on it stands still within 1.4 %. In the fifth, tank and baffles take up 0.4 % and
+8.7 % more torque than the turbine gives. On the finer grid that share still grows from turn to turn
+(5.13 in the first, 5.45 in the fifth), as it did with 0.14.0: the stream in the tank takes longer
+to settle than the power. The turbine pumps 0.65 and 0.74 N D³ out between the edges of its blades,
+where 0.69 to 0.79 have been measured.
 
 The largest mean radial speed of the stream, over the speed of the tips, in the fifth revolution:
 
 | Radius over that of the tips | 51 128 cells | 146 900 cells | | Measured by Kysela and others |
 |---|---|---|---|---|
-| 1.1 | 0.75 | 0.80 | −13 % | 0.91 |
-| 1.2 | 0.74 | 0.81 | −9 % | 0.90 |
+| 1.1 | 0.74 | 0.79 | −14 % | 0.91 |
+| 1.2 | 0.74 | 0.80 | −11 % | 0.90 |
 | 1.4 | 0.67 | 0.72 | −2 % | 0.74 |
-| 1.8 | 0.55 | 0.62 | +12 % | 0.56 |
-| 2.0 | 0.52 | 0.57 | +14 % | 0.50 |
-| 2.2 | 0.48 | 0.54 | +19 % | 0.45 |
+| 1.8 | 0.56 | 0.61 | +10 % | 0.56 |
+| 2.0 | 0.54 | 0.57 | +13 % | 0.50 |
+| 2.2 | 0.50 | 0.53 | +18 % | 0.45 |
 
-On the finer grid the stream leaves the blades 13 % slower than Kysela and others measured, but
-within the 0.69 to 0.87 that others did, and it loses less speed on its way out, so that it is 19 %
+On the finer grid the stream leaves the blades 14 % slower than Kysela and others measured, but
+within the 0.69 to 0.87 that others did, and it loses less speed on its way out, so that it is 18 %
 too fast at 2.2 times the radius of the tips. That fits with the too weak turbulence that RANS
 models have in this stream (below). The mixing plane is not run yet.
 
 With the curvature correction, which the advisor suggests for all that turns, the thin blades' power
-number is 5.17 (−13 %) for 5.08 without it.
+number is 5.35 (−10 %) for 5.44 without it.
 [More on it](../../VALIDATION.md#rotating-parts-with-the-curvature-correction).
 
 ## Tolerances
@@ -144,9 +146,9 @@ See tolerances.toml (the tests assert them).
 `cargo xtask validate fv-stirred-tank-rushton` (the tank on a coarse grid, about 40 seconds of
 processor time, and the checks of the rotating frame and the sliding mesh on circular Couette
 flow), `--tier standard` (three thicknesses on 84 000 to 92 000 cells, about 12 minutes on four
-processors), `--tier full` (the same three on 390 000 cells, an hour and a half there, and the two
-sliding meshes, half an hour and an hour and 40 minutes; one alone goes with
-`cargo xtask validate fv-stirred-tank-rushton:whole-tank-coarse-sliding`).
+processors), `--tier full` (the same three on 390 000 cells, an hour and a half there, and the
+two sliding meshes, 40 minutes and two hours; one alone goes with `cargo xtask validate
+fv-stirred-tank-rushton:whole-tank-coarse-sliding`).
 
 ## Sources (clean-room)
 * K. Rutherford, S. M. S. Mahmoudi, K. C. Lee and M. Yianneskis, "The influence of Rushton impeller

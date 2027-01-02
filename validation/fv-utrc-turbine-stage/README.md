@@ -57,39 +57,41 @@ flow; the angle is from the axis, behind the rotor relative to it:
 
 | C_x/U_m | Row | Force round the axis | measured | | Pressures off by | Behind it: speed along the axis | measured | angle | measured |
 |---|---|---|---|---|---|---|---|---|---|
-| 0.68 | first vanes | 1.66 | 1.71 | −3 % | 0.11 | 0.70 | 0.69 | 66.5° | 67.6° |
-|  | rotor | 1.97 | 1.89 | +4 % | 0.20 | 0.75 | 0.76 | −58.7° | −59.7° |
-|  | second vanes | 1.69 | 1.68 | 0 % | 0.17 | 0.67 | 0.67 | 65.2° | 66.3° |
-| 0.78 (design) | first vanes | 1.90 | 1.98 | −4 % | 0.16 | 0.81 | 0.80 | 66.5° | 67.6° |
-|  | rotor | 2.42 | 2.34 | +4 % | 0.25 | 0.86 | 0.89 | −58.5° | −58.3° |
-|  | second vanes | 2.09 | 2.05 | +2 % | 0.22 | 0.76 | 0.76 | 65.4° | 66.3° |
-| 0.96 | first vanes | 2.34 | 2.43 | −4 % | 0.21 | 1.00 | 0.99 | 66.5° | 67.3° |
-|  | rotor | 3.24 | 3.13 | +4 % | 0.48 | 1.05 | 1.09 | −58.3° | −58.4° |
-|  | second vanes | 2.77 | 2.72 | +2 % | 0.18 | 0.93 | 0.91 | 65.2° | 66.7° |
+| 0.68 | first vanes | 1.66 | 1.71 | −3 % | 0.11 | 0.70 | 0.69 | 66.7° | 67.6° |
+|  | rotor | 1.96 | 1.89 | +4 % | 0.20 | 0.75 | 0.76 | −58.1° | −59.7° |
+|  | second vanes | 1.65 | 1.68 | −2 % | 0.16 | 0.66 | 0.67 | 65.5° | 66.3° |
+| 0.78 (design) | first vanes | 1.91 | 1.98 | −4 % | 0.16 | 0.81 | 0.80 | 66.6° | 67.6° |
+|  | rotor | 2.42 | 2.34 | +3 % | 0.26 | 0.86 | 0.89 | −57.8° | −58.3° |
+|  | second vanes | 2.06 | 2.05 | +1 % | 0.20 | 0.74 | 0.76 | 65.8° | 66.3° |
+| 0.96 | first vanes | 2.35 | 2.43 | −3 % | 0.21 | 0.99 | 0.99 | 66.6° | 67.3° |
+|  | rotor | 3.24 | 3.13 | +3 % | 0.52 | 1.06 | 1.09 | −57.3° | −58.4° |
+|  | second vanes | 2.70 | 2.72 | 0 % | 0.16 | 0.89 | 0.91 | 66.2° | 66.7° |
 
 The design flow on three grids (first vanes, rotor and second vanes):
 
 | Cells | Force on the three rows | Their pressures off by | Angle behind the rotor |
 |---|---|---|---|
-| 34 406 | 1.88, 2.40, 2.14 | 0.12, 0.25, 0.23 | −61.8° |
-| 237 636 | 1.90, 2.42, 2.09 | 0.16, 0.25, 0.22 | −58.5° |
-| 735 616 | 1.92, 2.43, 2.18 | 0.08, 0.27, 0.29 | −58.4° |
+| 34 406 | 1.88, 2.40, 2.15 | 0.11, 0.24, 0.20 | −62.2° |
+| 237 636 | 1.91, 2.42, 2.06 | 0.16, 0.26, 0.20 | −57.8° |
+| 735 616 | 1.91, 2.43, 2.15 | 0.09, 0.26, 0.25 | −58.1° |
 | Measured | 1.98, 2.34, 2.05 | | −58.3° |
 
 Behind the rows the air has the speed along the axis that the probe found within 4 % and its direction within
-1.5° on 237 636 cells, at all three flows. The pressures are off in the same places each time:
+2.0° on 237 636 cells. Behind the rotor at the design flow it is 3 % too slow there and leaves 0.5° too near to
+the axis; the finest grid has it within 1 % and 0.2°. The pressures are off in the same places each time:
 
-- The first vanes' suction side is 0.2 to 0.3 too weak behind the throat at the design flow, and 0.05 to 0.2 on
+- The first vanes' suction side is 0.2 to 0.3 too weak behind the throat at the design flow, and 0.1 to 0.2 on
   the finest grid.
 - The rotor's suction side is 0.3 to 0.5 too strong between a quarter and 60 % of its length, on the finest grid
-  too, and up to 1.0 at the largest flow.
-- The second vanes' suction side is 0.3 to 0.5 too strong over the front 60 %. They have not settled on the grid
-  either: from the middle one to the finest the force on them rises by 4 %, and the air behind them leaves 1.6°
+  too, and up to 1.1 at the largest flow.
+- The second vanes' suction side is 0.2 to 0.5 too strong over the front 60 %. They have not settled on the grid
+  either: from the middle one to the finest the force on them rises by 4 %, and the air behind them leaves 2.3°
   nearer the axis.
-- On the pressure side the computed suction peaks just ahead of the round trailing edges, by 0.2, 0.5 and 1.0 more
-  than the taps there show on the finest grid.
-- At the nose of the second vanes the suction is 1.4 too weak at the design flow. There it changes by more than 1
-  over a hundredth of the length, and a mixing plane leaves out the rotor's wakes that sweep over it.
+- On the pressure side the computed suction peaks just ahead of the round trailing edges, by 0.3, 0.4 and 1.0
+  more than the taps there show on the finest grid.
+- At the nose of the second vanes the suction is 1.4 to 1.5 too weak at the design flow. There it changes by
+  more than 1 over a hundredth of the length, and a mixing plane leaves out the rotor's wakes that sweep over
+  it.
 
 Every row gets the flow that goes into the first within 0.1 %. This case found two faults of the mixing
 planes in 0.13.0. They gave the rotor 6.9 % too much, since a passage's share of the circle came out too

@@ -155,21 +155,20 @@ have to find them by trial. Each one is checked against the code or the docs of 
 * [Actuator lines](models/actuator-line.md) give a rotor too much power as long as the cells are
   large beside its blades. The force is spread over two cells, and the tip vortices it leaves slow
   the air at the tips too little: 18 % too much for a model wind turbine at its design point with 8
-  cells along the radius and 10 % with 16, and 39 and 23 % when it turns a third faster. There is no
+  cells along the radius and 10 % with 16, and 40 and 23 % when it turns a third faster. There is no
   correction for that yet. A [disk on its blade elements](models/propeller-disk.md#blade-elements)
-  is 5 and 6 % over there: take the power from the disk, and the lines for the wake as it turns.
+  is 5 % over at both: take the power from the disk, and the lines for the wake as it turns.
 * A steady run smooths the pressure from cell to cell, the more the larger the cells are and the nearer
   the momentum relaxation is to 1, and more than a run in time does. On coarse grids that moves a
   rotor's numbers by some per cent. The turbine of a stirred tank, standing still in a rotating zone,
-  has a power number of 4.38 in a steady run on 51 000 cells and 4.51 when it is stepped in time, and
-  4.99 and 5.09 on 147 000. In 0.13.0 the fan FAN-01 takes 350 W on 45 000 cells with the solver's own
+  has a power number of 4.45 in a steady run on 51 000 cells and 4.62 when it is stepped in time, and
+  4.97 and 5.09 on 147 000. In 0.13.0 the fan FAN-01 takes 350 W on 45 000 cells with the solver's own
   relaxation of 0.6 and 339 W with 0.75, and 336 and 332 W on 120 000. Keep the relaxation as it is when
   you compare runs, and compare a sliding mesh with a frozen rotor that is stepped in time too.
 * The turbine of a [tank without baffles](../VALIDATION.md#rotating-parts-a-tank-without-baffles) gives off more
-  torque in a run than the tank takes up, where the two should be equal: about a fifth more on the grids of the
-  validation case, and half as much again on a coarse one. Up to 0.14.0 a part of it was a torque that is not there, from a
-  half of the turbulent stress that the solver for one fluid left out. Go by the torque on the tank's wall, which is 4 to 11 %
-  over the measured one.
+  torque in a run than the tank takes up, where the two should be equal: 5 to 13 % on the grids of the
+  validation case, and half as much again on a coarse one (up to 0.14.0, which left out a half of the turbulent
+  stress, 17 to 23 %). Go by the torque on the tank's wall, which is 7 to 17 % over the measured one.
 * A grid that needs more memory than the computer has left, page file included, is refused before it
   is made, with the size that fits; one that fits only with the disk's help gets a warning, since it
   is many times slower. The estimate is 3.4 to 6.6 kB a cell for the pressure-based solver and 2.0 to

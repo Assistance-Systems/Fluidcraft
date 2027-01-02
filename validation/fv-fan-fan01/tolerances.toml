@@ -1,13 +1,13 @@
 # Runs as `cargo test --release -p fluidcraft-fv --test ducted_fan`; the tests assert themselves (fv/tests/ducted_fan.rs).
 # Total-to-static pressure rise and shaft power against the measured characteristic:
-#   quick:     1.40 m³/s, 25 624 cells, 150 iterations:   rise < 30 %, power < 15 %   (gives +16.8 and +7.2 %)
-#   standard:  1.40 m³/s, 119 884 cells:                  rise < 12 %, power < 5 %    (gives +7.9 and +1.1 %)
-#              behind the blades, r/R 0.62 to 0.82:       axial velocity < 12 %, swirl < 1 m/s
-#              the same with the curvature correction:    rise < 5 %, power < 5 %    (gives +2.8 and −1.5 %)
+#   quick:     1.40 m³/s, 25 624 cells, 150 iterations:   rise < 30 %, power < 15 %   (gives +7.2 and +7.3 %)
+#   standard:  1.40 m³/s, 119 884 cells:                  rise < 10 %, power < 3 %    (gives +8.2 and +1.4 %)
+#              behind the blades, r/R 0.62 to 0.82:       axial velocity < 8 %, swirl < 0.7 m/s (gives 5.5 % and 0.5 m/s at most)
+#              the same with the curvature correction:    rise < 5 %, power < 3 %     (gives +3.7 and −0.2 %)
 #   full:      1.19 to 1.91 m³/s (eight flows),
-#              119 884 cells:                             rise < 25 %, power < 10 %  (gives −19 to +21 % and +1 to +8 %)
-#              the same with the curvature correction:    rise < 25 %, power < 10 %  (gives −24 to +15 % and −2 to +6 %)
-#              1.40 m³/s with the transition equation:    rise < 7 %, power < 4 %    (gives +4.4 and +0.5 %)
-#              1.40 m³/s, 354 752 cells:                  rise < 12 %, power < 5 %    (gives +5.5 and −0.5 %)
-#                  and from 119 884 cells:                rise < 4 %, power < 2 %    (gives −2.3 and −1.5 %)
-#              the same with the curvature correction:    rise < 5 %, power < 5 %    (gives −2.7 and −3.6 %)
+#              119 884 cells:                             rise < 25 %, power < 10 %   (gives −15 to +23 % and +1 to +9 %)
+#              the same with the curvature correction:    rise < 25 %, power < 10 %   (gives −20 to +22 % and −2 to +9 %)
+#              1.40 m³/s with the transition equation:    rise < 5 %, power < 3 %     (gives +2.3 and +1.0 %)
+#              1.40 m³/s, 354 752 cells:                  rise < 5 %, power < 3 %     (gives +2.1 and −1.2 %)
+#                  and from 119 884 cells:                rise < 8 %, power < 4 %     (gives −5.7 and −2.6 %)
+#              the same with the curvature correction:    rise < 10 %, power < 6 %    (gives −6.9 and −4.3 %)

@@ -195,10 +195,12 @@ mesh, a zone without an axis, or thermal radiation.
   angular momentum, turbulence and scalar, a stage runs end to end and reports the plane, and a
   glued interface is the old one bit for bit. Tests:
   `cargo test -p fluidcraft-fv --profile fast --test mixing_plane`.
-* `fv-utrc-turbine-stage` (partial): guide vanes, rotor and second vanes of UTRC's large-scale rotating rig, one passage of each
-  between rotational periodic pairs, joined by two mixing planes. At the design flow the force on the three rows at midspan is
-  −4, +4 and +2 % from the one measured, and the pressures round their airfoils are 0.25 or less off on average between the
-  edges, where they range over 5 to 7 ([VALIDATION.md](../../VALIDATION.md#rotating-parts-a-turbine-of-three-blade-rows-utrc)). Tests:
+* `fv-utrc-turbine-stage` (partial): guide vanes, rotor and second vanes of UTRC's large-scale
+  rotating rig, one passage of each between rotational periodic pairs, joined by two mixing planes.
+  At the design flow the force on the three rows at midspan is −4, +3 and +1 % from the one
+  measured, and the pressures round their airfoils are 0.26 or less off on average between the
+  edges, where they range over 5 to 7
+  ([VALIDATION.md](../../VALIDATION.md#rotating-parts-a-turbine-of-three-blade-rows-utrc)). Tests:
   `cargo test --release -p fluidcraft-fv --test turbine_stage`.
 * Mixing-plane variants of `fv-centrifugal-pump` (ERCOFTAC; Ubaldi et al. 1996: the impeller's
   averaged outflow) and `fv-stirred-tank-rushton` (Wu and Patterson 1989: the impeller stream),

@@ -67,14 +67,14 @@ From one answer to a choice: runs side by side, studies of any number in the cas
   that is lower than the flames, with a button that makes it higher.
 
 - **More parts that turn, against measurements.** A turbine of three blade rows joined by two mixing planes (`fv-utrc-turbine-stage`, measured for
-  NASA): at three flows, on 238 000 cells, the force round the axis on each row is within 5 % of the measurement, and the air behind the rows
-  within 4 % in speed and 1.5° in direction. The stirred tank (`fv-stirred-tank-rushton`) now also has a turbine that really turns past the
-  baffles, on a sliding mesh: on the finer grid its power is 2.5 % under the measurement. NTNU's model wind turbine also runs without its
-  blades in the grid, with the section's measured lift and drag: as a disk on its blade elements (`fv-blade-ntnu-bt1`: power +5 % and thrust +1 %
-  at the design point) and as three turning lines of force (`fv-line-ntnu-bt1`: +10 and −7 %). A tank without baffles (`vof-stirred-tank-vortex`,
-  measured in Palermo) takes up 4 to 11 % more power than measured at four speeds with the curvature correction; without it its turbine
-  takes 2.4 times the measured power. The disk, the tank with baffles, the propeller, the fan and the wind turbine are run again with the
-  solver of 0.14.0, and every number of the rotors' tables is a test that `cargo xtask validate` can run.
+  NASA): at three flows, on 238 000 cells, the force round the axis on each row is within 4 % of the measurement, and the air behind the rows
+  within 4 % in speed and 2.0° in direction. The stirred tank (`fv-stirred-tank-rushton`) now also has a turbine that really turns past the
+  baffles, on a sliding mesh: on the finer grid its power is 5 % under the measurement. NTNU's model wind turbine also runs without its blades in
+  the grid, with the section's measured lift and drag: as a disk on its blade elements (`fv-blade-ntnu-bt1`: power +5 % and thrust +1 % at the
+  design point) and as three turning lines of force (`fv-line-ntnu-bt1`: +10 and −7 %). A tank without baffles (`vof-stirred-tank-vortex`,
+  measured in Palermo) takes up 7 to 17 % more power than measured at four speeds with the curvature correction; without it its turbine takes 2.6
+  times the measured power. The disk, the tank with baffles, the propeller, the fan and the wind turbine are run again with this version's solver,
+  and every number of the rotors' tables is a test that `cargo xtask validate` can run.
 - **The curvature correction runs with a free surface.** k-ω SST, Spalart–Allmaras and DES take it in the free-surface solver as they do for one
   fluid, in the frames of rotating zones too: tick *Curvature correction* under the turbulence model, or `curvature_correction.set`. Before, the
   run went without it and the check said so. The factor is a field of the run, and the advisor suggests it where something turns the water.

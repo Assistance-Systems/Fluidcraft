@@ -193,7 +193,7 @@ stay where they stand.
 To see what the turning itself does, compare the sliding mesh with the frozen rotor stepped in time
 on the same mesh, not with the steady run. In a [stirred
 tank](../../VALIDATION.md#rotating-parts-a-stirred-tank-rushton-turbine) the steps in time move the
-power of the frozen rotor by 3 % on 51 000 cells and 2 % on 147 000, and the turning by +1 and +1 %.
+power of the frozen rotor by 4 % on 51 000 cells and 2 % on 147 000, and the turning by +1 and −1 %.
 
 Between the two lies the **mixing plane** of turbomachinery: the rotor's row in a frozen-rotor
 zone, the stator's row at rest, meshed apart and joined by an interface that passes the flow
@@ -375,21 +375,23 @@ needed at their design points, with k-ω SST and the first cells at y+ about 1:
 
 | Rotor | Cells per blade | Off from the measurement |
 |---|---|---|
-| Ship propeller P4119: thrust, torque | 16 000 | −1, +6 % |
-| | 74 000 | −4, +0.7 % |
-| | 217 000 | −2, +1 % |
-| Wind turbine NTNU T1: power, thrust | 19 000 | −19, −9 % |
-| | 70 000 | −6, −6 % |
-| | 156 000 | 0, −3 % |
-| | 305 000 | +1, −4 % |
-| Axial fan FAN-01: pressure rise, power | 26 000 | +17, +5 % |
-| | 45 000 | +11, +3 % |
+| Ship propeller P4119: thrust, torque | 16 000 | +2, +9 % |
+| | 74 000 | 0, +3 % |
+| | 217 000 | 0, +3 % |
+| Wind turbine NTNU T1: power, thrust | 19 000 | −28, −14 % |
+| | 70 000 | −5, −6 % |
+| | 156 000 | +1, −4 % |
+| | 305 000 | +2, −3 % |
+| Axial fan FAN-01: pressure rise, power | 26 000 | +11, +5 % |
+| | 45 000 | +14, +5 % |
 | | 120 000 | +8, +1 % |
-| | 355 000 | +5, 0 % |
+| | 355 000 | +2, −1 % |
 
-A fine grid takes long to come to rest: at its design flow the fan needs about 1000 iterations on 26
-000 to 120 000 cells and 3350 on 355 000, and what it shows on the way there can be 10 % off. At its
-other flows it needs 700 to 1100 on 120 000 cells.
+A fine grid takes long to come to rest. At its design flow the fan's rise stays within 1 Pa from
+2400 iterations on with 120 000 cells. With 355 000 it still stood at 157 Pa after 1200, 22 % over
+where it ends, and after 5950 it still falls by 0.3 Pa in 200. On 26 000 cells it goes up and down
+for good. At its other flows the fan needs 850 to 2450 iterations on 120 000 cells, and at 1.36 m³/s
+its rise still moves by 1 Pa after 4000.
 
 These grids follow the blade: 20 to 56 cells along each side of its section, close together at the
 nose and the trailing edge. The automatic mesh does not do that yet. Its cells are as long as they are
@@ -422,15 +424,15 @@ for each blade, and gets 1 % more thrust and 5 % more torque than was measured
   for what turns. The measured fan up to its design flow and the stirred tank come nearer to the
   measurement with it, and the disk, the propeller and the wind turbine stay as they are
   ([VALIDATION.md](../../VALIDATION.md#rotating-parts-with-the-curvature-correction)). A tank without
-  baffles needs it: without it the turbine takes 2.4 times the measured power.
+  baffles needs it: without it the turbine takes 2.6 times the measured power.
 * Where the fluid outside the rotor turns more slowly than the rotor, as in a tank without baffles,
   let the zone close round the blades. In the turning frame the slow fluid crosses the cells fast,
   and a coarse grid smears its rotation out: with the whole of such a tank in the zone 7000 cells
   gave 2.5 for the turbine's power number, where the small zone gives 1.4 and 0.9 is measured.
-* In a tank without baffles the turbine's torque comes out about a fifth higher than the tank's: go by the
-  tank's. Up to 0.14.0 turbulent water that turns with an uneven eddy viscosity felt a torque that is not
-  there, since the solver for one fluid left out the half of the turbulent stress that comes from the
-  transposed velocity gradient. That was a part of it, and the other measured rotors did not notice it.
+* In a tank without baffles the turbine's torque comes out 5 to 13 % higher than the tank's: go by the
+  tank's. Up to 0.14.0 it was 17 to 23 %. Turbulent water that turns with an uneven eddy viscosity felt
+  a torque that is not there then, since the solver for one fluid left out the half of the turbulent
+  stress that comes from the transposed velocity gradient. The other measured rotors did not notice it.
 * 0.13.0 did not turn everything that has a direction between rotational periodic sides, the force
   of a rotating zone among others. That is corrected since. On grids as fine as those of the
   measured rotors in [VALIDATION.md](../../VALIDATION.md#rotating-parts) it moves little, but a
