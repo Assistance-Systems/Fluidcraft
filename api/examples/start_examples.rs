@@ -296,7 +296,8 @@ fn house_and_trees(s: &mut Session, dir: &Path) -> Vec<String> {
     for a in advice["advice"].as_array().unwrap().iter().filter(|a| a["rule"].as_str().is_some_and(|r| r.starts_with("bp.vegetation"))) {
         ok(execute(s, a["fix"]["command"].as_str().unwrap(), a["fix"]["params"].clone()));
     }
-    mesh_and_steps(s, "2 m", "0.5 m", 0, 500);
+    // (it settles after some 540 iterations: the force that lifts the roof is the last to come to rest)
+    mesh_and_steps(s, "2 m", "0.5 m", 0, 700);
     // (the trees' wake is slow to come to rest: closer than the 0.5 % of a Standard run)
     ok(execute(s, "object.patch", json!({"kind": "stop", "name": "Drag coefficient converged", "path": "/tolerance", "value": 0.002})));
     without_layers(s, "A quick example of the wind around a house. Thin cells along its walls give it about a sixth more drag, and take longer to compute.");

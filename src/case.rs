@@ -3704,18 +3704,14 @@ impl Case {
         synced.sync_setup();
         v.extend(self.surface_report_issues(&synced));
         v.extend(synced.stat_report_issues());
-        // the lattice has a turbulence model of its own: its run and the advisor say when a rough wall is smooth to it
+        // the lattice has a turbulence model of its own: its run and the advisor say when a rough wall is smooth to it. And what comes in through its open
+        // sides is as warm as the surroundings were when the run started, where they say nothing else
         let lattice = matches!(synced.solver.method, SolverMethod::Lbm { .. }) && synced.is_tunnel_region();
+        let not_there = |i: &CaseIssue| lattice && matches!(i.rule.as_str(), "boundary.roughness_unused" | "boundary.opening_temperature");
         // with an ideal gas the pressure-based solver stops at what these say of the density-based one, which leaves it out
         let runner = synced.runner();
         let of_the_other = |i: &CaseIssue| runner == Some(Runner::Gas) && i.rule.ends_with(".density_based");
-        v.extend(
-            synced
-                .setup
-                .issues()
-                .into_iter()
-                .filter(|i| i.rule != "geometry.none" && !of_the_other(i) && !(i.rule == "boundary.roughness_unused" && lattice)),
-        );
+        v.extend(synced.setup.issues().into_iter().filter(|i| i.rule != "geometry.none" && !of_the_other(i) && !not_there(i)));
         // settings the solver of the run refuses or leaves out
         if let (Some(runner), Some(r)) = (runner, synced.setup.regions.get(0)) {
             // the start a wind tunnel has from its speed is not one you chose
