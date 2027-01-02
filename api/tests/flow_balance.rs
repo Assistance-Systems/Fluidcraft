@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! What the reports say that flows into a duct is what they say that flows out of it, for every solver and every kind of density:
 //! the mass and the volume through a boundary are the solver's own (`api::surface_reports`), not made again from the velocity on the
-//! face and the density of the cell beside it.
+//! face and the density of the cell beside it. So is the temperature on a wall.
 
 use fluidcraft_api::{execute, Session};
 use fluidcraft_mesh::block::{BlockMesh, CellShape};
@@ -82,6 +82,14 @@ impl Duct {
                 self.ok("report.add", json!({"report": {"name": format!("{statistic} {b}"), "type": "surface", "statistic": statistic, "parts": [b]}}));
             }
         }
+        let v = self.run(steps);
+        // (what flows is positive out of the fluid)
+        let [mass, volume] = ["mass_flow", "volume_flow"].map(|s| [-v(&format!("{s} in")), v(&format!("{s} out"))]);
+        Flows { mass, volume }
+    }
+
+    /// Runs `steps` steps, and gives what a report says at the end, by its name.
+    fn run(mut self, steps: usize) -> impl Fn(&str) -> f64 {
         for c in self.s.case.stopping.iter().map(|c| c.name.clone()).collect::<Vec<_>>() {
             self.ok("object.delete", json!({"kind": "stop", "name": c}));
         }
@@ -92,11 +100,8 @@ impl Duct {
         let end = self.ok("run.status", json!({"wait_s": 300, "until_end": true}));
         assert_eq!(end["state"], "finished", "{end}");
         let r = self.ok("report.get", json!({}));
-        let v = |n: &str| r["reports"][n]["latest"].as_f64().unwrap_or(f64::NAN);
         let _ = std::fs::remove_dir_all(&self.dir);
-        // (what flows is positive out of the fluid)
-        let [mass, volume] = ["mass_flow", "volume_flow"].map(|s| [-v(&format!("{s} in")), v(&format!("{s} out"))]);
-        Flows { mass, volume }
+        move |name| r["reports"][name]["latest"].as_f64().unwrap_or(f64::NAN)
     }
 }
 
@@ -212,4 +217,26 @@ fn mixtures_and_free_surfaces_flow_out_with_their_mass() {
             assert!(more(f.mass).abs() < 1e-3 && more(f.volume).abs() < 1e-3, "{kind}, {shape:?}: {f:?}");
         }
     }
+}
+
+/// A wall that gives off heat is warmer than the fluid in the cells beside it, by what it takes to send the heat through the half of a cell. A report on the wall gave the
+/// temperature of those cells.
+#[test]
+fn a_report_on_a_warm_wall_gives_the_temperature_of_the_wall() {
+    let mut d = duct("constant", CellShape::Hex);
+    d.set("energy.set", json!({"energy": {"initial_temperature": 300.0}}));
+    d.on("boundary.thermal", "floor", json!({"thermal": {"type": "heat_flux", "value": 100.0}}));
+    for (name, field) in [("floor", "Temperature"), ("its own", "Wall temperature")] {
+        d.ok("report.add", json!({"report": {"name": name, "type": "surface", "statistic": "minimum", "field": field, "parts": ["floor"]}}));
+    }
+    let air = d.region();
+    d.ok("report.add", json!({"report": {"name": "warmest air", "type": "volume", "statistic": "maximum", "field": "Temperature", "parts": [air]}}));
+    let of_air = d.s.case.setup.material("Air").unwrap().thermal.unwrap().conductivity;
+    let v = d.run(150);
+    let (floor, own, air) = (v("floor"), v("its own"), v("warmest air"));
+    println!("the floor {floor:.2} K, its own temperature {own:.2} K, the warmest air {air:.2} K");
+    // (at the front of the duct, where the air beside the floor is as it came in, with the half of a cell 25 mm high)
+    let sends = 100.0 * 0.025 / of_air;
+    assert!((floor - own).abs() < 1e-6 && (floor - 300.0 - sends).abs() < 0.1 * sends, "{floor} K, {own} K, and {sends} K to send the heat");
+    assert!(floor > air, "the coldest place on the floor has {floor} K, the warmest air {air} K");
 }

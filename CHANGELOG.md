@@ -144,9 +144,11 @@ From one answer to a choice: runs side by side, studies of any number in the cas
   resolve the layer at the wall give a force of 0.75, the cells of an automated mesh gave 0.43 and give 0.78 now. Up one of 30° it was 0.30 and is 0.37 (0.42 is
   right), and down one of 35°, as steep as the back of a car, 0.25 and 0.32 (0.32). A beam of a square section across a stream has a drag of 1.94 on 8 and on 16
   cells in its height, where it was 1.83 and 1.87. Parts with sharp edges get more drag with that: cubes, a disc, half a ball and a cone in the wind 2 to 8 %, and
-  the Ahmed car body 18 to 20 % on cells of 13 mm. **Their drags are not to be compared with those from older versions.** The false suction cooled the
-  front edges of fins too well. A thin fin in a stream, on the cells of the start page's chip, gave off 10 to 12 % more heat than on cells eight times
-  finer, and gives off 3 to 5 % less now. The chip itself gets 58 °C hot where it was 54 °C.
+  the Ahmed car body 18 to 20 % on cells of 13 mm. **Their drags are not to be compared with those from older versions.** In the first steps of a run in
+  time the difference is larger: when a stream meets such a beam at once, its drag was 1.95 after 0.15 of the time that the stream takes past it, and is
+  2.59 now (2.61 on cells that resolve its edges). The false suction cooled the front edges of fins too well. A thin fin in a stream, on the cells of the
+  start page's chip, gave off 10 to 12 % more heat than on cells eight times finer, and gives off 3 to 5 % less now. The chip itself gets 58 °C hot where it
+  was 54 °C.
 - **The pressure on a curved wall turns the whole flow beside it.** The cells on a wall got half of the push that keeps them on its curve. Water that goes
   round a shaft lost 17 to 27 % of its speed in less than half a turn, and in very thick oil the pressure on the wall was off by up to a tenth. Now the
   pressure on the wall is the one that the flow through the cell asks for. A plate across a stream has a drag within 1 % of that on fine cells already
@@ -224,6 +226,9 @@ From one answer to a choice: runs side by side, studies of any number in the cas
 - **Mass and volume flow reports say what the solver carries through a boundary.** They were made again from the speed on the boundary and the density of the
   cell beside it, and in a duct with heated walls 6 % more went out than came in. Every solver gives its own flow through each face now, and what goes in
   comes out to the last digit shown.
+- **A report of the temperature on a wall gives that of the wall.** It gave that of the fluid in the cells beside it: on a floor that gives off 100 W/m² to
+  air that flows over it, on cells 50 mm high, it said 300 K where the floor itself has 399 K. The same goes for the density, smoke and gas shares on a
+  boundary.
 - **The total pressure of a gas is measured from the reference pressure, like its pressure.** In the pressure-based solver it was 101 325 Pa too high. *Absolute
   total pressure* is a field of its own.
 - **Air along walls keeps its speed on tetrahedra and triangles.** Beside a wall the slope of the velocity across a cell was carried along the wall to the next
@@ -364,8 +369,8 @@ From one answer to a choice: runs side by side, studies of any number in the cas
 - **A pressure drop starts at every kind of inlet.** With a mass flow, a volume flow or a total pressure at the inlet of a pipe or a pump the report had no value, and the case was said to have no inlets. An outflow is an outlet for it too.
 - **A mesh too large for the computer's memory is told before the run starts.** *Final* on a large part can take 100 GB, and with the finite-volume solver that was found out only when the mesh had been made. The box above the tree and the check before a run now say what the run takes and what the computer has left, with a button for the fidelity that fits, and a run that cannot fit does not start.
 - **The memory and the time told before a finite-volume run are what it takes.** The memory was told too low: a run on 70 000 to 389 000 cells holds 6.0 to 6.6 kB
-  a cell, and 4.9 kB was told (5.1 kB and 3.8 kB with the density-based solver). An iteration of the pressure-based solver takes 30 % more of the processor's
-  time than before the corrections above, and a cell 0.6 kB more memory. The time told before the first run on a computer goes by that.
+  a cell, and 4.9 kB was told (5.1 kB and 3.8 kB with the density-based solver). An iteration of the pressure-based solver takes 23 to 30 % more
+  time on the processor than before the corrections above, and a cell 0.6 kB more memory. The time told before the first run on a computer goes by that.
 - **Runs on a car with a prism stack pinched shut no longer diverge, as they did in 0.14.0 (DrivAer, simplified, 293 k cells: it 42; 0.13.x ran 150).** The rule for the centres of thin cells (0.14.0) moved the centre of a cell with only three faces a sixth of its size, and that one cell sent the run to 1e6 m/s. Cells with fewer than four faces keep the pyramids' centroid again.
 - **An LES counts the thin cells at walls for its Courant number.** The largest Courant number a run in time shows, its advice afterwards and adaptive time steps left out the cells at walls (those closer than their own longest edge). That is right for RANS, where the flow goes along thin wall cells, but a wall-resolved LES has its eddies there, and a mesh with finer streamwise cells at the wall than away from it could run above Courant 1 there unnoticed. The automatic LES time step already used every cell; now the reported and adaptive Courant number does too. DES keeps the rule (its attached layers are RANS).
 
