@@ -151,7 +151,7 @@ redraws the charts.
 | Sod shock tube, density-based compressible solver | Shock, contact and rarefaction against the exact Riemann solution; four fluxes, three limiters | L1 error of ρ 0.0034 (HLLC, 200 cells) and 0.0018 (400 cells); star-region pressure within 0.01 % |
 | Oblique shock on a 10° ramp at Mach 2, density-based solver | A steady attached shock against the θ-β-M relation | Wall pressure behind the shock +0.01 % (HLLC) and +0.02 % (HLLE) |
 | Bow shock on a cylinder at Mach 3, density-based solver | A blunt body: detached shock and stagnation point | Stagnation pressure within 0.6 % and temperature within 0.2 % (HLLE, HLLC, AUSM+-up); stand-off +7.5 % from Billig's correlation on both grids. **Partial** |
-| Heat flux at the stagnation point of a cylinder at Mach 3.5, density-based solver | Laminar thermal boundary layer against the stagnation-point similarity solution (Rudolph's nose, R = 5.5 cm) | −0.3 % with HLLC (−0.5 % on a finer mesh), +14 % with HLLE. A body ten times as large does not settle: its heat flux wanders ±3 % around the theory. **Partial** |
+| Heat flux at the stagnation point of a cylinder at Mach 3.5, density-based solver | Laminar thermal boundary layer against the stagnation-point similarity solution (Rudolph's nose, R = 5.5 cm) | −0.2 % with HLLC (−0.5 % on a finer mesh), +14 % with HLLE. A body ten times as large does not settle: its heat flux wanders ±3 % around the theory. **Partial** |
 | Heated duct (Rayleigh flow), sound in a tube and Couette heating, pressure-based gas | Mass, momentum and energy of an ideal gas against exact solutions | Rayleigh-flow speed within 1.9·10⁻⁴ of the inlet speed at 80 cells (Mach 0.29; 5.9·10⁻⁴ from Mach 0.58 to 0.8); tube period +0.13 %; sound absorption +0.01 % |
 | Converging nozzle, Mach 0.3 to 0.8, pressure-based gas | The isentropic area–Mach relation with a viscous wall | Mach number within 1.75 % (40 × 16 cells) and 0.42 % (80 × 24) |
 | DFG cylinders at low Mach number, pressure-based gas | The gas against the incompressible solver and Schäfer & Turek | Drag and pressure difference equal to 10⁻⁶ at Mach 0.001, the vortex street to 10⁻⁴ at Mach 0.004; at Mach 0.06 and 0.2 the forces rise by the compressibility, as the square of the Mach number (+1 % and +12 % in drag) |
@@ -860,14 +860,15 @@ compressible at M = 0.2 and sits 0.87 % below the incompressible codes at x = 0.
 
 | x | 0.05 | 0.1 | 0.25 | 0.5 | 1.0 | 1.5 | 1.9 |
 |---|---|---|---|---|---|---|---|
-| FluidCraft | 0.004271 | 0.003853 | 0.003345 | 0.003013 | 0.002724 | 0.002573 | 0.002483 |
+| FluidCraft | 0.004235 | 0.003839 | 0.003341 | 0.003012 | 0.002725 | 0.002576 | 0.002486 |
 | CFL3D, M = 0.2 | 0.004182 | 0.003795 | 0.003304 | 0.002978 | 0.002694 | 0.002546 | 0.002467 |
-| difference | +2.1 % | +1.5 % | +1.25 % | +1.2 % | +1.1 % | +1.1 % | +0.6 % |
+| difference | +1.25 % | +1.2 % | +1.1 % | +1.1 % | +1.1 % | +1.2 % | +0.8 % |
 
 On TMR's layout the boundary layer turns turbulent by itself right behind the leading edge: at
 x = 0.05 C_f is already three times the laminar value, and once the 0.87 % compressibility
-offset is taken off, the difference along the plate is +1.2 % at x = 0.05 and within 0.7 % from
-x = 0.1 on. C_f depends little on the first cell's height (+0.25 %, +0.6 % and +1.4 % at y+
+offset is taken off, the difference is within 0.4 % all along the plate (+1.2 % at x = 0.05 and
+within 0.7 % from x = 0.1 on before the solver's new rules of January 2027 for the pressure's push).
+The runs of the table above that the tests repeat moved by 0.15 % at most with them. C_f depends little on the first cell's height (+0.25 %, +0.6 % and +1.4 % at y+
 0.25, 1 and 2; for SST −0.05 %, −0.4 % and −1.05 % since 2026-12-19, −2.2 %, −4.3 % and −5.1 %
 before): next to the wall ν̃ grows linearly (κ u_τ y), which the cells represent exactly,
 where SST's ω grows like 1/y², which the cell mean of its sources now takes into account.
@@ -1180,8 +1181,8 @@ The onset on T3A− needs fine columns along the plate. With columns growing geo
 Re_x 2e4 (1.5 cm) and gets 1.35e6 with 152. On T3A, 100 and 200 geometric columns (with 60 and
 100 rows) give C_f within 1.5 % of each other outside the transition region and its end within
 2 %. SIMPLE with α_u 0.7 and α_p 0.3 converges every residual to 1e-7
-in about 2 200 (T3A) and 2 800 (T3A−) iterations, 2 and 5 minutes on four cores. Status:
-partial (T3A− transition length; laminar C_f near T3A's leading edge).
+in about 1 150 (T3A) and 1 220 (T3A−) iterations, a minute and a minute and a half on one core.
+Status: partial (T3A− transition length; laminar C_f near T3A's leading edge).
 
 **The default sphere.** Studio's finite-volume sphere (1 m at 10 m/s in air, Re 6.7e5, inlet
 Tu 1 %) now gets the transition model by itself. On its automated mesh (233 000 cells, 12 prism
@@ -1382,7 +1383,7 @@ test `fv/tests/heat_plume.rs` (`--ignored`, about 10 minutes).
 
 | Mesh | B (9.4) | A (3.4) | b_T/(z − z₀) (0.101) | b_W/(z − z₀) (0.1075) | z₀ |
 |---|---|---|---|---|---|
-| 30² × 60 | 13.6 (+45 %) | 4.35 (+28 %) | 0.083 (−18 %) | 0.092 (−14 %) | −0.05 |
+| 30² × 60 | 13.6 (+44 %) | 4.35 (+28 %) | 0.084 (−17 %) | 0.092 (−14 %) | −0.05 |
 | 40² × 80 | 14.2 (+51 %) | 4.38 (+29 %) | 0.078 (−22 %) | 0.086 (−20 %) | −0.07 |
 
 The computed plume is self-similar: B is constant to 4 % over the heights, the half-widths grow
@@ -1642,7 +1643,7 @@ line. Case files:
 
 | Flux | Mesh | q at the stagnation point | Similarity, the run's edge | Error | a / Newton | p_s / pitot | Iterations to 10⁻⁶ |
 |---|---|---|---|---|---|---|---|
-| HLLC | 96 × 74 | 74.5 kW/m² | 74.7 kW/m² | **−0.3 %** | 0.985 | 0.990 | 17 536 |
+| HLLC | 96 × 74 | 74.4 kW/m² | 74.5 kW/m² | **−0.2 %** | 0.981 | 0.990 | 17 533 |
 | HLLC | 96 × 144: 5 μm, rows growing 5 % | 74.7 kW/m² | 75.1 kW/m² | **−0.5 %** | 0.989 | 0.995 | 29 841 |
 | HLLE | 96 × 74 | 85.0 kW/m² | 74.5 kW/m² | +14.0 % | 0.982 | 0.989 | 14 164 |
 | AUSM+-up | 96 × 74 | | | | | | stalls at a third of the start |
@@ -1891,11 +1892,11 @@ The first flow of the gas in which density, speed and temperature all change a l
 
 | Mesh | Mach number, largest error | Static temperature, largest error | Total pressure, largest change over the pressure drop |
 |---|---|---|---|
-| 40 × 16 | 1.75 % | 1.49 K | 2.65 % |
-| 80 × 24 | 0.42 % | 0.53 K | 1.15 % |
-| 40 × 16, built from a case (ideal-gas material, boundary conditions, derived fields) | 1.62 % | 1.48 K | 2.51 % |
+| 40 × 16 | 1.12 % | 1.26 K | 2.24 % |
+| 80 × 24 | 0.43 % | 0.54 K | 1.14 % |
+| 40 × 16, built from a case (ideal-gas material, boundary conditions, derived fields) | 1.13 % | 1.30 K | 2.25 % |
 
-The errors are the largest in the row of cells next to the axis, outside the boundary layer, ahead of x = 0.95 L: the outlet takes a first-order boundary value, which shows in the last cells (+1.1 % in Mach number in the last cell on 80 cells). The error falls with the mesh by 4.2 in Mach number, 2.8 in temperature and 2.3 in total pressure. The wall's friction makes the pressure drop of the whole nozzle 3 % larger than the isentropic one (+2.8 % on 40 × 16, +3.0 % on 80 × 24), and the slope of the wall and the displacement of the boundary layer keep the core from being exactly one-dimensional, so the bounds are what the quasi-1-D solution can be asked for. The momentum convection is first-order upwind here: the second-order scheme limit-cycles in the thinnest wall cells of this stretched mesh (the incompressible solver does so too at this speed ratio). Status: validated.
+The errors are the largest in the row of cells next to the axis, outside the boundary layer, ahead of x = 0.95 L: the outlet takes a first-order boundary value, which shows in the last cells (+1.1 % in Mach number in the last cell on 80 cells). The error falls with the mesh by 2.6 in Mach number, 2.3 in temperature and 2.0 in total pressure (the coarse mesh's were 1.75 %, 1.49 K and 2.65 % before the solver's new rules of January 2027 for the pressure's push, the fine one's the same). The wall's friction makes the pressure drop of the whole nozzle 3 % larger than the isentropic one (+2.8 % on 40 × 16, +3.0 % on 80 × 24), and the slope of the wall and the displacement of the boundary layer keep the core from being exactly one-dimensional, so the bounds are what the quasi-1-D solution can be asked for. The momentum convection is first-order upwind here: the second-order scheme limit-cycles in the thinnest wall cells of this stretched mesh (the incompressible solver does so too at this speed ratio). Status: validated.
 
 ### Compressible, pressure-based: low-Mach limit (DFG cylinders and cavity)
 
@@ -1936,10 +1937,10 @@ The first wall-bounded flow with a density and a viscosity that change: a lamina
 | Mach number | c_f √Re_x | Similarity solution | Difference | Effect of the Mach number, off the solution's | Wall's temperature rise, as a share of the solution's |
 |---|---|---|---|---|---|
 | 0.05 | 0.6747 | 0.6641 | +1.60 % | | 95.1 % |
-| 0.5 | 0.6727 | 0.6618 | +1.65 % | +0.04 % | 95.0 % |
-| 0.8 | 0.6680 | 0.6583 | +1.48 % | −0.12 % | 94.9 % |
+| 0.5 | 0.6727 | 0.6618 | +1.65 % | +0.05 % | 95.1 % |
+| 0.8 | 0.6682 | 0.6583 | +1.50 % | −0.10 % | 94.9 % |
 
-The +1.6 % is what the full equations add to the boundary-layer theory at this Reynolds number and leading edge: it is the same at Mach 0.05, where the compressible effects are nil. What the gas has to get right is the change with the Mach number, and the friction falls with it as the solution's does (by 0.35 % at Mach 0.5 and 1.1 % at 0.8) to 0.04 and 0.12 points. The wall's temperature rise is 5 % short of the friction heating: the energy equation of this solver is the one for the static temperature, which is exact for smooth flow and not conservative across a shock, and the shortfall falls with the mesh (10 % on half the cells in each direction, 3 % on twice as many). The conservative total-energy form of the second step removes it. Status: partial (the friction is right, the heating of the wall is not yet).
+The +1.6 % is what the full equations add to the boundary-layer theory at this Reynolds number and leading edge: it is the same at Mach 0.05, where the compressible effects are nil. What the gas has to get right is the change with the Mach number, and the friction falls with it as the solution's does (by 0.35 % at Mach 0.5 and 0.9 % at 0.8) to 0.05 and 0.10 points. The wall's temperature rise is 5 % short of the friction heating: the energy equation of this solver is the one for the static temperature, which is exact for smooth flow and not conservative across a shock, and the shortfall falls with the mesh (10 % on half the cells in each direction, 3 % on twice as many). The conservative total-energy form of the second step removes it. Status: partial (the friction is right, the heating of the wall is not yet).
 
 ### Compressible, pressure-based k-ω SST: turbulent flat plates (Mach 0.2 to 0.8)
 
@@ -1947,9 +1948,9 @@ The k-ω SST model with the gas on the Turbulence Modeling Resource's zero-press
 
 | Mach number | c_f at x = 0.97 | Against the Resource's | Against van Driest II, mean (worst) from Re_θ 5000 to 12 000 | Wall's temperature rise, share of the recovery factor 0.89's | y⁺ of the first cell |
 |---|---|---|---|---|---|
-| 0.2 | 0.002691 | **−0.96 %** | −2.66 % (3.30 %) | 98.0 % | 0.94 to 1.03 |
-| 0.5 | 0.002645 | (no reference) | −2.78 % (3.38 %) | 97.9 % | 0.89 to 0.98 |
-| 0.8 | 0.002567 | (no reference) | −3.08 % (3.71 %) | 97.9 % | 0.81 to 0.89 |
+| 0.2 | 0.002691 | **−0.95 %** | −2.66 % (3.30 %) | 98.0 % | 0.94 to 1.03 |
+| 0.5 | 0.002645 | (no reference) | −2.77 % (3.37 %) | 97.9 % | 0.89 to 0.98 |
+| 0.8 | 0.002567 | (no reference) | −3.07 % (3.72 %) | 97.9 % | 0.81 to 0.89 |
 
 The model's offset from the correlation changes by 0.4 points from Mach 0.2 to 0.8: the fall of the friction with the Mach number follows van Driest II. That is the cost of the kinematic transport of k and ω, at most 0.4 % of c_f up to Mach 0.8, where the density across the layer falls by 11 %. The density-based solver's offset from the same correlation at Mach 2 is −2.4 % (`ns-sst-flat-plate-2dzph`), so the offset is the model's, not the solver's. Not covered: the plates are fully turbulent from the leading edge (no transition model with the gas), no separated flow is run, the wall is resolved (no wall functions with the gas yet), the two faster plates have no published value. Status: partial (the Mach 0.2 plate meets the target of 3 % of the Resource's value with 1.0 %; the other two are checks of the trend).
 

@@ -64,8 +64,12 @@ The values are typed into `reference.csv` with their source; no TMR files are co
 | TMR layout, (16 + 60) × 30 | 2 280 | 30 | wall functions | 0.002752 | +0.85 % |
 | TMR layout, (16 + 60) × 30 | 2 280 | 100 | wall functions | 0.002754 | +0.9 % |
 
-Along the plate (y+ 0.25) C_f is 0.6–2.1 % above CFL3D (most at x = 0.05), which itself is
-0.87 % below the incompressible codes at x = 0.97. More results, the C_f distribution and the
+Every run of the table was made again on 2027-01-02, with the solver's new rules for the
+pressure's push: 0.002792, 0.002747, 0.002737, 0.002747, 0.002863, 0.002772, 0.002750, 0.002754
+and 0.002750, in the table's order. Each is within 0.15 % of the table.
+
+Along the plate (y+ 0.25) C_f is 0.8–1.3 % above CFL3D (most at x = 0.05, where it was 2.1 %
+before those rules), which itself is 0.87 % below the incompressible codes at x = 0.97. More results, the C_f distribution and the
 discussion: [VALIDATION.md](../../VALIDATION.md#spalartallmaras-zero-pressure-gradient-flat-plate).
 
 ## Tolerances

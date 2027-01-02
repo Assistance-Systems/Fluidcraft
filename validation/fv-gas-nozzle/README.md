@@ -15,8 +15,8 @@ Full write-up: [VALIDATION.md, compressible flow in the pressure-based solver](.
   `fv/tests/compressible_case.rs` (the same nozzle built from a case: the ideal-gas material's R and γ, the boundary
   conditions and the derived fields). Inlet Mach 0.3 at 300 K, outlet at the isentropic static pressure of the exit (Mach 0.8008),
   40 × 16 and 80 × 24 cells.
-* **Result:** Mach number 1.75 % on 40 × 16 and 0.42 % on 80 × 24, temperature 1.49 and 0.53 K, total pressure 2.65 and 1.15 % of the
-  drop; through the case 1.62 %, 1.48 K, 2.51 %. See VALIDATION.md.
+* **Result:** Mach number 1.12 % on 40 × 16 and 0.43 % on 80 × 24, temperature 1.26 and 0.54 K, total pressure 2.24 and 1.14 % of the
+  drop; through the case 1.13 %, 1.30 K, 2.25 %. See VALIDATION.md.
 * **Tolerances:** tolerances.toml (the tests assert them).
 * **Known limits:** the momentum convection is first-order upwind (the second-order scheme limit-cycles in the thinnest wall cells of
   this stretched mesh, as the incompressible solver does at this speed ratio); the outlet cell is first order; steady only (the

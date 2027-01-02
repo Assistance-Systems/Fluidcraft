@@ -79,6 +79,11 @@ y+ is that of the first cell centre near x = 1. "n it." means all residuals fell
 n iterations; "yes" that the run ended (1500–2500 iterations) with velocity residuals below
 1e-6 and pressure below 1e-5, the criterion of `solve_plate`.
 
+The five tests (†) were run again on 2027-01-02, with the solver's new rules for the pressure's
+push: 0.002682 and 0.002665 for the plate from the inlet, 0.002636 on TMR's layout at y+ 1 (with
+all y+ too, and 0.002637 with the 1 % free stream), 0.002665 at y+ 40 with all y+, and 0.002706
+and 0.002722 at y+ 50 and 100 with wall functions. Each is within 0.2 % of the table.
+
 **Turbulent onset.** On TMR's layout the boundary layer is turbulent from the leading edge
 with either free stream: C_f(0.05) = 0.00429, 3.2 times the laminar 0.664/√Re_x (White's
 turbulent value is 3.7 times), and C_f(0.01) = 0.0068 against White's 0.0071.
