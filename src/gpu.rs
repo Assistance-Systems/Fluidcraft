@@ -229,6 +229,13 @@ impl GpuContext {
     }
 }
 
+/// The most bytes that one buffer of this card may hold and be bound to a shader. Memory of its own is not the whole question: what a level
+/// keeps in one buffer, as the mean of its flow is, must fit in one of these, where populations are split over as many as they need.
+pub fn most_in_one_buffer() -> Result<u64, String> {
+    let ctx = GpuContext::new()?;
+    Ok(ctx.limits.max_buffer_size.min(ctx.limits.max_storage_buffer_binding_size))
+}
+
 /// Whether the graphics card has room for `bytes` more, by taking them and giving them back: a card does not say how much of its memory other
 /// programs hold, and a run that finds out half-way through its set-up is lost.
 pub fn room_for(bytes: u64) -> Result<bool, String> {

@@ -853,6 +853,18 @@ fn room_for_means(with: u64, without: u64, room: impl Fn(u64) -> Result<bool, St
     Err(format!("the graphics card has no room for the {} that the grid takes", memory::size(without)))
 }
 
+/// Whether a run keeps the mean of its flow on a card that binds at most `most` bytes in one buffer, where the largest level's mean takes
+/// `biggest` of them. The grid takes `with` the mean, or `without` it, of the memory that `room` answers for.
+#[cfg(any(feature = "gpu", test))]
+fn keeps_means_on_card(with: u64, without: u64, biggest: u64, most: u64, room: impl Fn(u64) -> Result<bool, String>) -> Result<bool, String> {
+    if biggest > most {
+        // (a level keeps its mean in one buffer, where its populations are split over as many as they need: with five things that the air
+        // carries the mean of a cell is larger than its populations, so the mean alone can be too large to bind on a grid that runs)
+        return room_for_means(without, without, room).map(|_| false);
+    }
+    room_for_means(with, without, room)
+}
+
 /// What is wrong when the grid of `o` around a part of `size` (m) takes more memory than is
 /// `left`, with the largest grid that fits, in words: that it cannot run ([`Fit::No`]), or only
 /// with the disk as memory ([`Fit::Swap`]). `None` when it fits, and for a grid that cannot be laid
@@ -1414,7 +1426,10 @@ impl TunnelCase {
         #[cfg(feature = "gpu")]
         if gpu {
             let takes = |means| memory_of(cells, &TunnelOpts { means, ..o.clone() });
-            if !room_for_means(takes(means.map(|m| m.0)), takes(None), crate::gpu::room_for).map_err(SetupError::Device)? {
+            let each = 4 * (crate::solver::means::OF_THE_FLOW + 2 * o.carries.things.len()) as u64;
+            let biggest = each * solver.levels.iter().map(|lv| lv.solver.grid.n()).max().unwrap_or(0) as u64;
+            let most = if means.is_some() { crate::gpu::most_in_one_buffer().map_err(SetupError::Device)? } else { u64::MAX };
+            if !keeps_means_on_card(takes(means.map(|m| m.0)), takes(None), biggest, most, crate::gpu::room_for).map_err(SetupError::Device)? {
                 solver.keep_means(crate::solver::Looks::default());
                 means = None;
                 warnings.push("the graphics card has no room for the mean of the flow over time, so the run goes without it. It has room with fewer cells".into());
@@ -2686,6 +2701,19 @@ mod tests {
             assert!(said.contains(&memory::size(4 << 30)), "{said}");
         }
         assert_eq!(room_for_means(5, 4, |_| Err("no adapter".to_string())), Err("no adapter".to_string()));
+    }
+
+    /// A level keeps the mean of its flow in one buffer, and a card says how large one of those may be. Where the mean of the largest level
+    /// is over that, the run goes without the mean, though there is memory enough for it.
+    #[test]
+    fn a_mean_too_large_to_bind_is_left_out_as_well() {
+        let asks = |biggest, most, has: u64| keeps_means_on_card(5 << 30, 4 << 30, biggest, most, |bytes| Ok(bytes <= has));
+        assert_eq!(asks(1 << 27, 1 << 28, 6 << 30), Ok(true));
+        // (the card has memory enough, and binds less in one buffer than the mean of the largest level takes)
+        assert_eq!(asks((1 << 28) + 4, 1 << 28, 6 << 30), Ok(false));
+        // (and where even the grid without the mean has no room, that is still what it says)
+        let said = asks((1 << 28) + 4, 1 << 28, 3 << 30).unwrap_err();
+        assert!(said.contains(&memory::size(4 << 30)), "{said}");
     }
 
     /// The colours of the quick pictures end at 1.6 times the wind, and at the speed of the plume where that is more: in still air the wind
