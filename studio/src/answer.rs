@@ -163,11 +163,16 @@ pub enum Stand {
 }
 
 /// Why a run failed, in short: the first thing its error says, without the place in brackets
-/// ("the flow diverged", of "the flow diverged (at solvers/solver). lower Momentum …"). The
-/// Output window has all of it.
+/// ("the flow diverged", of "the flow diverged at (0, 1, 2) m (at solvers/solver). lower Momentum …"),
+/// and with whose error it is where that is told first ("boundary Inlet: …"). The Output window has
+/// all of it.
 pub fn cause(error: &str) -> String {
     const LONG: usize = 90;
-    let end = [" (", ". ", ": ", "; ", "\n"].iter().filter_map(|p| error.find(p)).min().unwrap_or(error.len());
+    /// Words that make what stands before a colon or a bracket more than a name.
+    const SAYS: [&str; 14] = ["diverged", "failed", "is", "are", "was", "has", "have", "does", "cannot", "needs", "must", "no", "not", "unknown"];
+    let says = |i: &usize| error[..*i].split_whitespace().any(|w| SAYS.contains(&w));
+    let after_a_name = [" at (", " (", ": "].iter().filter_map(|p| error.match_indices(p).map(|(i, _)| i).find(says));
+    let end = [" (at ", ". ", "; ", "\n"].iter().filter_map(|p| error.find(p)).chain(after_a_name).min().unwrap_or(error.len());
     let first = error[..end].trim().trim_end_matches('.');
     if first.chars().count() <= LONG {
         return first.to_string();
@@ -217,7 +222,7 @@ fn lines(stand: &Stand, said: Said) -> Vec<(Tone, String)> {
     let answer = said.answer;
     // (the numbers of a wrong flow are drawn as those of a set-up that is no more: not to be used)
     let numbers = |tone| answer.map(|a| (if a.wrong { Tone::Old } else { tone }, String::new()));
-    let over = answer.and_then(|a| a.over.as_ref()).map(|o| (Tone::Plain, format!("{o}.")));
+    let more = answer.into_iter().flat_map(|a| [&a.over, &a.divided]).flatten().map(|x| (Tone::Plain, format!("{x}.")));
     let pick = |b: &Beside| b.to_pick_one.map(|p| format!(" {p}.")).unwrap_or_default();
     let beside = answer.and(said.beside).map(|b| (Tone::Changed, format!("{}.{}", b.line(CHANGES), pick(b))));
     let trust = answer.map(|a| {
@@ -230,7 +235,7 @@ fn lines(stand: &Stand, said: Said) -> Vec<(Tone, String)> {
         (tone, a.in_words.clone())
     });
     // how sure it is: whether it has settled, and how far the mesh decides it
-    let trust = over.into_iter().chain(trust).chain(answer.and(said.mesh).map(|m| (Tone::Mesh, m.in_words.clone())));
+    let trust = more.chain(trust).chain(answer.and(said.mesh).map(|m| (Tone::Mesh, m.in_words.clone())));
     let mut v = vec![];
     if let (true, Some(old)) = (said.outdated.is_some() || said.since.is_some(), numbers(Tone::Old)) {
         v.push(old);
@@ -393,7 +398,7 @@ mod tests {
 
     fn found(trend: Option<Trend>) -> Answer {
         let of = |report: &str, value: &str| report_table::Found { report: report.into(), value: value.into() };
-        Answer { values: vec![of("Drag coefficient", "1.139"), of("Drag force", "12.31 N")], over: None, trend, in_words: "It is so.".into(), wrong: false }
+        Answer { values: vec![of("Drag coefficient", "1.139"), of("Drag force", "12.31 N")], over: None, divided: None, trend, in_words: "It is so.".into(), wrong: false }
     }
 
     #[test]
@@ -403,6 +408,11 @@ mod tests {
         let numbers = (Tone::Numbers, String::new());
         assert_eq!(said(Stand::Done, Some(&settled), None), [numbers.clone(), (Tone::Good, "It is so.".into())]);
         assert_eq!(said(Stand::Running, Some(&settled), None), [(Tone::Good, "Running. So far:".into()), numbers.clone()]);
+        // what else the numbers tell stands between them and how sure they are
+        let (over, divided) = ("17 °C over the air: 0.85 °C/W", "28 % leaves through Opening 2 and 72 % through Opening 3");
+        let more = Answer { over: Some(over.into()), divided: Some(divided.into()), ..settled.clone() };
+        let plain = |x: &str| (Tone::Plain, format!("{x}."));
+        assert_eq!(said(Stand::Done, Some(&more), None), [numbers.clone(), plain(over), plain(divided), (Tone::Good, "It is so.".into())]);
         // still on its way at the end: the numbers stand, with a warning under them
         assert_eq!(said(Stand::Done, Some(&found(Some(Trend::Changing))), None)[1].0, Tone::Warn);
         // stopped: how to go on
@@ -422,6 +432,16 @@ mod tests {
             failed("the flow diverged (at solvers/solver). lower Momentum under-relaxation (now 0.6)"),
             [(Tone::Bad, "The run failed: the flow diverged. The Output window says more.".into())]
         );
+        assert_eq!(cause("the temperature diverged at (0.060, -1.200, 2.600) m (at solvers/solver). lower Energy under-relaxation"), "the temperature diverged");
+        assert_eq!(cause("the flow diverged: its speed reached 1.2e6 m/s at (0.060, -1.200, 2.600) m (at solvers/solver)"), "the flow diverged");
+        // whose error it is says nothing alone
+        for (error, told) in [
+            ("boundary Inlet: the function of velocity: unknown name \"q\" (at regions/Fluid)", "boundary Inlet: the function of velocity: unknown name \"q\""),
+            ("part \"wing (2)\": the surface is not closed (12 open edges): repair it", "part \"wing (2)\": the surface is not closed"),
+            ("C:\\cases\\my part (1).stl: not an STL file. choose another", "C:\\cases\\my part (1).stl: not an STL file"),
+        ] {
+            assert_eq!(cause(error), told);
+        }
         assert_eq!(failed(fluidcraft::tunnel::DIVERGED)[0].1, "The run failed: the flow diverged. The Output window says more.");
         assert_eq!(failed("")[0].1, "The run failed: the Output window says why.");
         assert!(cause(&"a long word ".repeat(20)).chars().count() <= 92);
@@ -453,7 +473,7 @@ mod tests {
             b
         });
         let changed = changes::between(&a, &b, Default::default(), &[]);
-        let beside = |changed: &[Changed]| Beside { before: 8, changed: changed.to_vec(), goes_on: false, was: vec![], to_pick_one: None };
+        let beside = |changed: &[Changed]| Beside { before: 8, changed: changed.to_vec(), goes_on: false, was: vec![], others: vec![], to_pick_one: None };
         let settled = found(Some(Trend::Settled));
         let (one, none) = (beside(&changed), beside(&[]));
         let said = Said { answer: Some(&settled), beside: Some(&one), ..Said::default() };

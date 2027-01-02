@@ -16,6 +16,7 @@
 //!   change with it until a species model comes).
 
 use crate::issue::{Issue, NodePath};
+use crate::units::In;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -338,8 +339,8 @@ pub fn issues(setup: &crate::setup::Setup) -> Vec<Issue> {
                     Issue::info(
                         node.clone(),
                         format!(
-                            "the energy equation is off: droplets heat and evaporate in gas at a fixed {:.1} K and the gas does not cool; switch energy on for two-way heat transfer",
-                            e.gas_temperature_value()
+                            "the energy equation is off: droplets heat and evaporate in gas at a fixed {:.1} and the gas does not cool; switch energy on for two-way heat transfer",
+                            In(e.gas_temperature_value(), "K")
                         ),
                     )
                     .rule("evaporation.no_energy"),

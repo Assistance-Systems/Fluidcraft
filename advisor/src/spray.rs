@@ -6,6 +6,7 @@
 
 use crate::Facts;
 use fluidcraft_case::particles::{Injector, ParticleModel};
+use fluidcraft_case::units::written;
 use fluidcraft_case::{Issue, NodePath};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -128,9 +129,9 @@ pub(crate) fn rules(f: &Facts, v: &mut Vec<Issue>) {
                     Issue::warning(
                         node.clone(),
                         format!(
-                            "particles up to {} m across meet wall cells only {} m high: they hit the wall with the flow of cells smaller than they are, and the impact speeds and angles near the wall are less reliable; make the first cells at least a particle diameter high",
-                            sci(s.largest_diameter),
-                            sci(r.min_wall_cell)
+                            "particles up to {} across meet wall cells only {} high: they hit the wall with the flow of cells smaller than they are, and the impact speeds and angles near the wall are less reliable; make the first cells at least a particle diameter high",
+                            written(s.largest_diameter, "m", sci),
+                            written(r.min_wall_cell, "m", sci)
                         ),
                     )
                     .rule("bp.erosion.near_wall_cells"),

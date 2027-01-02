@@ -9,6 +9,7 @@
 use crate::{Facts, SolverKind};
 use fluidcraft_case::comfort::{range, ZERO_CELSIUS};
 use fluidcraft_case::setup::{WallTreatment, STANDARD_GRAVITY};
+use fluidcraft_case::units::{self, In};
 use fluidcraft_case::ventilation::{OccupiedZone, RadiantTemperature, Ventilation};
 use fluidcraft_case::{Issue, NodePath};
 use serde::{Deserialize, Serialize};
@@ -136,18 +137,18 @@ fn validity(x: &VentilationFacts, node: &NodePath, v: &mut Vec<Issue>) {
         .filter(|t| outside(*t, range::AIR_TEMPERATURE))
     {
         temps.push(format!(
-            "the room starts at {t:.1} °C (PMV holds for air at {} to {} °C)",
-            range::AIR_TEMPERATURE.0,
-            range::AIR_TEMPERATURE.1
+            "the room starts at {:.1} (PMV holds for air at {})",
+            In(t, "°C"),
+            units::range(range::AIR_TEMPERATURE.0, "to", range::AIR_TEMPERATURE.1, "°C", |x| x.to_string())
         ));
     }
     if let RadiantTemperature::Fixed { value } = c.radiant_temperature {
         let t = value - ZERO_CELSIUS;
         if outside(t, range::RADIANT_TEMPERATURE) {
             temps.push(format!(
-                "the mean radiant temperature is fixed at {t:.1} °C (PMV holds for {} to {} °C)",
-                range::RADIANT_TEMPERATURE.0,
-                range::RADIANT_TEMPERATURE.1
+                "the mean radiant temperature is fixed at {:.1} (PMV holds for {})",
+                In(t, "°C"),
+                units::range(range::RADIANT_TEMPERATURE.0, "to", range::RADIANT_TEMPERATURE.1, "°C", |x| x.to_string())
             ));
         }
     }

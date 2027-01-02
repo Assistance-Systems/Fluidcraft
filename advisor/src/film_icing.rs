@@ -18,6 +18,7 @@
 //!   [`crate::film::CELL_SHARE`]) the gas flows through ice it does not know about.
 
 use crate::film::{FilmFacts, CELL_SHARE};
+use fluidcraft_case::units::written;
 use fluidcraft_case::{Issue, NodePath};
 
 fn short(x: f64) -> String {
@@ -64,10 +65,10 @@ fn thick_ice(x: &FilmFacts, v: &mut Vec<Issue>) {
             Issue::warning(
                 NodePath::new(&["regions", &w.region, &w.boundary]),
                 format!(
-                    "the ice on \"{}\" is {} mm thick where the cells next to the wall are {} mm high ({} %): the ice does not change the mesh, so the gas flows through it as if it were not there (keep it below about {} % of those cells)",
+                    "the ice on \"{}\" is {} thick where the cells next to the wall are {} high ({} %): the ice does not change the mesh, so the gas flows through it as if it were not there (keep it below about {} % of those cells)",
                     w.boundary,
-                    short(ice * 1e3),
-                    short(cell * 1e3),
+                    written(ice * 1e3, "mm", short),
+                    written(cell * 1e3, "mm", short),
                     short(100.0 * ice / cell),
                     short(100.0 * CELL_SHARE)
                 ),

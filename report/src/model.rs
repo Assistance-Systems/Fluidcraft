@@ -271,7 +271,7 @@ pub struct RunDetails {
     pub groups: Vec<RunGroup>,
 }
 
-/// One group of the Run section.
+/// One group of rows: of the Run section, or of what the case has been given ([`Report::described`]).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct RunGroup {
     pub title: String,
@@ -305,12 +305,13 @@ pub struct Stamp {
     pub version: String,
     /// UTC, ISO 8601.
     pub generated: String,
-    /// SHA-256 of the case as saved (and the part file, when there is one).
+    /// SHA-256 of the case as saved and of each file its parts are read from.
     pub input_hash: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub case_file: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub part_file: Option<String>,
+    /// The files its parts are read from, in the order of the parts.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub part_files: Vec<String>,
 }
 
 /// Everything a report shows.
@@ -331,6 +332,10 @@ pub struct Report {
     /// Key facts of the set-up in reading order: part, fluid, speed, Reynolds number.
     #[serde(default)]
     pub summary: Vec<(String, String)>,
+    /// What is simulated, in groups of rows under the key facts: the physics, what each boundary does, what the solids are
+    /// made of. The words come already in the report's language.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub described: Vec<RunGroup>,
     #[serde(default)]
     pub settings: Vec<Setting>,
     #[serde(default)]

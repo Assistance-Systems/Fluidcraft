@@ -20,6 +20,7 @@ use crate::tunnel::{level_cells, level_grids, RefineMode, RefineOpts, TunnelFace
 use crate::turntable::Turntable;
 use fluidcraft_case::roughness::WallRoughness;
 use fluidcraft_case::setup::{turned_by, BoundaryType, Domain, DomainUnit, FluidSide, Initial, MeshLength, MeshZone, SetupEdit, ZoneShape};
+use fluidcraft_case::units::In;
 use fluidcraft_case::wind::{Land, WindProfile};
 use fluidcraft_case::wind_comfort::WindStandard;
 
@@ -174,7 +175,10 @@ impl Site {
         let (lo, hi) = table.bounds(0.0);
         let tall = hi[2] - lo[2];
         if tall.is_nan() || tall < LOWEST {
-            return Err(format!("the tallest part is {} m high, which is no building: the study is of the wind round people, at full size. Check the unit the parts were read in", two_digits(tall.max(1e-9))));
+            return Err(format!(
+                "the tallest part is {} high, which is no building: the study is of the wind round people, at full size. Check the unit the parts were read in",
+                In(two_digits(tall.max(1e-9)), "m")
+            ));
         }
 
         // how large the buildings are, and how much of the wind's way they fill, seen from each direction
@@ -199,7 +203,13 @@ impl Site {
         let ground = (hi[0] - lo[0] + 2.0 * tall) * (hi[1] - lo[1] + 2.0 * tall);
         let cell = match wish.cell {
             Some(c) if c > 0.0 && c <= 0.5 * tall => c,
-            Some(c) => return Err(format!("cells of {c} m where people walk: give a size above zero and at most half the height of the buildings, which is {} m", two_digits(tall))),
+            Some(c) => {
+                return Err(format!(
+                    "cells of {c} where people walk: give a size above zero and at most half the height of the buildings, which is {}",
+                    In(two_digits(tall), "m"),
+                    c = In(c, "m")
+                ))
+            }
             None => two_digits(finer * CELL.max((ground / IN_A_LAYER).sqrt()).min(0.2 * tall)),
         };
         // the land has cells that bring the wind to the buildings as it came in, over a disk that is the same whichever
@@ -295,8 +305,8 @@ pub(crate) fn resize(case: &mut Case, level: Level) -> Option<String> {
     let site = Site::of(case, &Wish { roughness_length: None, level: Some(level), cell: None, lattice }).ok()?;
     cells(case, &site).ok()?;
     Some(match lattice {
-        true => format!("cells of {} m where people walk", site.lattice_cell),
-        false => format!("cells of {} m where people walk", site.cell),
+        true => format!("cells of {} where people walk", In(site.lattice_cell, "m")),
+        false => format!("cells of {} where people walk", In(site.cell, "m")),
     })
 }
 
@@ -330,7 +340,7 @@ fn ground(c: &mut Case, site: &Site) -> Result<(), String> {
         c.setup.apply(SetupEdit::SplitBoundary { region: region.clone(), name })?;
         name = floor(c).ok_or(none)?.1;
     }
-    c.setup.apply(SetupEdit::SetBoundaryType { region: region.clone(), name: name.clone(), to: BoundaryType::Wall, case_speed: None })?;
+    c.setup.apply(SetupEdit::SetBoundaryType { region: region.clone(), name: name.clone(), surface: None, to: BoundaryType::Wall, case_speed: None, brings: None })?;
     c.setup.apply(SetupEdit::SetBoundaryRoughness { region, name, roughness: Some(WallRoughness::RoughnessLength { length: site.roughness_length }) })?;
     Ok(())
 }

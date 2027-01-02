@@ -328,6 +328,17 @@ impl SolidRegion {
     /// The heat balance of every cell as a matrix, with the explicit parts from gradient `g`; the
     /// solids that touch this one are left out.
     pub(super) fn assemble(&self, g: &[V3]) -> LduMatrix {
+        self.assemble_with(g, &self.coupled)
+    }
+
+    /// [`SolidRegion::assemble`] with the fluid left out too: the shared faces have the condition of the outside alone.
+    pub(super) fn assemble_apart(&self, g: &[V3]) -> LduMatrix {
+        self.assemble_with(g, &self.exposed)
+    }
+
+    /// [`SolidRegion::assemble`] with what each boundary face passes where it is shared, as [`SolidRegion::set_coupling`] is
+    /// given it.
+    fn assemble_with(&self, g: &[V3], shared: &[(f64, f64)]) -> LduMatrix {
         let m = &self.m;
         let gamma = self.face_k();
         let mut a = ops::laplacian(m, &gamma, &self.t, Some(g));
@@ -374,7 +385,7 @@ impl SolidRegion {
                         a.source[c] += u * (ambient - shift);
                     }
                     SolidBc::Interface => {
-                        let (cf, ct) = self.coupled[f - ni];
+                        let (cf, ct) = shared[f - ni];
                         a.diag[c] += cf;
                         a.source[c] += ct - cf * shift;
                     }
@@ -409,6 +420,14 @@ impl SolidRegion {
         let g = grad::least_squares(&self.m, &self.t);
         self.update_boundary(&g);
         self.residual = first.unwrap_or(0.0);
+        self.residual
+    }
+
+    /// Bring the surface up to date with temperatures of the cells that were found without
+    /// [`SolidRegion::solve`]. Returns the residual they were found from.
+    pub(super) fn settle(&mut self) -> f64 {
+        let g = grad::least_squares(&self.m, &self.t);
+        self.update_boundary(&g);
         self.residual
     }
 

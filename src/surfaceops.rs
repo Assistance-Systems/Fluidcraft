@@ -293,12 +293,10 @@ fn angle_between(a: &[V3; 3], b: &[V3; 3]) -> f64 {
     }
 }
 
-/// The pieces of the triangles `members` (indices into `tris`) that are joined by an edge shared
-/// by two of them, and with `angle` also by a bend of at most that many degrees. Each piece
-/// lists its triangles in order; the pieces are in the order of their first triangle.
-pub fn pieces_of(tris: &[[V3; 3]], members: &[usize], angle: Option<f64>) -> Vec<Vec<usize>> {
-    let sub_tris: Vec<[V3; 3]> = members.iter().map(|&t| tris[t]).collect();
-    let mut parent: Vec<usize> = (0..members.len()).collect();
+/// The piece each triangle belongs to, as the number of its first triangle: those joined by an edge
+/// that two of them share, and with `angle` also by a bend of at most that many degrees.
+fn piece_of_each(tris: &[[V3; 3]], angle: Option<f64>) -> Vec<usize> {
+    let mut parent: Vec<usize> = (0..tris.len()).collect();
     fn root(p: &mut [usize], mut i: usize) -> usize {
         while p[i] != i {
             p[i] = p[p[i]];
@@ -306,10 +304,10 @@ pub fn pieces_of(tris: &[[V3; 3]], members: &[usize], angle: Option<f64>) -> Vec
         }
         i
     }
-    for ts in edge_map(&sub_tris).values() {
+    for ts in edge_map(tris).values() {
         for pair in ts.windows(2) {
             let (a, b) = (pair[0] as usize, pair[1] as usize);
-            if angle.is_none_or(|lim| angle_between(&sub_tris[a], &sub_tris[b]) <= lim) {
+            if angle.is_none_or(|lim| angle_between(&tris[a], &tris[b]) <= lim) {
                 let (ra, rb) = (root(&mut parent, a), root(&mut parent, b));
                 if ra != rb {
                     parent[ra.max(rb)] = ra.min(rb);
@@ -317,21 +315,30 @@ pub fn pieces_of(tris: &[[V3; 3]], members: &[usize], angle: Option<f64>) -> Vec
             }
         }
     }
-    let mut order: Vec<usize> = vec![];
+    (0..tris.len()).map(|i| root(&mut parent, i)).collect()
+}
+
+/// The pieces of the triangles `members` (indices into `tris`) that are joined by an edge shared
+/// by two of them, and with `angle` also by a bend of at most that many degrees. Each piece
+/// lists its triangles in order; the pieces are in the order of their first triangle.
+pub fn pieces_of(tris: &[[V3; 3]], members: &[usize], angle: Option<f64>) -> Vec<Vec<usize>> {
+    let sub_tris: Vec<[V3; 3]> = members.iter().map(|&t| tris[t]).collect();
+    let mut at: HashMap<usize, usize> = HashMap::new();
     let mut out: Vec<Vec<usize>> = vec![];
-    for i in 0..members.len() {
-        let r = root(&mut parent, i);
-        let k = match order.iter().position(|&x| x == r) {
-            Some(k) => k,
-            None => {
-                order.push(r);
-                out.push(vec![]);
-                order.len() - 1
-            }
-        };
+    for (i, first) in piece_of_each(&sub_tris, angle).into_iter().enumerate() {
+        let k = *at.entry(first).or_insert_with(|| {
+            out.push(vec![]);
+            out.len() - 1
+        });
         out[k].push(members[i]);
     }
     out
+}
+
+/// How many pieces `tris` are in that share no edge with one another: the houses of a street in
+/// one file, a car's wheels beside its body.
+pub fn pieces_apart(tris: &[[V3; 3]]) -> usize {
+    piece_of_each(tris, None).iter().enumerate().filter(|(i, first)| i == *first).count()
 }
 
 /// How many pieces split by angle (or, without an angle, split apart) would make of the surface
@@ -471,6 +478,10 @@ mod tests {
         let n = SurfaceOp::SplitApart { surface: "all".into() }.apply("P/", &mut s).unwrap();
         assert_eq!(n, ["all_1", "all_2"]);
         assert_eq!(s.group_sizes(), [12, 12]);
+        assert_eq!((pieces_apart(&s.tris), pieces_apart(&c.tris), pieces_apart(&[])), (2, 1, 0));
+        // a file whose triangles are not joined has a piece for each
+        let loose: Vec<[V3; 3]> = (0..1000).map(|i| [[0.0, 0.0, i as f64], [1.0, 0.0, i as f64], [0.0, 1.0, i as f64]]).collect();
+        assert_eq!((pieces_apart(&loose), pieces_of(&loose, &(0..1000).collect::<Vec<_>>(), None).len()), (1000, 1000));
     }
 
     #[test]

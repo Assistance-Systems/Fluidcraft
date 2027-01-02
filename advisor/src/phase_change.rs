@@ -23,6 +23,7 @@ use fluidcraft_case::phase_change::{
 };
 use fluidcraft_case::setup::{Energy, Material, Turbulence, STANDARD_GRAVITY};
 use fluidcraft_case::thermal::ThermalProperties;
+use fluidcraft_case::units::In;
 use fluidcraft_case::{Issue, NodePath};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -98,9 +99,9 @@ fn seconds(t: f64) -> String {
 
 fn metres(x: f64) -> String {
     if x >= 0.1 {
-        format!("{:.2} m", x)
+        format!("{:.2}", In(x, "m"))
     } else {
-        format!("{:.2} mm", x * 1000.0)
+        format!("{:.2}", In(x * 1000.0, "mm"))
     }
 }
 
@@ -291,8 +292,9 @@ fn pure_substance(p: &PhaseChangeFacts, pc: &PhaseChange, v: &mut Vec<Issue>) {
         Issue::info(
             material_node(p),
             format!(
-                "\"{}\" melts at one temperature ({} K): FluidCraft melts it over {AUTO_MELTING_RANGE} K above that, as the enthalpy–porosity method needs a range, so the front is about one cell thick. For an alloy or a mixture, give its solidus and liquidus instead",
-                p.material.name, pc.solidus
+                "\"{}\" melts at one temperature ({}): FluidCraft melts it over {AUTO_MELTING_RANGE} K above that, as the enthalpy–porosity method needs a range, so the front is about one cell thick. For an alloy or a mixture, give its solidus and liquidus instead",
+                p.material.name,
+                In(pc.solidus, "K")
             ),
         )
         .rule("bp.phase_change.pure_substance"),

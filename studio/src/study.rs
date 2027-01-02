@@ -10,7 +10,7 @@ use eframe::egui::{self, RichText};
 use fluidcraft_api::changes::{self, Changed};
 use fluidcraft_api::meshstudy::{self, MeshStudy};
 use fluidcraft_api::report_table::number;
-use fluidcraft_api::study::{self, Input, Longer, StudyProgress, WIND_FROM};
+use fluidcraft_api::study::{self, quoted, Input, Longer, ReportsSince, StudyProgress, WIND_FROM};
 use fluidcraft_api::{execute, runs, Session};
 use fluidcraft_case::units::{self, Dim, Quantity};
 use fluidcraft_case::wind::named_bearing;
@@ -30,6 +30,8 @@ pub enum Ask {
     Start(Value),
     /// Give the runs that had not settled more time.
     Longer(Longer),
+    /// Run it once more, for the reports that were added or changed since.
+    Again,
     Stop,
     /// Look at the flow this run ended with.
     Flow(u32),
@@ -289,6 +291,8 @@ pub struct StudyTab {
     longer: Option<Longer>,
     /// What was changed in the case since its runs were made.
     since: Vec<Changed>,
+    /// The reports that were added or changed since, and what it takes to have them as they are now.
+    reports: Option<ReportsSince>,
     /// The report the chart is of, and the input along its axis.
     goal: Option<String>,
     along: usize,
@@ -497,6 +501,10 @@ impl StudyTab {
         });
         if let Some(c) = cannot {
             ui.colored_label(error_text(ui), c);
+        } else if let Some(tight) =
+            plan.and_then(|p| p.as_ref().ok()).and_then(|p| p["variants"].as_array()?.iter().find_map(|v| Some(format!("{}: {}", v["in_words"].as_str()?, v["warning"].as_str()?))))
+        {
+            ui.colored_label(warning_text(ui), tight);
         }
         if let Some(Ok(p)) = plan.filter(|_| !running) {
             let all = p["variants"].as_array().map(Vec::as_slice).unwrap_or_default();
@@ -515,6 +523,8 @@ impl StudyTab {
                                 ui.colored_label(error_text(ui), why);
                             } else if let Some(n) = v["already_run"].as_u64() {
                                 ui.label(format!("run {n} has it already"));
+                            } else if let Some(tight) = v["warning"].as_str() {
+                                ui.colored_label(warning_text(ui), tight);
                             } else if let Some(n) = v["goes_on_from"]["run"].as_u64() {
                                 ui.label(format!("goes on from step {} of run {n}", v["goes_on_from"]["step"]));
                             } else if v["is_the_case_as_it_is"] == true {
@@ -544,6 +554,7 @@ impl StudyTab {
             self.shown = s.study_to_read().map(|p| (key, p));
             self.longer = s.study_longer();
             self.since = s.since_study();
+            self.reports = s.reports_since_study();
             self.mesh = None;
         }
     }
@@ -593,6 +604,15 @@ impl StudyTab {
             if self.since.len() > CHANGES {
                 r.on_hover_text(self.since.iter().map(Changed::text).collect::<Vec<_>>().join("\n"));
             }
+        }
+        if let Some(r) = &self.reports {
+            let (since, button, tip) = with_the_reports(r, p.variants.len(), "these runs");
+            ui.horizontal_wrapped(|ui| {
+                ui.label(since);
+                if ui.add_enabled(!s.running(), egui::Button::new(button)).on_hover_text(tip).clicked() {
+                    ask = Some(Ask::Again);
+                }
+            });
         }
         let goal = self.goal.clone().filter(|g| goals.contains(g)).unwrap_or_else(|| goals[0].clone());
         let along = axes(&p.spec.parameters, &p.variants);
@@ -856,6 +876,24 @@ fn was_changed(changed: &[Changed], running: bool) -> String {
     format!("Changed since these runs: {}. {next}", changes::line(changed, CHANGES))
 }
 
+/// What is told of the reports `r`, which came after `runs` ("these runs"), the button that has them taken in, and what that
+/// means for the `count` runs there are.
+pub fn with_the_reports(r: &ReportsSince, count: usize, runs: &str) -> (String, String, &'static str) {
+    let it = if r.added.len() + r.changed.len() == 1 { "it" } else { "them" };
+    let why = "What a run saves is the flow it ended with. That gives no mean over the run, and not the value of a flow that swings or goes in time.";
+    let said = [("New", &r.added), ("Changed", &r.changed)].into_iter().filter(|x| !x.1.is_empty());
+    let since = said.map(|(what, names)| format!("{what} in the case since {runs}: {}.", quoted(names))).collect::<Vec<_>>().join(" ");
+    let (button, tip) = match r.runs {
+        0 if r.changed.is_empty() => (format!("Add {it} to the table"), "Read from the flow that each run ended with. No run is made again."),
+        0 if r.added.is_empty() => (format!("Read {it} again"), "Read from the flow that each run ended with, as the case has it now. No run is made again."),
+        0 => ("Put them in the table".into(), "Read from the flow that each run ended with, as the case has them now. No run is made again."),
+        1 => (format!("Make 1 run again for {it}"), why),
+        n if n >= count => (format!("Make all {count} runs again for {it}"), why),
+        n => (format!("Make {n} of the {count} runs again for {it}"), why),
+    };
+    (since, button, tip)
+}
+
 /// The reports that came out, those the case is run for first.
 fn goals(p: &StudyProgress, outcomes: &[Outcome]) -> Vec<String> {
     let mut all: Vec<String> = p.first.iter().filter(|g| outcomes.iter().any(|o| o.goals.contains_key(*g))).cloned().collect();
@@ -1029,6 +1067,24 @@ mod tests {
     }
 
     #[test]
+    fn what_reports_that_were_added_or_changed_since_take() {
+        let told = |added: &[&str], changed: &[&str], runs: usize| {
+            let names = |list: &[&str]| list.iter().map(|r| r.to_string()).collect();
+            let (since, button, tip) = with_the_reports(&ReportsSince { added: names(added), changed: names(changed), runs }, 5, "these runs");
+            format!("{since} [{button}] {tip}")
+        };
+        let read = "Read from the flow that each run ended with";
+        assert_eq!(told(&["Side force"], &[], 0), format!("New in the case since these runs: \"Side force\". [Add it to the table] {read}. No run is made again."));
+        assert_eq!(told(&[], &["Gauge"], 0), format!("Changed in the case since these runs: \"Gauge\". [Read it again] {read}, as the case has it now. No run is made again."));
+        assert!(told(&["Loss"], &["Gauge"], 0).ends_with(&format!(" [Put them in the table] {read}, as the case has them now. No run is made again.")));
+        let both = told(&["Side force", "Lift force", "Loss"], &["Gauge"], 1);
+        let since = "New in the case since these runs: \"Side force\", \"Lift force\" and \"Loss\". Changed in the case since these runs: \"Gauge\".";
+        assert!(both.starts_with(&format!("{since} [Make 1 run again for them] What a run saves is the flow it ended with.")), "{both}");
+        assert!(told(&["Loss"], &[], 2).contains("[Make 2 of the 5 runs again for it]"));
+        assert!(told(&["Loss"], &[], 5).contains("[Make all 5 runs again for it]"));
+    }
+
+    #[test]
     fn a_case_that_was_changed_since_says_so() {
         let turned = [Changed { what: "Part \"Wing\" turned about Y".into(), from: Some("0°".into()), to: Some("5°".into()), ..Changed::default() }];
         assert_eq!(
@@ -1151,6 +1207,26 @@ mod tests {
                 assert_eq!((plan["count"].as_u64(), same), (Some(27), vec![13]), "{preset}: the middle of each");
             });
         }
+    }
+
+    /// A temperature is typed and read in °C, as in its own box, and is one of the case's in K.
+    #[test]
+    fn a_temperature_is_varied_in_degrees() {
+        let mut s = Session::default();
+        execute(&mut s, "template.apply", json!({"inputs": {"template": "wind_tunnel", "speed": 30.0}})).unwrap();
+        let physics = s.case.setup.physics.get(0).unwrap().name.clone();
+        execute(&mut s, "energy.set", json!({"physics": physics, "energy": {"initial_temperature": 293.15}})).unwrap();
+        let key = format!("physics/{physics}/energy.initial_temperature");
+        let mut t = StudyTab::default();
+        t.add_input(&mut s, &key);
+        assert_eq!(t.rows[0].values, Given::Typed("10, 20, 30".into()));
+        let row = t.inputs.iter().find(|i| i.key == key).unwrap();
+        assert_eq!((row.label.as_str(), row.unit.as_str()), (format!("{physics}: starting temperature").as_str(), "°C"));
+        t.rows[0].values = Given::Typed("20, 35".into());
+        let plan = execute(&mut s, "study.plan", t.params().unwrap()).unwrap().json;
+        let v = &plan["variants"];
+        assert_eq!((&v[0]["is_the_case_as_it_is"], &v[1]["settings"][key.as_str()]), (&json!(true), &json!(308.15)), "{v}");
+        assert_eq!(v[1]["in_words"], json!(format!("{physics}: starting temperature 35 °C")), "{v}");
     }
 
     #[test]

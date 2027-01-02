@@ -501,6 +501,14 @@ pub struct HeatFacts {
     pub alpha: Option<f64>,
     /// Lowest and highest temperature the boundaries and the start give, K.
     pub t_range: Option<(f64, f64)>,
+    /// How much warmer than the fluid the solids that make heat get, K, estimated before a run. None without one, and where
+    /// temperatures are given.
+    #[serde(default)]
+    pub made_warmer: Option<f64>,
+    /// Where nothing blows around the parts and outlets let fluid back in: the region, and those outlets. What comes back in
+    /// through one gets its speed for nothing, so that a stream of its own grows.
+    #[serde(default)]
+    pub let_in_for_nothing: Option<(String, Vec<String>)>,
     /// Walls with a temperature or heat flux of their own.
     pub heated_walls: Vec<(String, String)>,
     /// A length for the Rayleigh and Richardson numbers: the body's length, or the domain's
@@ -513,6 +521,10 @@ pub struct HeatFacts {
     /// Every passive scalar of the physics, by name.
     #[serde(default)]
     pub scalars: Vec<String>,
+    /// Nothing is warmer or colder than the rest, and nothing brings heat in or takes it out: the
+    /// temperature stays as it starts.
+    #[serde(default)]
+    pub even: bool,
 }
 
 /// Thermal radiation of a physics with heat, and what it takes to judge whether it is needed
@@ -568,8 +580,8 @@ pub struct SolidFacts {
     pub density: f64,
     pub specific_heat: f64,
     pub conductivity: f64,
-    /// Its conduction length, m: a part's volume over its surface area (from its bounding box),
-    /// a thin wall's thickness; None when not known.
+    /// Its conduction length, m: a part's volume over its surface area, a thin wall's thickness;
+    /// None when not known.
     pub length: Option<f64>,
     /// The heat transfer coefficient the flow gives its surface, W/(m²·K), estimated from the
     /// forced flow over the body (None without one).
@@ -579,6 +591,43 @@ pub struct SolidFacts {
     /// It has a mesh of its own and makes heat, and no report of the case is a temperature.
     #[serde(default)]
     pub unwatched: bool,
+    /// Set where its fins stand across the stream and a quarter turn would let the stream in between them.
+    #[serde(default)]
+    pub across: Option<AcrossStream>,
+    /// Set for a part that makes heat in a gas: it radiates some of it, and a run does not take that from a solid yet.
+    #[serde(default)]
+    pub radiating: Option<RadiatingSolid>,
+}
+
+/// What it takes to tell how much cooler a part would be if its run took away the heat it radiates.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct RadiatingSolid {
+    /// The temperature of the gas it stands in, K.
+    pub gas: f64,
+    /// The heat that all solid parts make over the surface they have together, W/m².
+    pub flux: f64,
+    /// The share of that surface that sees past the parts, 0 to 1: fins mostly see each other.
+    pub open: f64,
+    /// It is the only solid part.
+    pub alone: bool,
+    /// The report that says how hot it gets.
+    pub report: Option<String>,
+}
+
+/// A part whose fins stand across the stream, one behind another.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct AcrossStream {
+    /// The part's name (tree node `parts/<name>`).
+    pub part: String,
+    /// How many fins the stream meets one behind another, on average over what it sees of the part.
+    pub in_a_row: f64,
+    /// The axis a quarter turn about which lets the stream in between them: 0 X, 1 Y, 2 Z.
+    pub axis: usize,
+    /// The part's placement after that turn, as the command `part.set` takes it. None for a part placed in a frame of
+    /// its own.
+    pub turned: Option<serde_json::Value>,
 }
 
 impl SolidFacts {
@@ -597,7 +646,8 @@ pub struct StreamFacts {
     /// The fluid's name as the case shows it (the gas of a free surface).
     pub fluid: String,
     /// Fastest speed the setup gives the flow, m/s: the lattice Boltzmann tunnel's speed, or
-    /// the fastest inlet of a finite-volume case (0: no inlet).
+    /// the fastest inlet of a finite-volume case, and inside the parts what goes through their
+    /// narrowest opening (0: no inlet).
     pub speed: f64,
     /// The fluid's density, kg/m³.
     pub density: f64,
@@ -774,6 +824,18 @@ pub struct ThinParts {
     pub needs: f64,
     /// The mesh is a Draft's, whose next step has cells half as large.
     pub draft: bool,
+    /// How far their surfaces face the flow, on average: 1 for a plate across it, 0.64 for a tube across it, next to
+    /// nothing for a plate or a wing along it. None where that is not known, or where the parts turn or move in it.
+    #[serde(default)]
+    pub facing: Option<f64>,
+}
+
+impl ThinParts {
+    /// The flow goes along them, as along a wing: it turns round their thin edges and then follows their sides. What faces
+    /// it, as a sign or a tube across the wind, has its drag from the pressure on that side and the wake behind it.
+    pub fn along_the_flow(&self) -> bool {
+        self.facing.is_none_or(|f| f < 1.0 / 3.0)
+    }
 }
 
 /// The prism layers an automated mesh plans at the walls, as its controls ask.
@@ -1101,34 +1163,47 @@ pub fn temperature_change(at: f64, start: f64) -> f64 {
     (at - start).abs().max(LEAST_CHANGE)
 }
 
-/// Wall y+ of the first cells.
+/// Wall y+ of the first cells, by the area of the wall they stand on.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct YPlus {
+    /// The lowest and the highest, but for the hundredth of the wall at either end.
     pub min: f64,
     pub median: f64,
     pub max: f64,
-    /// Share of wall faces above / below the wall treatment's range (0–1).
+    /// Share of the wall above / below the wall treatment's range (0–1).
     pub above: f64,
     pub below: f64,
 }
 
 impl YPlus {
-    /// Statistics of `values` against the y+ range `(lo, hi)`; None without finite values.
-    pub fn of(values: &[f64], (lo, hi): (f64, f64)) -> Option<YPlus> {
-        let mut y: Vec<f64> = values.iter().copied().filter(|x| x.is_finite() && *x > 0.0).collect();
-        if y.is_empty() {
-            return None;
-        }
-        y.sort_by(f64::total_cmp);
-        let n = y.len() as f64;
-        Some(YPlus {
-            min: y[0],
-            median: y[y.len() / 2],
-            max: y[y.len() - 1],
-            above: y.iter().filter(|x| **x > hi).count() as f64 / n,
-            below: y.iter().filter(|x| **x < lo).count() as f64 / n,
-        })
+    /// Statistics of `values` against the y+ range `(lo, hi)`, on pieces of wall as large as each other; None without finite values.
+    pub fn of(values: &[f64], range: (f64, f64)) -> Option<YPlus> {
+        YPlus::by_area(values.iter().map(|y| (*y, 1.0)), range)
+    }
+
+    /// Statistics of the y+ on pieces of wall, each with its area, against the range `(lo, hi)`. Where the layers of one wall
+    /// stop against another that has none, each of them has a strip of that wall, thin and with a y+ of thousands: on a lorry
+    /// they were 11 % of the pieces and 0.5 % of the wall.
+    pub fn by_area(wall: impl IntoIterator<Item = (f64, f64)>, (lo, hi): (f64, f64)) -> Option<YPlus> {
+        let mut wall: Vec<(f64, f64)> = wall.into_iter().filter(|(y, area)| y.is_finite() && *y > 0.0 && *area > 0.0).collect();
+        wall.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let area: f64 = wall.iter().map(|w| w.1).sum();
+        // the y+ where `share` of the wall has less
+        let at = |share: f64| {
+            let mut sum = 0.0;
+            wall.iter().find(|w| {
+                sum += w.1;
+                sum > share * area
+            })
+        };
+        let share = |of: &dyn Fn(f64) -> bool| wall.iter().filter(|w| of(w.0)).map(|w| w.1).sum::<f64>() / area;
+        Some(YPlus { min: at(0.01)?.0, median: at(0.5)?.0, max: at(0.99)?.0, above: share(&|y| y > hi), below: share(&|y| y < lo) })
+    }
+
+    /// "0.05–46.71 over 98 % of the wall (median 2.64)".
+    pub fn in_words(&self, digits: usize) -> String {
+        format!("{:.digits$}–{:.digits$} over 98 % of the wall (median {:.digits$})", self.min, self.max, self.median)
     }
 }
 

@@ -23,14 +23,20 @@
 //! * Otherwise transition comes within the first 5 % of the body and a fully turbulent model
 //!   (k-ω SST) is enough, as for ships, cars and lifeboats at full scale.
 //!
+//! Where a wall is rough, as the ground under a wind is, a fully turbulent model takes the place of
+//! the transition model, which knows nothing of what roughness does to a boundary layer.
+//!
 //! The estimate ignores pressure gradients (a favourable one delays transition, an adverse one
-//! brings it forward) and roughness, and takes the turbulence of the inlet for that at the
-//! body; a run with the transition model finds the real transition lines.
+//! brings it forward), and takes the turbulence of the inlet for that at the body; a run with the
+//! transition model finds the real transition lines.
 //!
 //! The flow inside the parts (a pipe, a duct, a valve) goes by the Reynolds number of its mean
 //! speed and the hydraulic diameter where it is fastest ([`Passage`], [`passage_turbulence`]):
 //! laminar below 2300, where a disturbance in a pipe dies out (White, Fluid Mechanics, chapter 6),
 //! turbulent above.
+//!
+//! Where nothing blows, and the fluid rises along parts that make heat, it goes by the Rayleigh number on their height
+//! ([`rising_turbulence`]).
 //!
 //! It also gives the Mach number of a gas flow ([`gas_mach`]) and its range ([`MachRegime`]).
 //! The lattice Boltzmann solver and the pressure-based finite-volume solver with a constant
@@ -53,6 +59,13 @@ pub const RULE: &str = "physics.turbulence.regime";
 
 /// Stable id of the rule for the flow inside the parts ([`passage_turbulence`]).
 pub const PASSAGE_RULE: &str = "physics.turbulence.passage";
+
+/// Stable id of the rule for the fluid that only warmth moves ([`rising_turbulence`]).
+pub const RISING_RULE: &str = "physics.turbulence.rising";
+
+/// From about this Rayleigh number on, on the height of what is warm, the fluid that rises along it is turbulent (Incropera &
+/// DeWitt, chapter 9).
+pub const RISING_TURBULENT_FROM_RA: f64 = 1e9;
 
 /// Below this Reynolds number of the mean speed and the hydraulic diameter, the flow through a
 /// passage is laminar.
@@ -89,7 +102,8 @@ impl Regime {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct Recommendation {
     pub regime: Regime,
-    /// The model for the regime: laminar, k-ω SST with the γ transition model, or k-ω SST.
+    /// The model for the regime: laminar, k-ω SST with the γ transition model (without rough walls),
+    /// or k-ω SST.
     pub model: Turbulence,
     /// Estimated share of the body's length with laminar boundary layers, 0 to 1.
     pub laminar_share: f64,
@@ -110,7 +124,8 @@ pub fn transition_re_x(intensity: f64) -> f64 {
 
 /// The turbulence treatment for an external flow with Reynolds number `re` = U L / ν (L the
 /// body's length along the flow) and free-stream turbulence intensity `intensity` (0.01 = 1 %).
-pub fn recommend_turbulence(re: f64, intensity: f64) -> Recommendation {
+/// `rough`: the body or another wall in the flow is rough.
+pub fn recommend_turbulence(re: f64, intensity: f64, rough: bool) -> Recommendation {
     let re_xs = transition_re_x(intensity);
     let share = if re > 0.0 { (re_xs / re).min(1.0) } else { 1.0 };
     let tu = format!("{} %", round_sig(100.0 * intensity.max(0.0), 2));
@@ -126,14 +141,19 @@ pub fn recommend_turbulence(re: f64, intensity: f64) -> Recommendation {
         } else {
             format!("over about {} % of the body", percent(share))
         };
-        (
-            Regime::Transitional,
-            Turbulence::KOmegaSstGamma,
-            format!(
-                "the boundary layers stay laminar {part} (transition starts near Re_x {} at {tu} free-stream turbulence): a transition model predicts where they turn turbulent, while a fully turbulent model overstates the friction there and, on blunt bodies, moves separation",
-                sci(re_xs)
-            ),
-        )
+        let on = format!("{part} (transition starts near Re_x {} at {tu} free-stream turbulence)", sci(re_xs));
+        let (model, reason) = if rough {
+            (
+                Turbulence::KOmegaSst,
+                format!("on smooth walls the boundary layers would stay laminar {on}, but a wall is rough here, and the transition model knows nothing of what roughness does to them: a fully turbulent model"),
+            )
+        } else {
+            (
+                Turbulence::KOmegaSstGamma,
+                format!("the boundary layers stay laminar {on}: a transition model predicts where they turn turbulent, while a fully turbulent model overstates the friction there and, on blunt bodies, moves separation"),
+            )
+        };
+        (Regime::Transitional, model, reason)
     } else {
         (
             Regime::Turbulent,
@@ -155,8 +175,8 @@ pub fn recommend_turbulence(re: f64, intensity: f64) -> Recommendation {
 }
 
 /// The automatic turbulence model for a flow, as an explainable value (rule [`RULE`]).
-pub fn auto_turbulence(re: f64, intensity: f64) -> Resolved<Turbulence> {
-    let r = recommend_turbulence(re, intensity);
+pub fn auto_turbulence(re: f64, intensity: f64, rough: bool) -> Resolved<Turbulence> {
+    let r = recommend_turbulence(re, intensity, rough);
     Resolved::auto(
         r.model,
         RULE,
@@ -229,6 +249,27 @@ pub fn passage_turbulence(passage: Option<Passage>) -> Resolved<Turbulence> {
     )
 }
 
+/// The automatic turbulence model where nothing blows and the fluid rises along parts that make heat, as an explainable value
+/// (rule [`RISING_RULE`]), from the Rayleigh number on their height.
+pub fn rising_turbulence(rayleigh: f64) -> Resolved<Turbulence> {
+    let (model, how) = if rayleigh < RISING_TURBULENT_FROM_RA {
+        (
+            Turbulence::Laminar,
+            format!(
+                "laminar flow: what rises along the parts by their warmth has a Rayleigh number of {}, and stays laminar below {}",
+                sci(rayleigh),
+                sci(RISING_TURBULENT_FROM_RA)
+            ),
+        )
+    } else {
+        (
+            Turbulence::KOmegaSst,
+            format!("turbulent flow: what rises along the parts by their warmth has a Rayleigh number of {}, above {}", sci(rayleigh), sci(RISING_TURBULENT_FROM_RA)),
+        )
+    };
+    Resolved::auto(model, RISING_RULE, how, vec![Input::new("Rayleigh number (height of the parts)", sci(rayleigh))])
+}
+
 /// `x` as a whole percentage, at least 1 for a share above zero.
 fn percent(share: f64) -> u32 {
     let p = (100.0 * share).round() as u32;
@@ -298,6 +339,20 @@ pub fn gas_mach(speed: f64, density: f64) -> Option<f64> {
     }
 }
 
+/// The speed (m/s) that a difference in pressure (`drop`, Pa) gives a fluid of `density` (kg/m³) at most, when none of it
+/// is lost on the way. For a liquid it is Bernoulli's. A gas gets colder as it expands and so ends slower; it is taken as
+/// one of two-atom molecules, as air is, that leaves into the pressure of the air around us.
+pub fn speed_of_a_drop(drop: f64, density: f64) -> f64 {
+    const ATMOSPHERE: f64 = 101_325.0;
+    let drop = drop.max(0.0);
+    if !is_gas(density) {
+        return (2.0 * drop / density).sqrt();
+    }
+    // from rest: u² = 2 c_p (T₀ − T), with T / T₀ = (p / p₀)^((γ − 1) / γ) and γ = 1.4
+    let colder = (ATMOSPHERE / (ATMOSPHERE + drop)).powf(2.0 / 7.0);
+    (7.0 * ATMOSPHERE / density * (1.0 - colder)).sqrt()
+}
+
 /// The speed range a Mach number is in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -330,6 +385,20 @@ impl MachRegime {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_rises_by_its_warmth_is_laminar_until_it_is_high_or_hot_enough() {
+        // a plate 15 cm high, and a wall of 2 m
+        for (ra, model, says) in [
+            (1.7e7, Turbulence::Laminar, "laminar flow: what rises along the parts by their warmth has a Rayleigh number of 1.7e7, and stays laminar below 1e9"),
+            (3e10, Turbulence::KOmegaSst, "turbulent flow: what rises along the parts by their warmth has a Rayleigh number of 3e10, above 1e9"),
+        ] {
+            let r = rising_turbulence(ra);
+            assert_eq!(r.value, model);
+            let crate::resolved::Source::Auto { rule, formula, inputs } = &r.source else { panic!("{r:?}") };
+            assert_eq!((rule.as_str(), formula.as_str(), inputs.len()), (RISING_RULE, says, 1));
+        }
+    }
 
     #[test]
     fn transition_moves_forward_as_the_free_stream_turbulence_rises() {
@@ -366,40 +435,47 @@ mod tests {
     #[test]
     fn the_regime_follows_reynolds_number_and_turbulence() {
         // a sphere at Re 100: laminar
-        let r = recommend_turbulence(100.0, 0.01);
+        let r = recommend_turbulence(100.0, 0.01, false);
         assert_eq!((r.regime, r.model), (Regime::Laminar, Turbulence::Laminar));
         // the Studio's default sphere (1 m at 10 m/s in air, Re 6.7e5, 1 % turbulence): the
         // boundary layer is laminar to about the equator, the drag crisis
-        let r = recommend_turbulence(6.7e5, 0.01);
+        let r = recommend_turbulence(6.7e5, 0.01, false);
         assert_eq!((r.regime, r.model), (Regime::Transitional, Turbulence::KOmegaSstGamma));
         assert!(r.laminar_share > 0.9, "{r:?}");
         // a model-scale hull (KCS, Re 1.4e7 on the length, 1 %): laminar over under 5 %
-        let r = recommend_turbulence(1.4e7, 0.01);
+        let r = recommend_turbulence(1.4e7, 0.01, false);
         assert_eq!(r.regime, Regime::Turbulent, "{r:?}");
         // a lifeboat at full scale (10 m at 10 m/s in water, Re 1e8)
-        let r = recommend_turbulence(1e8, 0.01);
+        let r = recommend_turbulence(1e8, 0.01, false);
         assert_eq!((r.regime, r.model), (Regime::Turbulent, Turbulence::KOmegaSst));
         assert!(r.laminar_share < 0.01);
         // the same hull in a quiet flow (0.1 %) has a long laminar run: transitional
-        assert_eq!(recommend_turbulence(1.4e7, 0.001).regime, Regime::Transitional);
+        assert_eq!(recommend_turbulence(1.4e7, 0.001, false).regime, Regime::Transitional);
         // the boundary: laminar share exactly 5 %
         let re = transition_re_x(0.01) / TURBULENT_BELOW_SHARE;
-        assert_eq!(recommend_turbulence(re * 0.999, 0.01).regime, Regime::Transitional);
-        assert_eq!(recommend_turbulence(re * 1.001, 0.01).regime, Regime::Turbulent);
+        assert_eq!(recommend_turbulence(re * 0.999, 0.01, false).regime, Regime::Transitional);
+        assert_eq!(recommend_turbulence(re * 1.001, 0.01, false).regime, Regime::Turbulent);
+        // a sign 0.14 m along a wind of 10 m/s: a transition model, but for the rough ground it stands on
+        let sign = |rough| recommend_turbulence(9.4e4, 0.13, rough);
+        assert_eq!((sign(false).model, sign(true).model), (Turbulence::KOmegaSstGamma, Turbulence::KOmegaSst));
+        assert_eq!((sign(true).regime, sign(true).laminar_share), (Regime::Transitional, sign(false).laminar_share));
+        for (re, model) in [(100.0, Turbulence::Laminar), (1e8, Turbulence::KOmegaSst)] {
+            assert_eq!(recommend_turbulence(re, 0.01, true).model, model);
+        }
     }
 
     #[test]
     fn the_automatic_model_explains_itself() {
-        let r = auto_turbulence(6.7e5, 0.01);
+        let r = auto_turbulence(6.7e5, 0.01, false);
         assert!(r.is_auto() && !r.locked);
         let why = r.explain("turbulence");
         assert!(why.contains("transitional flow"), "{why}");
         assert!(why.contains("Reynolds number (body length) = 6.7e5"), "{why}");
         assert!(why.contains("free-stream turbulence intensity = 1 %"), "{why}");
         assert!(why.contains("laminar share of the body (estimate) = 96 %"), "{why}");
-        let why = auto_turbulence(1e8, 0.01).explain("turbulence");
+        let why = auto_turbulence(1e8, 0.01, false).explain("turbulence");
         assert!(why.contains("within the first 1 % of the body"), "{why}");
-        let why = auto_turbulence(150.0, 0.008).explain("turbulence");
+        let why = auto_turbulence(150.0, 0.008, false).explain("turbulence");
         assert!(why.contains("below 1000"), "{why}");
         assert!(why.contains("0.8 %"), "{why}");
     }
@@ -429,5 +505,21 @@ mod tests {
         // water is a liquid: no Mach number
         assert!(gas_mach(400.0, 998.2).is_none());
         assert!(gas_mach(400.0, 0.0).is_none());
+    }
+
+    #[test]
+    fn a_pressure_gives_a_gas_less_speed_than_a_liquid() {
+        // water from 2 bar: 20 m/s
+        assert!((speed_of_a_drop(2e5, 1000.0) - 20.0).abs() < 1e-9);
+        // air from a small pressure goes by Bernoulli too
+        assert!((speed_of_a_drop(100.0, 1.225) / (200.0f64 / 1.225).sqrt() - 1.0).abs() < 1e-3);
+        // from 3 bar it is at Mach 1.552, where it is 194.5 K: 433.9 m/s, for Bernoulli's 700
+        let (p, t0, t) = (1.0 + 3e5 / 101_325.0, 288.15, |m: f64| 1.0 + 0.2 * m * m);
+        let mach = (5.0 * (f64::powf(p, 2.0 / 7.0) - 1.0)).sqrt();
+        let u = mach * (1.4 * 287.05 * t0 / t(mach)).sqrt();
+        assert!((mach - 1.552).abs() < 1e-3 && (speed_of_a_drop(3e5, 1.225) / u - 1.0).abs() < 1e-3, "{mach} {u} {}", speed_of_a_drop(3e5, 1.225));
+        // nothing flows against a pressure, and into nothing it reaches a limit
+        assert_eq!(speed_of_a_drop(-50.0, 1.2), 0.0);
+        assert!(speed_of_a_drop(1e12, 1.225) < 5.0f64.sqrt() * AIR_SOUND_SPEED * 1.001);
     }
 }

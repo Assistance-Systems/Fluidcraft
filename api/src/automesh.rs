@@ -5,6 +5,7 @@
 //! everywhere.
 
 use fluidcraft::case::{AutoMeshControls, Case, MeshKind, MeshLength, PolySource, SurfaceControl};
+use fluidcraft_case::units::{shown_in, In};
 use fluidcraft_case::{Resolved, Source};
 pub use fluidcraft_fv::auto_mesh::{AutoMesh, MeshPlan, QualitySummary};
 pub use fluidcraft_mesh::layers::LayerReport;
@@ -58,10 +59,13 @@ pub struct QualityRow {
     pub hint: &'static str,
 }
 
-/// A length for people: metres from 10 cm up, millimetres below that, micrometres below 0.1 mm.
+/// A length for people: metres from 10 cm up, millimetres below that, micrometres below 0.1 mm; or in the unit
+/// preferred for lengths.
 pub fn length(v: f64) -> String {
     let a = v.abs();
-    if a == 0.0 {
+    if shown_in("m") != "m" {
+        In(v, "m").to_string()
+    } else if a == 0.0 {
         "0 m".into()
     } else if a >= 100.0 {
         format!("{v:.0} m")
@@ -428,10 +432,12 @@ pub fn layer_rows(l: &LayerReport) -> Vec<QualityRow> {
             field: "layer_thickness",
             label: "Prism layer thickness",
             value: l.thickness,
-            text: if l.thin_faces == 0 {
+            text: if l.thin_faces > 0 {
+                format!("{}, under half of it on {} of {} wall faces", length(l.thickness), l.thin_faces, layered)
+            } else if l.thin_widths.is_empty() {
                 format!("{}, on no wall face under half of it", length(l.thickness))
             } else {
-                format!("{}, under half of it on {} of {} wall faces", length(l.thickness), l.thin_faces, layered)
+                format!("{}, and its share of the cell where the wall cells are finer", length(l.thickness))
             },
             ok: l.thin_faces * 10 <= layered,
             limit: "at least half the planned thickness on nine in ten wall faces",
@@ -447,7 +453,7 @@ pub fn layer_rows(l: &LayerReport) -> Vec<QualityRow> {
             },
             ok: v >= 0.2,
             limit: "at least 0.2",
-            hint: "Minimum last prism thickness divided by the adjacent core height. Complete trimmed stacks use twice the normal distance from the cap to the core cell centre. Check wall coverage and refine the near-wall core when below 0.2.",
+            hint: "Minimum last prism thickness divided by the adjacent core height. Complete trimmed stacks use twice the normal distance from the cap to the core cell centre. Most trimmed meshes are below 0.2: a larger prism ratio (up to 1.5) makes the step smaller, smaller cells do not.",
         },
     ]
 }

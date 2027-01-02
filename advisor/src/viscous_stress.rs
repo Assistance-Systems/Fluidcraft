@@ -16,6 +16,7 @@
 
 use crate::{Facts, SolverKind};
 use fluidcraft_case::setup::{Phases, Setup};
+use fluidcraft_case::units::In;
 use fluidcraft_case::{Issue, NodePath};
 use fluidcraft_waves::WaveSpec;
 use serde::{Deserialize, Serialize};
@@ -91,8 +92,8 @@ pub(crate) fn rules(f: &Facts, v: &mut Vec<Issue>) {
         Issue::info(
             NodePath::new(&["physics", &x.physics]),
             format!(
-                "the waves (period {:.3} s, wavelength {:.3} m) on {} (kinematic viscosity {:.2e} m²/s) have a wave Reynolds number ω/(ν k²) of {:.0}: viscous damping takes {:.1} % of their amplitude in each period. The momentum equation takes the viscous force at the interface as the Laplacian of the velocity alone, which gives the waves about half of that damping; the full viscous stress at the interface adds the rest (it runs on the CPU)",
-                x.period, x.wavelength, x.liquid, x.nu, x.reynolds, loss
+                "the waves (period {:.3} s, wavelength {:.3}) on {} (kinematic viscosity {:.2e} m²/s) have a wave Reynolds number ω/(ν k²) of {:.0}: viscous damping takes {:.1} % of their amplitude in each period. The momentum equation takes the viscous force at the interface as the Laplacian of the velocity alone, which gives the waves about half of that damping; the full viscous stress at the interface adds the rest (it runs on the CPU)",
+                x.period, In(x.wavelength, "m"), x.liquid, x.nu, x.reynolds, loss
             ),
         )
         .rule("bp.vof_viscous_damping.wave")

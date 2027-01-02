@@ -36,6 +36,7 @@
 
 use crate::issue::{Issue, NodePath};
 use crate::setup::{BoundaryKind, Continuum, Setup};
+use crate::units::{point, In};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -247,7 +248,7 @@ impl RadiantTemperature {
         match self {
             RadiantTemperature::Automatic => "from the surfaces round each point".into(),
             RadiantTemperature::AirTemperature => "the air temperature".into(),
-            RadiantTemperature::Fixed { value } => format!("{:.1} °C everywhere", value - 273.15),
+            RadiantTemperature::Fixed { value } => format!("{:.1} everywhere", In(value - 273.15, "°C")),
         }
     }
 }
@@ -310,15 +311,15 @@ impl OccupiedZone {
         }
     }
 
-    /// "the whole region", "up to 1.8 m, 0.5 m from the walls", "the box (0, 0, 0) to (3, 1.8, 1)".
+    /// "the whole region", "up to 1.8 m, 0.5 m from the walls", "the box (0, 0, 0) m to (3, 1.8, 1) m".
     pub fn label(&self) -> String {
-        let p = |v: [f64; 3]| format!("({}, {}, {})", v[0], v[1], v[2]);
+        let p = |v: [f64; 3]| point(v, "m", |x| x.to_string());
         match self {
             OccupiedZone::WholeRegion => "the whole region".into(),
             OccupiedZone::Room { height, clearance } => {
-                format!("up to {height} m above the floor, {clearance} m from the walls")
+                format!("up to {} above the floor, {} from the walls", In(*height, "m"), In(*clearance, "m"))
             }
-            OccupiedZone::Box { min, max } => format!("the box {} to {} m", p(*min), p(*max)),
+            OccupiedZone::Box { min, max } => format!("the box {} to {}", p(*min), p(*max)),
         }
     }
 }

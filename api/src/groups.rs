@@ -12,6 +12,7 @@
 use crate::commands::{bad, ApiError, Output};
 use crate::session::Session;
 use fluidcraft::case::{Case, Kind};
+use fluidcraft_case::params::closest;
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::json;
@@ -134,7 +135,8 @@ pub fn unique_name(case: &Case, folder: &str, base: &str) -> String {
 fn set_all(case: &mut Case, folder: &str, names: &[String], g: Option<String>) -> Result<usize, ApiError> {
     let have: Vec<String> = entries(case, folder).into_iter().map(|(n, _)| n).collect();
     if let Some(n) = names.iter().find(|n| !have.contains(n)) {
-        return Err(bad(format!("no object named \"{n}\" in {folder}")));
+        let near = closest(n, have.iter().map(String::as_str)).map(|h| format!("; did you mean \"{h}\"?")).unwrap_or_default();
+        return Err(bad(format!("no object named \"{n}\" in {folder}{near}")));
     }
     let mut done = 0;
     macro_rules! each {
@@ -148,7 +150,7 @@ fn set_all(case: &mut Case, folder: &str, names: &[String], g: Option<String>) -
         };
     }
     if let Some(r) = region_of(folder) {
-        let r = case.setup.regions.0.iter_mut().find(|x| x.name == r).ok_or_else(|| bad(format!("no region \"{r}\"")))?;
+        let r = case.setup.regions.0.iter_mut().find(|x| x.name == r).ok_or_else(|| bad(format!("no region named \"{r}\"")))?;
         each!(r.boundaries);
         return Ok(done);
     }

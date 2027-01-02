@@ -9,13 +9,18 @@
 //! Fluent names: Melting-Solidification and Solidification & Melting, Solidus and Liquidus
 //! Temperature, Latent Heat of Fusion (Fluent: Melting Heat), Mushy Zone Constant.
 
-use super::{show_in, text, Panel};
+use super::{sig6, text, Panel};
 use crate::setuptree::SetupNode;
 use eframe::egui::{self, RichText};
 use fluidcraft_case::phase_change::{PhaseChange, AUTO_MUSHY_CONSTANT};
 use fluidcraft_case::setup::{Continuum, Material, Phases};
-use fluidcraft_case::units::Dim;
+use fluidcraft_case::units::{range, Dim};
 use serde_json::Value;
+
+/// The temperatures it melts between, in °C unless another unit is preferred.
+fn between(solidus: f64, liquidus: f64) -> String {
+    range(solidus - 273.15, "to", liquidus - 273.15, "°C", sig6)
+}
 
 /// The settings of a phase change that the panel changes; the last four are automatic until
 /// set (null: automatic again).
@@ -81,13 +86,9 @@ impl Panel<'_> {
         );
         let (ts, tl) = pc.melting_range();
         let range = if pc.is_pure() {
-            format!(
-                "{} to {} °C (a pure substance: 0.01 K, automatic)",
-                show_in(ts, "°C"),
-                show_in(tl, "°C")
-            )
+            format!("{} (a pure substance: 0.01 K, automatic)", between(ts, tl))
         } else {
-            format!("{} to {} °C", show_in(ts, "°C"), show_in(tl, "°C"))
+            between(ts, tl)
         };
         text(ui, "Mushy zone", RichText::new(range).weak());
         self.num(
@@ -156,10 +157,9 @@ impl Panel<'_> {
         crate::app::field(ui, "Phase change");
         crate::app::in_row(ui, |ui| {
             ui.label(format!(
-                "{} melts and solidifies, {} to {} °C",
+                "{} melts and solidifies, {}",
                 m.name,
-                show_in(ts, "°C"),
-                show_in(tl, "°C")
+                between(ts, tl)
             ));
             if ui
                 .small_button("Material")

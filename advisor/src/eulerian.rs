@@ -10,6 +10,7 @@
 use crate::mixture::{BUBBLY_LIMIT, DENSE_LIMIT, RANDOM_CLOSE_PACKING, ROUND_EOTVOS};
 use crate::{Facts, SingleParticle, SolverKind};
 use fluidcraft_case::eulerian::{BubbleInducedTurbulence, DragLaw, Eulerian, Interaction, LiftModel, TurbulentDispersion, WallLubrication, PACKING_LIMIT, VIRTUAL_MASS};
+use fluidcraft_case::units::written;
 use fluidcraft_case::{Issue, NodePath};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -112,10 +113,10 @@ pub(crate) fn rules(f: &Facts, v: &mut Vec<Issue>) {
             Issue::warning(
                 node.clone(),
                 format!(
-                    "{what} of {} mm have an Eötvös number of {}: they flatten and wobble, and rigid-sphere drag (Schiller–Naumann) lets them rise or fall too fast (it gives {} m/s)",
-                    short(d_mm),
+                    "{what} of {} have an Eötvös number of {}: they flatten and wobble, and rigid-sphere drag (Schiller–Naumann) lets them rise or fall too fast (it gives {})",
+                    written(d_mm, "mm", short),
                     short(s.eotvos),
-                    short(s.terminal)
+                    written(s.terminal, "m/s", short)
                 ),
             )
             .rule("bp.eulerian.deformed_drag")
@@ -130,9 +131,9 @@ pub(crate) fn rules(f: &Facts, v: &mut Vec<Issue>) {
                 Issue::info(
                     node.clone(),
                     format!(
-                        "bubbles of {} mm are close to {} mm, the size at which Tomiyama's lift turns over (in a pipe with upflow it pushes smaller bubbles towards the wall, larger ones towards the middle): where they gather follows the diameter you set more than anything else",
-                        short(d_mm),
-                        short(dr * 1e3)
+                        "bubbles of {} are close to {}, the size at which Tomiyama's lift turns over (in a pipe with upflow it pushes smaller bubbles towards the wall, larger ones towards the middle): where they gather follows the diameter you set more than anything else",
+                        written(d_mm, "mm", short),
+                        written(dr * 1e3, "mm", short)
                     ),
                 )
                 .rule("bp.eulerian.lift_reversal"),
@@ -141,11 +142,11 @@ pub(crate) fn rules(f: &Facts, v: &mut Vec<Issue>) {
                 Issue::warning(
                     node.clone(),
                     format!(
-                        "a lift coefficient of {} for bubbles of {} mm: measured bubbles of this size take a {} one (it changes sign at about {} mm), so the lift pushes them the wrong way across the flow",
+                        "a lift coefficient of {} for bubbles of {}: measured bubbles of this size take a {} one (it changes sign at about {}), so the lift pushes them the wrong way across the flow",
                         short(coefficient),
-                        short(d_mm),
+                        written(d_mm, "mm", short),
                         if ratio < 1.0 { "positive" } else { "negative" },
-                        short(dr * 1e3)
+                        written(dr * 1e3, "mm", short)
                     ),
                 )
                 .rule("bp.eulerian.lift_reversal")
@@ -176,8 +177,8 @@ pub(crate) fn rules(f: &Facts, v: &mut Vec<Issue>) {
             Issue::warning(
                 node.clone(),
                 format!(
-                    "where the liquid rises, the lift drives bubbles of {} mm towards the walls, and no wall lubrication keeps them off: they pile up in the cells next to the wall instead of a short distance from it",
-                    short(d_mm)
+                    "where the liquid rises, the lift drives bubbles of {} towards the walls, and no wall lubrication keeps them off: they pile up in the cells next to the wall instead of a short distance from it",
+                    written(d_mm, "mm", short)
                 ),
             )
             .rule("bp.eulerian.wall_lubrication")
@@ -247,9 +248,9 @@ pub(crate) fn rules(f: &Facts, v: &mut Vec<Issue>) {
             Issue::warning(
                 node.clone(),
                 format!(
-                    "the {what} of {} mm are larger than the cells ({} mm): the two-fluid model averages over many {what} in a cell, and in cells smaller than one the volume fraction and the forces between the phases lose their meaning; use cells a few diameters across, or the volume of fluid to resolve large bubbles",
-                    short(d_mm),
-                    short(h * 1e3)
+                    "the {what} of {} are larger than the cells ({}): the two-fluid model averages over many {what} in a cell, and in cells smaller than one the volume fraction and the forces between the phases lose their meaning; use cells a few diameters across, or the volume of fluid to resolve large bubbles",
+                    written(d_mm, "mm", short),
+                    written(h * 1e3, "mm", short)
                 ),
             )
             .rule("bp.eulerian.bubbles_and_cells"),
@@ -261,12 +262,12 @@ pub(crate) fn rules(f: &Facts, v: &mut Vec<Issue>) {
         let st = s.relaxation_time / flow_time;
         let text = || {
             format!(
-                "the {what} of {} mm take about {} s to follow a change of the flow, which changes over about {} s ({} m at {} m/s): a Stokes number of about {}",
-                short(d_mm),
+                "the {what} of {} take about {} s to follow a change of the flow, which changes over about {} s ({} at {}): a Stokes number of about {}",
+                written(d_mm, "mm", short),
                 short(s.relaxation_time),
                 short(flow_time),
-                short(l),
-                short(u),
+                written(l, "m", short),
+                written(u, "m/s", short),
                 short(st)
             )
         };

@@ -15,6 +15,7 @@
 
 use crate::issue::{Issue, NodePath};
 use crate::setup::{inward_normal, unit, Boundary, BoundaryKind, Continuum, Initial, Phases, Region, Setup};
+use crate::units::In;
 use serde_json::json;
 
 /// The liquid and the gas of a physics with a free surface; None for one fluid, and for a cavitating
@@ -110,20 +111,36 @@ pub fn region_issues(setup: &Setup, r: &Region, node: &NodePath) -> Vec<Issue> {
         let (at, name) = (node.child(&b.name), &b.name);
         match b.kind {
             BoundaryKind::Inlet { .. } if b.water_level.is_none() => v.push(
-                Issue::warning(at, format!("{liquid} comes in over the whole height of inlet \"{name}\", also above the calm {liquid} at {level} m, and fills the {gas} there"))
-                    .rule("boundary.inlet_water_everywhere")
-                    .fix(format!("Let {liquid} in up to {level} m and {gas} above"), "boundary.water_level", json!({"region": r.name, "name": b.name, "level": level}))
-                    .hint(format!("That is a stream round the part, as in a towing tank. Leave it if the {liquid} is meant to pour in.")),
+                Issue::warning(
+                    at,
+                    format!(
+                        "{liquid} comes in over the whole height of inlet \"{name}\", also above the calm {liquid} at {level}, and fills the {gas} there",
+                        level = In(*level, "m")
+                    ),
+                )
+                .rule("boundary.inlet_water_everywhere")
+                .fix(
+                    format!("Let {liquid} in up to {level} and {gas} above", level = In(*level, "m")),
+                    "boundary.water_level",
+                    json!({"region": r.name, "name": b.name, "level": level}),
+                )
+                .hint(format!("That is a stream round the part, as in a towing tank. Leave it if the {liquid} is meant to pour in.")),
             ),
             BoundaryKind::Outlet { pressure } => v.push(
-                Issue::warning(at, format!("the calm {liquid} at {level} m runs out through outlet \"{name}\": its pressure is the same from top to bottom, so nothing holds the {liquid} back"))
-                    .rule("boundary.outlet_drains")
-                    .fix(
-                        format!("Make it a calm sea at {level} m"),
-                        "boundary.set",
-                        json!({"region": r.name, "name": b.name, "kind": {"type": "calm_sea", "level": level, "pressure": pressure}}),
-                    )
-                    .hint(format!("A calm sea has the pressure of still {liquid} outside, and a stream passes through it. Leave the outlet if the {liquid} is meant to run out.")),
+                Issue::warning(
+                    at,
+                    format!(
+                        "the calm {liquid} at {level} runs out through outlet \"{name}\": its pressure is the same from top to bottom, so nothing holds the {liquid} back",
+                        level = In(*level, "m")
+                    ),
+                )
+                .rule("boundary.outlet_drains")
+                .fix(
+                    format!("Make it a calm sea at {level}", level = In(*level, "m")),
+                    "boundary.set",
+                    json!({"region": r.name, "name": b.name, "kind": {"type": "calm_sea", "level": level, "pressure": pressure}}),
+                )
+                .hint(format!("A calm sea has the pressure of still {liquid} outside, and a stream passes through it. Leave the outlet if the {liquid} is meant to run out.")),
             ),
             _ => {}
         }

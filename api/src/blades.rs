@@ -46,7 +46,7 @@ fn blade_preset(s: &mut Session, p: BladePreset) -> Result<Output, ApiError> {
         let ids: Vec<&str> = presets().iter().map(|r| r.id).collect();
         return Err(bad(format!("no published rotor \"{}\": choose one of {}", p.preset, ids.join(", "))));
     };
-    let region = s.case.setup.regions.by_name(&p.region).ok_or_else(|| bad(format!("no region \"{}\"", p.region)))?;
+    let region = s.case.setup.regions.by_name(&p.region).ok_or_else(|| bad(format!("no region named \"{}\"", p.region)))?;
     let mut z = region.zones.by_name(&p.zone).cloned().ok_or_else(|| bad(format!("region \"{}\" has no zone \"{}\"", p.region, p.zone)))?;
     let ZoneShape::Cylinder { radius, .. } = &mut z.shape else {
         return Err(bad(format!("zone \"{}\" is not a cylinder: a rotor's zone is a cylinder whose radius is the tip's", p.zone)));

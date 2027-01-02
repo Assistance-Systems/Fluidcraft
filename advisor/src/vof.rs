@@ -6,6 +6,7 @@
 //! The catalog entries are in `rules.rs`.
 
 use crate::{Facts, SolverKind};
+use fluidcraft_case::units::written;
 use fluidcraft_case::{Issue, NodePath};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -128,7 +129,7 @@ fn zones(f: &Facts, v: &mut Vec<Issue>) {
         }
         let node = NodePath::new(&["regions", &z.region, "zones", &z.zone]);
         let under = (z.level - z.bottom) / (z.top - z.bottom);
-        let span = format!("reaches from {} m to {} m, through the still water level at {} m", short(z.bottom), short(z.top), short(z.level));
+        let span = format!("reaches from {} to {}, through the still water level at {}", written(z.bottom, "m", short), written(z.top, "m", short), written(z.level, "m", short));
         let issue = match z.kind {
             SurfaceZoneKind::Disk => Issue::warning(
                 node,
@@ -186,7 +187,7 @@ fn surface_tension(st: &SurfaceTensionFacts, v: &mut Vec<Issue>) {
         }
         s.join(", ")
     };
-    let at = st.length.map(|l| format!("at the part's smallest size, {} m,", short(l))).unwrap_or_default();
+    let at = st.length.map(|l| format!("at the part's smallest size, {},", written(l, "m", short))).unwrap_or_default();
     let largest = known.iter().map(|x| x.1).fold(f64::NEG_INFINITY, f64::max);
     let smallest = known.iter().map(|x| x.1).fold(f64::INFINITY, f64::min);
     if !st.on {
@@ -223,8 +224,8 @@ fn surface_tension(st: &SurfaceTensionFacts, v: &mut Vec<Issue>) {
     // the radii it shapes that the case shows: the capillary length (a meniscus, a drop that
     // gravity flattens) and half the part's smallest size
     let radii: Vec<(String, f64)> = [
-        st.capillary_length().map(|l| (format!("the capillary length, {} m", short(l)), l)),
-        st.length.map(|l| (format!("half the part's smallest size, {} m", short(0.5 * l)), 0.5 * l)),
+        st.capillary_length().map(|l| (format!("the capillary length, {}", written(l, "m", short)), l)),
+        st.length.map(|l| (format!("half the part's smallest size, {}", written(0.5 * l, "m", short)), 0.5 * l)),
     ]
     .into_iter()
     .flatten()
@@ -236,13 +237,13 @@ fn surface_tension(st: &SurfaceTensionFacts, v: &mut Vec<Issue>) {
                 Issue::warning(
                     node.clone(),
                     format!(
-                        "the cells at the free surface are {} m: {:.1} across {what}, the smallest radius surface tension shapes here; its curvature wants about {CELLS_PER_RADIUS:.0} to 20 cells across a radius",
-                        short(cell),
+                        "the cells at the free surface are {}: {:.1} across {what}, the smallest radius surface tension shapes here; its curvature wants about {CELLS_PER_RADIUS:.0} to 20 cells across a radius",
+                        written(cell, "m", short),
                         n
                     ),
                 )
                 .rule("bp.surface_tension.cells")
-                .hint(format!("refine the cells at the free surface to {} m or finer", short(r / CELLS_PER_RADIUS))),
+                .hint(format!("refine the cells at the free surface to {} or finer", written(r / CELLS_PER_RADIUS, "m", short))),
             );
         }
     }
@@ -253,9 +254,9 @@ fn surface_tension(st: &SurfaceTensionFacts, v: &mut Vec<Issue>) {
                 Issue::warning(
                     NodePath::from("solver/time step"),
                     format!(
-                        "the time step, {} s, is above the capillary limit of cells of {} m at the free surface, {} s: the shortest capillary waves grow from step to step and the surface breaks up into noise",
+                        "the time step, {} s, is above the capillary limit of cells of {} at the free surface, {} s: the shortest capillary waves grow from step to step and the surface breaks up into noise",
                         short(dt),
-                        short(cell),
+                        written(cell, "m", short),
                         short(limit)
                     ),
                 )

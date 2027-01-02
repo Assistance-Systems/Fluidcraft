@@ -89,7 +89,7 @@ pub struct Session {
     pub(crate) variant: Option<String>,
     /// The case that has no study kept with it, when that was looked for ([`Session::find_study`]).
     pub(crate) no_study: Option<u64>,
-    pub(crate) runs_read: std::sync::Mutex<crate::runs::Read>,
+    pub(crate) runs_read: std::sync::Arc<std::sync::Mutex<crate::runs::Read>>,
 }
 
 impl Default for Session {
@@ -389,14 +389,18 @@ impl Session {
 
     /// Bring automatic values in step with the case: the collision model (from the part's
     /// Reynolds number), the finite-volume turbulence model (from the flow regime around the parts,
-    /// or in the passages inside them) and the precision (from the solver). Commands call it before
+    /// where nothing blows from how fast the fluid rises along them by their warmth, or in the passages
+    /// inside them) and the precision (from the solver). Commands call it before
     /// and after they run.
     pub fn refresh_auto(&mut self) {
         self.follow_the_frames();
         let size = self.part.as_ref().map(|p| p.size.map(|v| v * self.case.tunnel.scale));
         fluidcraft::preflight::refresh_collision(&mut self.case, size);
         match self.case.inside() {
-            None => fluidcraft::preflight::refresh_turbulence(&mut self.case, size),
+            None => match crate::warmth::in_still_fluid(&self.case) {
+                Some(rising) => fluidcraft::preflight::refresh_rising_turbulence(&mut self.case, rising.rayleigh),
+                None => fluidcraft::preflight::refresh_turbulence(&mut self.case, size),
+            },
             Some(Ok(_)) => {
                 let nu = self.case.tunnel.nu;
                 let passage = crate::inside::passages_of(&self.case).and_then(|p| p.fastest).map(|(speed, diameter)| Passage { speed, nu, diameter });
@@ -448,12 +452,25 @@ impl Session {
     /// without one it is worked out here. `None` for the lattice solver, and while the cells of
     /// the mesh are not known.
     pub fn fv_estimate(&self, status: Option<&crate::mesh::MeshStatus>) -> Option<crate::cost::FvEstimate> {
+        let e = self.fv_estimate_alone(status)?;
+        let like = self.settled_like(&self.case, e.cells);
+        Some(e.with_like(like))
+    }
+
+    /// [`Session::fv_estimate`] without what the case's runs tell of the time.
+    pub(crate) fn fv_estimate_alone(&self, status: Option<&crate::mesh::MeshStatus>) -> Option<crate::cost::FvEstimate> {
         self.with_solver_mesh(status, |st| crate::cost::estimate(&self.case, st, self.part_size()))
     }
 
     /// [`Session::fv_estimate`] at each fidelity; empty for a case that has none to pick.
     pub fn fv_levels(&self, status: Option<&crate::mesh::MeshStatus>) -> Vec<(fluidcraft::preflight::Level, crate::cost::FvEstimate)> {
-        self.with_solver_mesh(status, |st| Some(crate::cost::levels(&self.case, st, self.part_size()))).unwrap_or_default()
+        let all = self.with_solver_mesh(status, |st| Some(crate::cost::levels(&self.case, st, self.part_size()))).unwrap_or_default();
+        let like = |l, cells| {
+            let mut case = self.case.clone();
+            fluidcraft::preflight::set_level(&mut case, l).ok()?;
+            self.settled_like(&case, cells)
+        };
+        all.into_iter().map(|(l, e)| (l, like(l, e.cells), e)).map(|(l, like, e)| (l, e.with_like(like))).collect()
     }
 
     /// The part's size as the case scales it, m.
@@ -857,7 +874,7 @@ impl Session {
 
     fn result_writer(&self) -> Result<fluidcraft_case::results::RunWriter, String> {
         use fluidcraft_case::results::{Column, RunManifest, RunWriter};
-        let mut m = RunManifest::new(0, "lbm");
+        let mut m = RunManifest::new(0, self.case.solver.method.name());
         m.fluidcraft_version = env!("CARGO_PKG_VERSION").into();
         m.case_file = self.runs_of.clone().or_else(|| self.case_path.clone());
         let read = self.files();

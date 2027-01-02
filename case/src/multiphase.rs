@@ -22,6 +22,7 @@
 
 use crate::issue::{Issue, NodePath};
 use crate::setup::{Body, BodyMotion, BoundaryKind, Continuum, Initial, Phases, Setup};
+use crate::units::In;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -43,7 +44,7 @@ pub enum StartRegion {
 impl StartRegion {
     pub fn label(&self) -> String {
         match self {
-            StartRegion::Layer { from, to } => format!("layer from {from} m to {to} m"),
+            StartRegion::Layer { from, to } => format!("layer from {} to {}", In(*from, "m"), In(*to, "m")),
             StartRegion::Box { min, max } => format!("box from {min:?} m to {max:?} m"),
         }
     }

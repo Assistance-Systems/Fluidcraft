@@ -9,6 +9,7 @@
 
 use crate::{Facts, SolverKind};
 use fluidcraft_case::setup::Time;
+use fluidcraft_case::units::{point, written};
 use fluidcraft_case::{Issue, NodePath};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -126,7 +127,7 @@ pub(crate) fn short(x: f64) -> String {
 }
 
 pub(crate) fn place(at: Option<[f64; 3]>) -> String {
-    at.map_or(String::new(), |p| format!(" near [{}, {}, {}] m", short(p[0]), short(p[1]), short(p[2])))
+    at.map_or(String::new(), |p| format!(" near {}", point(p, "m", short)))
 }
 
 /// Why a high Courant number matters, for the issue texts.
@@ -152,7 +153,7 @@ fn before(f: &Facts, p: &CourantPlanFacts, v: &mut Vec<Issue>) {
         if flow.is_some() || iface.is_some() {
             let mut what = vec![];
             if let Some(c) = flow {
-                what.push(format!("{} in the smallest cell (flow {} m/s, cell {} m)", short(c), short(p.speed), short(p.cell.unwrap_or(0.0))));
+                what.push(format!("{} in the smallest cell (flow {}, cell {})", short(c), written(p.speed, "m/s", short), written(p.cell.unwrap_or(0.0), "m", short)));
             }
             if let Some(c) = iface {
                 what.push(format!("{} at the free surface{}, where the explicit transport of the volume fraction needs 0.5 at most, 0.25 for a sharp interface", short(c), if p.alpha_substeps.is_some_and(|n| n > 1) { " (each sub-step)" } else { "" }));

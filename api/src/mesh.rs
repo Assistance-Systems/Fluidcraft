@@ -1049,9 +1049,10 @@ fn level_cells(p: MeshPlan) -> Vec<LevelCells> {
     out
 }
 
-/// [`level_cells`] of the case whose mesh has its cells from the buildings ([`fluidcraft::wind_site`]): they follow
-/// the buildings at each fidelity, not the length of the part.
-fn level_cells_round_buildings(case: &Case, part_box: Option<PartBox>) -> Vec<LevelCells> {
+/// [`level_cells`] of a case that gets other sizes when a fidelity is picked than its mesh has now: one with cell sizes
+/// of its own, which are automatic again then ([`set_level`]), and one whose cells follow the buildings
+/// ([`fluidcraft::wind_site`]).
+fn level_cells_once_picked(case: &Case, part_box: Option<PartBox>) -> Vec<LevelCells> {
     let cells = |level: Level| {
         let mut c = case.clone();
         set_level(&mut c, level).ok()?;
@@ -1167,7 +1168,8 @@ pub fn status(case: &Case, case_file: Option<&Path>, part_box: Option<PartBox>, 
         },
     }
     if let Recipe::Auto(p) = r {
-        s.levels = if s.solver && fluidcraft::wind_site::sized(case) { level_cells_round_buildings(case, part_box) } else { level_cells(*p) };
+        let as_planned = !s.solver || (level_of(case).is_some() && !fluidcraft::wind_site::sized(case));
+        s.levels = if as_planned { level_cells(*p) } else { level_cells_once_picked(case, part_box) };
     }
     Ok(s)
 }
@@ -1196,17 +1198,30 @@ mod tests {
     use super::*;
 
     /// The cells told for a fidelity are those its mesh is planned with when it is picked. In a study of the wind round
-    /// buildings they go by the buildings: by the length of this street Draft had more cells than Final.
+    /// buildings they go by the buildings: by the length of this street Draft had more cells than Final. And a cell size of
+    /// your own goes back to automatic then: with 2.5 mm on the walls of this box, Draft was told to have those cells too.
     #[test]
     fn a_fidelity_tells_the_cells_that_picking_it_gives() {
         use serde_json::json;
-        let mut s = crate::Session::default();
         let run = |s: &mut crate::Session, id: &str, p: serde_json::Value| drop(crate::execute(s, id, p).unwrap_or_else(|e| panic!("{id}: {e}")));
+        let look = |s: &crate::Session| status(&s.case, None, None, &s.case.solver.mesh).unwrap();
+        let mut s = crate::Session::default();
+        run(&mut s, "parts.add", json!({"name": "Box", "source": {"type": "box", "size": [0.4, 0.2, 0.2]}}));
+        run(&mut s, "solver.set", json!({"method": {"method": "fv_rans", "time": "steady", "turbulence": "k_omega_sst"}}));
+        run(&mut s, "case.level", json!({"level": "standard"}));
+        let told = look(&s).levels;
+        assert_eq!((told.len(), look(&s).planned_cells), (3, Some(told[1].cells)));
+        let mesh = format!("meshes/{}", s.case.solver.mesh);
+        run(&mut s, "value.set", json!({"node": mesh, "field": "surface_size", "value": "2.5 mm"}));
+        let own = look(&s);
+        assert!(own.planned_cells.unwrap() > 2 * told[1].cells, "{own:?}");
+        assert_eq!(own.levels, told);
+
+        let mut s = crate::Session::default();
         for (name, y) in [("North side", 14.0), ("South side", -14.0)] {
             run(&mut s, "parts.add", json!({"name": name, "source": {"type": "box", "size": [90.0, 12.0, 10.0]}, "placement": {"translate": [0.0, y, 5.0]}}));
         }
         run(&mut s, "wind_comfort.prepare", json!({"land": "farmland", "level": "draft"}));
-        let look = |s: &crate::Session| status(&s.case, None, None, &s.case.solver.mesh).unwrap();
         let told = look(&s).levels;
         assert_eq!(told.len(), 3);
         assert!(told.windows(2).all(|w| w[0].cells < w[1].cells), "{told:?}");

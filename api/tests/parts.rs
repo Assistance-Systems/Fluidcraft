@@ -370,7 +370,8 @@ fn a_new_tunnel_takes_a_part_that_carries_its_unit() {
     let mut s = Session::default();
     // (a unit picked for an STL file does not scale it)
     let r = execute(&mut s, "template.apply", json!({"inputs": {"template": "wind_tunnel", "part": ball, "scale": 0.001, "speed": 5.0, "ground": true}})).unwrap().json;
-    assert!(r["part_not_read"].is_null() && r["notes"].is_null(), "{r}");
+    assert!(r["part_not_read"].is_null(), "{r}");
+    assert_eq!(r["notes"], json!(["ball is 0.1 m along the flow, 0.1 m across it and 0.1 m high"]), "{r}");
     assert_eq!((s.case.tunnel.parts.len(), s.case.tunnel.scale, s.case.tunnel.speed), (1, 1.0, 5.0));
     let size = s.part.as_ref().expect("the part is made").size;
     assert!((size[0] - 0.1).abs() < 1e-3, "ten centimetres across: {size:?}");

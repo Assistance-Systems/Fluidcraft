@@ -25,6 +25,7 @@
 
 use crate::{Facts, SolverKind};
 use fluidcraft_case::setup::Turbulence;
+use fluidcraft_case::units::In;
 use fluidcraft_case::{Issue, NodePath};
 use serde_json::json;
 
@@ -71,10 +72,10 @@ pub(crate) fn rules(f: &Facts, v: &mut Vec<Issue>) {
             if kept < DECAY_LIMIT {
                 let node = NodePath::new(&["regions", &t.region, &t.boundary]);
                 let text = format!(
-                    "the free-stream turbulence decays from {:.2} % at the inlet to about {:.2} % at the body, {:.3} m downstream at an eddy-viscosity ratio of {:.0}: the γ-Reθ model takes the onset of transition from the intensity at the body, so it sees {:.0} % less turbulence than the inlet's",
+                    "the free-stream turbulence decays from {:.2} % at the inlet to about {:.2} % at the body, {:.3} downstream at an eddy-viscosity ratio of {:.0}: the γ-Reθ model takes the onset of transition from the intensity at the body, so it sees {:.0} % less turbulence than the inlet's",
                     100.0 * t.intensity,
                     100.0 * t.intensity * kept,
-                    upstream,
+                    In(upstream, "m"),
                     t.viscosity_ratio,
                     100.0 * (1.0 - kept)
                 );

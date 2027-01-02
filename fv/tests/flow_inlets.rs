@@ -76,6 +76,46 @@ fn a_volume_flow_inlet_along_a_direction_carries_its_flow() {
     assert!((speed(&slanted) / speed(&straight) - 2f64.sqrt()).abs() < 1e-9);
 }
 
+/// The turbulence given to an inlet with a flow rate or a total pressure is what comes in there: k from
+/// its intensity and ω from its length scale or its viscosity ratio, at the speed the solver finds for it.
+#[test]
+fn an_inlet_without_a_speed_of_its_own_brings_in_the_turbulence_given_to_it() {
+    // 1 Pa·s over 1000 kg/m³
+    let nu = 1e-3;
+    for (inflow, speed) in [
+        (json!({"type": "mass_flow_inlet", "mass_flow_rate": 0.6}), None),
+        (json!({"type": "volume_flow_inlet", "volume_flow_rate": 0.001}), None),
+        // the speed of its Bernoulli equation, √(2 · 50 Pa / 1000 kg/m³), until the flow has found its own
+        (json!({"type": "total_pressure_inlet", "total_pressure": 50.0}), Some(0.1f64.sqrt())),
+    ] {
+        let mut given = setup(inflow.clone());
+        given.physics.0[0].turbulence = fluidcraft_case::setup::Turbulence::KOmegaSst;
+        given.refresh_auto();
+        // what comes in over the inlet: its speed, k and ω
+        let at_inlet = |c: &Setup| {
+            let s = FvSolver::new(c, "Channel", dfg()).unwrap_or_else(|e| panic!("{inflow}: {}", e.message));
+            let ni = s.flow.m.n_internal();
+            let f = s.flow.m.mesh.patches().iter().find(|p| p.name == "inlet").unwrap().faces().next().unwrap() - ni;
+            let fields = s.flow.turbulence.as_ref().unwrap().model.fields();
+            let of = |name: &str| fields.iter().find(|v| v.name == name).unwrap().boundary[f];
+            (speed.unwrap_or(s.flow.u[0].boundary[f]), of("k"), of("omega"))
+        };
+        let near = |a: f64, b: f64| assert!((a / b - 1.0).abs() < 1e-9, "{inflow}: {a} against {b}");
+        // nothing given: 1 % and ν_t/ν = 10
+        let (u, k, w) = at_inlet(&given);
+        near(k, 1.5 * (0.01 * u).powi(2));
+        near(w, k / (10.0 * nu));
+        // 5 % and a length scale of 2 cm
+        let t = given.regions.0[0].boundaries.0[0].turbulence.as_mut().expect("it has a turbulence of its own");
+        t.intensity.set(0.05);
+        t.length_scale.set(0.02);
+        given.refresh_auto();
+        let (u, k, w) = at_inlet(&given);
+        near(k, 1.5 * (0.05 * u).powi(2));
+        near(w, k.sqrt() / (0.09f64.powf(0.25) * 0.02));
+    }
+}
+
 #[test]
 fn a_flow_inlet_pointing_out_of_the_domain_is_refused() {
     let e = FvSolver::new(&setup(json!({"type": "mass_flow_inlet", "mass_flow_rate": 0.6, "direction": [-1.0, 0.0, 0.0]})), "Channel", dfg()).err().expect("refused");
@@ -128,6 +168,55 @@ fn a_channel_driven_by_total_pressure_flows_at_bernoulli_speed() {
     // and the flow through the channel is the same everywhere (continuity)
     let u_mid = s.u[0].cells[s.m.n_cells() / 2];
     assert!((u_mid - 1.0).abs() < 0.05, "mid-channel u = {u_mid}");
+}
+
+/// What leaves through an opening at a total pressure takes its own heat or gas along: the sides of a box in still air go both ways, and the
+/// value given to them is that of what comes in. Held on their faces it let the fluid out as if that carried nothing, and the
+/// warmth of a part or the gas of a leak piled up in the last cells.
+#[test]
+fn what_leaves_through_a_total_pressure_opening_takes_its_own_along() {
+    use fluidcraft_fv::scalar::{ScalarBc, ScalarKind, ScalarSpec};
+    let channel = |left: FlowBc, from_the_left: ScalarBc, u: f64| {
+        let mesh = BlockMesh::new_2d(40, 2, [0.0, 0.0], [2.0, 0.1], 0.1)
+            .shape(CellShape::Hex)
+            .side(0, "left", PatchKind::Patch)
+            .side(1, "right", PatchKind::Patch)
+            .side(2, "bottom", PatchKind::Symmetry)
+            .side(3, "top", PatchKind::Symmetry)
+            .build()
+            .unwrap();
+        let mut s = Simple::new(FvMesh::new(mesh), &[("left", left), ("right", FlowBc::TotalPressure(0.0))], Settings { nu: 1e-3, ..Default::default() }).unwrap();
+        s.set_velocity(|_| [u, 0.0, 0.0]);
+        let gas = ScalarSpec {
+            name: "gas".into(),
+            kind: ScalarKind::Passive,
+            diffusivity: 1e-3,
+            turbulent_number: 0.9,
+            initial: 0.5,
+            bcs: vec![("left".into(), from_the_left), ("right".into(), ScalarBc::Value(0.2))],
+            source: None,
+            bounds: None,
+        };
+        let i = s.add_scalar(gas).unwrap();
+        for _ in 0..300 {
+            s.iterate();
+        }
+        (s, i)
+    };
+    // 1 m/s with a share of 1 comes in on the left and leaves through the opening on the right, outside which the share is 0.2
+    let (s, i) = channel(FlowBc::Inlet(std::sync::Arc::new(|_| [1.0, 0.0, 0.0])), ScalarBc::Value(1.0), 1.0);
+    for (c, v) in s.scalars[i].field.cells.iter().enumerate() {
+        assert!((v - 1.0).abs() < 1e-3, "{v} in cell {c}");
+    }
+    let (came, left) = (-s.scalar_outflow(i, &["left"]), s.scalar_outflow(i, &["right"]));
+    assert!((came - 0.01).abs() < 1e-5 && (left - came).abs() < 1e-3 * came, "{came} m³/s of it came in and {left} left");
+    // and the other way round: what the opening lets in has the share outside
+    let (s, i) = channel(FlowBc::Outlet(-0.5), ScalarBc::ZeroGradient, -1.0);
+    let middle = s.u[0].cells[s.m.n_cells() / 2];
+    assert!((middle + 1.0).abs() < 0.05, "{middle} m/s");
+    for (c, v) in s.scalars[i].field.cells.iter().enumerate() {
+        assert!((v - 0.2).abs() < 1e-3, "{v} in cell {c}");
+    }
 }
 
 #[test]

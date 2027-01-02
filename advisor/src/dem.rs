@@ -7,6 +7,7 @@
 use crate::Facts;
 use fluidcraft_case::dem::Dem;
 use fluidcraft_case::particles::ParticleModel;
+use fluidcraft_case::units::written;
 use fluidcraft_case::{Issue, NodePath};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -109,17 +110,17 @@ pub(crate) fn rules(f: &Facts, v: &mut Vec<Issue>) {
             let mut i = Issue::warning(
                 node.clone(),
                 format!(
-                    "each time step of the flow ({} s) takes about {} DEM steps of {} s: the particles are stiff (Young's modulus {} Pa), and the DEM step shrinks with their stiffness; softer particles take longer steps (the step grows as 1/√E)",
+                    "each time step of the flow ({} s) takes about {} DEM steps of {} s: the particles are stiff (Young's modulus {}), and the DEM step shrinks with their stiffness; softer particles take longer steps (the step grows as 1/√E)",
                     sci(dt),
                     sci(n.round()),
                     sci(d.dem_step),
-                    sci(dem.particles.young)
+                    written(dem.particles.young, "Pa", sci)
                 ),
             )
             .rule("bp.dem.substeps");
             if dem.particles.young > SOFTENED {
                 i = i.fix(
-                    format!("Soften the particles to {} Pa", sci(SOFTENED)),
+                    format!("Soften the particles to {}", written(SOFTENED, "Pa", sci)),
                     "particles.set",
                     set(&|x| {
                         x.particles.young = SOFTENED;

@@ -16,6 +16,7 @@ use fluidcraft_case::properties::{self, Diffusion, Fluid, MixtureTransport, Prop
 use fluidcraft_case::property_law::PropertyLaw;
 use fluidcraft_case::setup::{Continuum, Material, Phases, Setup, Turbulence};
 use fluidcraft_case::species::library_gas;
+use fluidcraft_case::units::range;
 use fluidcraft_case::{Issue, NodePath};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -138,8 +139,9 @@ fn constant_over_range(m: &Material, lo: f64, hi: f64, v: &mut Vec<Issue>) {
         .map(|(i, (p, d))| if i == 0 { format!("{}'s {} changes by {}", m.name, p.what(), percent(*d)) } else { format!("its {} by {}", p.what(), percent(*d)) })
         .collect();
     let text = format!(
-        "{} between {lo:.0} and {hi:.0} K, but the run keeps {}: the friction, the heat transfer and the temperatures come out off",
+        "{} between {}, but the run keeps {}: the friction, the heat transfer and the temperatures come out off",
         join(&what),
+        range(lo, "and", hi, "K", |x| format!("{x:.0}")),
         if changed.len() > 1 { "them constant" } else { "it constant" }
     );
     let worst = changed.iter().map(|c| c.1).fold(0.0, f64::max);
@@ -160,6 +162,7 @@ pub(crate) fn join(v: &[String]) -> String {
 /// A law used beyond the temperatures it holds for (a polynomial's or table's own range, a
 /// correlation's published one).
 fn law_range(m: &Material, lo: f64, hi: f64, v: &mut Vec<Issue>) {
+    let kelvin = |a: f64, b: f64| range(a, "to", b, "K", |x| format!("{x:.0}"));
     for p in Property::ALL {
         let Some(l) = m.laws.law(p) else { continue };
         let Some((a, b)) = l.range(p) else { continue };
@@ -173,7 +176,7 @@ fn law_range(m: &Material, lo: f64, hi: f64, v: &mut Vec<Issue>) {
         v.push(
             Issue::info(
                 NodePath::new(&["materials", &m.name]),
-                format!("the {} of {} ({}) holds from {a:.0} to {b:.0} K, but the case's temperatures reach from {lo:.0} to {hi:.0} K: {beyond}", p.what(), m.name, l.label()),
+                format!("the {} of {} ({}) holds from {}, but the case's temperatures reach from {}: {beyond}", p.what(), m.name, l.label(), kelvin(a, b), kelvin(lo, hi)),
             )
             .rule("bp.properties.law_range"),
         );
@@ -239,6 +242,8 @@ mod tests {
         Facts {
             solver: SolverKind::Fv,
             heat: Some(HeatFacts {
+                made_warmer: None,
+                let_in_for_nothing: None,
                 physics: p.name.clone(),
                 energy: p.energy.clone(),
                 g: None,
@@ -251,6 +256,7 @@ mod tests {
                 speed: 1.0,
                 scalars_without_source: vec![],
                 scalars: vec![],
+                even: false,
             }),
             properties: PropertyFacts::of(s, p),
             ..Default::default()

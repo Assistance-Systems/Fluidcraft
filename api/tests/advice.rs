@@ -477,6 +477,108 @@ fn a_conducting_ball_gets_its_biot_number_from_the_flow_around_it() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Five aluminium plates 2 mm thick and 10 mm apart, as the fins of a heat sink, follow the air in minutes: they have 1 mm of
+/// volume over their surface, where the box round them has 11 mm.
+#[test]
+fn thin_fins_are_not_taken_for_the_box_round_them() {
+    let dir = std::env::temp_dir().join(format!("fluidcraft-advice-fins-{}", std::process::id()));
+    let mut s = ball(&dir, 5.0);
+    solid_of_boxes(&mut s, &dir, &fins(0.002));
+    let l = s.advice_facts().solids[0].length.unwrap();
+    assert!((l - 2e-5 / (2.0 * 0.01 + 4.0 * 2e-4)).abs() < 1e-8, "{l}");
+    let b = find(&advice(&mut s), "bp.cht.biot").expect("they stay at one temperature").clone();
+    assert!(b["message"].as_str().unwrap().contains("L = V/A ≈ 0.96 mm"), "{b}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Five plates `thick` metres thick, 100 mm long and high, 10 mm apart along Y: the corners of each.
+fn fins(thick: f64) -> Vec<[[f64; 3]; 2]> {
+    (0..5).map(|k| [[0.0, 0.01 * k as f64, 0.0], [0.1, 0.01 * k as f64 + thick, 0.1]]).collect()
+}
+
+/// `boxes` (the corners of each, m) in one file.
+fn boxes_in_a_file(dir: &std::path::Path, boxes: &[[[f64; 3]; 2]]) -> std::path::PathBuf {
+    let sides = [[0, 4, 6, 2], [1, 3, 7, 5], [0, 1, 5, 4], [2, 6, 7, 3], [0, 2, 3, 1], [4, 5, 7, 6]];
+    let tris = |b: &[[f64; 3]; 2]| {
+        let corner = |c: usize| [0, 1, 2].map(|a| b[c >> a & 1][a]);
+        sides.iter().flat_map(|q| [[q[0], q[1], q[2]], [q[0], q[2], q[3]]]).map(|t| t.map(corner)).collect::<Vec<_>>()
+    };
+    let stl = dir.join("boxes.stl");
+    fluidcraft::stl::write_stl(&stl, &boxes.iter().flat_map(tris).collect::<Vec<_>>()).unwrap();
+    stl
+}
+
+/// Three houses in one file are one surface, and a force is the one on all of them. Two buttons give the load on each.
+#[test]
+fn houses_in_one_file_get_a_load_each_with_two_buttons() {
+    let dir = std::env::temp_dir().join(format!("fluidcraft-advice-houses-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let houses = [[[0.0, 0.0, 0.0], [20.0, 12.0, 30.0]], [[30.0, 10.0, 0.0], [45.0, 25.0, 18.0]], [[5.0, -28.0, 0.0], [35.0, -18.0, 12.0]]];
+    let stl = boxes_in_a_file(&dir, &houses);
+    let mut s = Session::default();
+    execute(&mut s, "template.apply", json!({"inputs": {"template": "wind_on_building", "part": stl, "speed": 10.0}})).unwrap();
+    let press = |s: &mut Session, rule: &str| {
+        let i = find(&advice(s), rule).unwrap_or_else(|| panic!("{rule} is told")).clone();
+        execute(s, i["fix"]["command"].as_str().unwrap(), i["fix"]["params"].clone()).unwrap();
+        i["message"].as_str().unwrap().to_string()
+    };
+    let told = press(&mut s, "bp.reports.split_parts");
+    assert!(told.contains("made of 3 separate pieces"), "{told}");
+    let part = s.case.tunnel.parts[0].clone();
+    assert_eq!(part.surface_names(std::path::Path::new(".")).unwrap().len(), 3);
+    let told = press(&mut s, "bp.reports.per_surface");
+    assert!(told.contains("the body has 3 surfaces"), "{told}");
+    let split = s.case.reports.iter().find(|r| r.per_surface).expect("a report that tells the load on each").clone();
+    assert_eq!(s.case.breakdown_surfaces(&split).len(), 3);
+    // the others are left as they are, without being asked about one by one
+    assert!(find(&advice(&mut s), "bp.reports.per_surface").is_none());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Makes the case's part of `boxes` (the corners of each, m), a solid of aluminium in a flow of its own temperature.
+/// Returns the part's name.
+fn solid_of_boxes(s: &mut Session, dir: &std::path::Path, boxes: &[[[f64; 3]; 2]]) -> String {
+    let stl = boxes_in_a_file(dir, boxes);
+    execute(s, "geometry.import", json!({"path": stl, "unit": "m"})).unwrap();
+    execute(s, "energy.set", json!({"physics": "Fluid", "energy": {"initial_temperature": 293.15}})).unwrap();
+    let part = s.case.setup.parts.get(0).unwrap().name.clone();
+    execute(s, "solid.add", json!({"solid": {"name": "Sink", "shape": {"type": "part", "part": part}, "material": "Aluminium"}})).unwrap();
+    part
+}
+
+/// A heat sink comes out of CAD turned any way, and the stream of a new case goes along X. Across the stream its fins get
+/// next to none of it in between them, so the advice offers the quarter turn that lets it through. Pins are the same either
+/// way, and a single plate is no fins.
+#[test]
+fn fins_across_the_stream_are_offered_a_quarter_turn() {
+    let dir = std::env::temp_dir().join(format!("fluidcraft-advice-across-{}", std::process::id()));
+    let rule = "bp.cht.fins_across";
+    let turn = |s: &mut Session, part: &str, z: f64| execute(s, "part.set", json!({"name": part, "placement": {"rotate": [0.0, 0.0, z], "pivot": "centre"}})).unwrap();
+    let mut s = ball(&dir, 2.0);
+    let part = solid_of_boxes(&mut s, &dir, &fins(0.002));
+    assert!(find(&advice(&mut s), rule).is_none(), "the stream goes in between them");
+    turn(&mut s, &part, 90.0);
+    let i = find(&advice(&mut s), rule).expect("they stand across it").clone();
+    let says = i["message"].as_str().unwrap();
+    assert!(says.contains("solid \"Sink\"") && says.contains("about 5 one behind another") && says.contains("90° about Z"), "{i}");
+    let fix = i["fix"].clone();
+    execute(&mut s, fix["command"].as_str().unwrap(), fix["params"].clone()).unwrap();
+    assert_eq!(s.case.tunnel.parts[0].placement.rotate[2].abs(), 180.0);
+    assert!(find(&advice(&mut s), rule).is_none());
+    // turned a little off square is across it still, and half-way round is neither
+    turn(&mut s, &part, 75.0);
+    assert!(find(&advice(&mut s), rule).is_some());
+    turn(&mut s, &part, 45.0);
+    assert!(find(&advice(&mut s), rule).is_none());
+    let pins = (0..16).map(|k| [[0.02 * (k % 4) as f64, 0.02 * (k / 4) as f64, 0.0], [0.02 * (k % 4) as f64 + 0.01, 0.02 * (k / 4) as f64 + 0.01, 0.1]]).collect::<Vec<_>>();
+    for boxes in [pins, vec![[[0.0; 3], [0.002, 0.1, 0.1]]]] {
+        let mut s = ball(&dir, 2.0);
+        solid_of_boxes(&mut s, &dir, &boxes);
+        assert!(find(&advice(&mut s), rule).is_none(), "{} boxes", boxes.len());
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A solid that makes heat is there for its temperature: the advice asks for a report of it until
 /// there is one, its menu makes the same report, and the case knows what that is taken on.
 #[test]
@@ -501,6 +603,47 @@ fn a_solid_that_makes_heat_gets_a_report_of_how_hot_it_gets() {
     assert!(find(&advice(&mut s), rule).is_none());
     assert!(!s.case.issues().iter().any(|i| i.rule == "report.part_unknown"), "{:?}", s.case.issues());
     assert_eq!(item(&s).why_not.as_deref(), Some("Report \"Highest temperature of Ball\" gives it"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A block of 20 × 20 × 4 mm that gives 20 W to air at 3 m/s gets to some 665 K by a flow along a plate, and is said to radiate a lot
+/// of that. How much is known from the case: its heat over its surface, and how much of that sees past it.
+#[test]
+fn a_hot_solid_is_told_what_its_run_leaves_out() {
+    let dir = std::env::temp_dir().join(format!("fluidcraft-advice-glow-{}", std::process::id()));
+    let rule = "bp.cht.radiation_left_out";
+    let hot = |boxes: &[[[f64; 3]; 2]], watts: f64| {
+        let mut s = ball(&dir, 3.0);
+        solid_of_boxes(&mut s, &dir, boxes);
+        execute(&mut s, "solid.heat_source", json!({"name": "Sink", "heat_source": {"type": "total", "value": watts}})).unwrap();
+        s
+    };
+    let block = [[[0.0; 3], [0.02, 0.02, 0.004]]];
+    let mut s = hot(&block, 20.0);
+    let of = |s: &mut Session| s.advice_facts().solids[0].radiating.clone();
+    let r = of(&mut s).expect("it makes heat in air");
+    assert!((r.flux - 20.0 / 1.12e-3).abs() < 1.0 && (r.open - 1.0).abs() < 1e-9 && r.alone && r.gas == 293.15 && r.report.is_none(), "{r:?}");
+    let i = find(&advice(&mut s), rule).expect("a black one would be far cooler").clone();
+    let says = i["message"].as_str().unwrap();
+    assert!(i["severity"] == "warning" && i["node"] == "solids/Sink" && says.contains("the flow alone would leave solid \"Sink\" at about 6"), "{i}");
+    // the report that says how hot it gets is the one its run is judged by
+    let fix = find(&advice(&mut s), "bp.cht.temperature_report").unwrap()["fix"].clone();
+    execute(&mut s, fix["command"].as_str().unwrap(), fix["params"].clone()).unwrap();
+    assert_eq!(of(&mut s).unwrap().report.as_deref(), Some("Highest temperature of Sink"));
+    // nothing to tell of a part that stays cool, of one that gives its heat off another way too, and of one in water
+    execute(&mut s, "solid.heat_source", json!({"name": "Sink", "heat_source": {"type": "total", "value": 0.5}})).unwrap();
+    assert!(find(&advice(&mut s), rule).is_none());
+    let mut s = hot(&block, 20.0);
+    execute(&mut s, "solid.outside", json!({"name": "Sink", "condition": {"type": "temperature", "value": 293.15}})).unwrap();
+    assert_eq!(of(&mut s), None);
+    let mut s = hot(&block, 20.0);
+    execute(&mut s, "physics.set", json!({"name": "Fluid", "phases": {"type": "single", "material": "Water"}})).unwrap();
+    assert_eq!(of(&mut s), None);
+    // fins see each other: what gets away from them is no more than from the box round them
+    let mut s = hot(&fins(0.002), 100.0);
+    let r = of(&mut s).unwrap();
+    let round = 2.0 * (0.1 * 0.042 + 0.042 * 0.1 + 0.1 * 0.1);
+    assert!((r.open - round / 0.104).abs() < 0.01, "{r:?}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

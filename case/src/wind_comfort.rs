@@ -26,6 +26,7 @@
 //! All three take the mean wind of an hour. Danger has a threshold of its own in each.
 
 use crate::particles::gamma;
+use crate::units::In;
 use crate::wind::WindProfile;
 use serde::{Deserialize, Serialize};
 
@@ -488,12 +489,16 @@ impl GroundMap {
         let first = [0, 1].map(|a| (area[a] / spacing - 1e-6).ceil());
         let steps = [0, 1].map(|a| (area[a + 2] / spacing + 1e-6).floor() - first[a]);
         if steps[0] < 1.0 || steps[1] < 1.0 {
-            return Err(format!("the map has no room for points {spacing} m apart: make the area larger or the points closer"));
+            return Err(format!("the map has no room for points {spacing} apart: make the area larger or the points closer", spacing = In(spacing, "m")));
         }
         let n = (steps[0] + 1.0) * (steps[1] + 1.0);
         if n > MOST_POINTS as f64 {
             let wide = spacing * (n / MOST_POINTS as f64).sqrt();
-            return Err(format!("the map would have {n:.0} points {spacing} m apart, and {MOST_POINTS} is the most: put them {} m apart, or make the area smaller", round_up(wide)));
+            return Err(format!(
+                "the map would have {n:.0} points {spacing} apart, and {MOST_POINTS} is the most: put them {} apart, or make the area smaller",
+                In(round_up(wide), "m"),
+                spacing = In(spacing, "m")
+            ));
         }
         Ok(GroundMap { first: first.map(|i| i * spacing), spacing, count: steps.map(|s| s as usize + 1) })
     }

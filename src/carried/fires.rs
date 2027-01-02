@@ -30,6 +30,7 @@ use crate::reference::PartGeometry;
 use crate::solver::{Course, Place, Source};
 use fluidcraft_case::fire::{self as smoke, characteristic_diameter, Fire, FireShape, Products};
 use fluidcraft_case::setup::{unit, Boundary, ZoneShape};
+use fluidcraft_case::units::In;
 use std::sync::Arc;
 
 /// A fire of a run.
@@ -183,8 +184,8 @@ impl Burns {
     pub(super) fn told(&self, cell: f64) -> Option<String> {
         let (has, name) = (self.star / cell, &self.fire.name);
         (has < PLUME_CELLS).then(|| {
-            let (star, most) = (self.star, self.star / PLUME_CELLS);
-            format!("the plume of fire {name} is {has:.1} cells across (D* {star:.2} m), and needs {PLUME_CELLS:.0} to 16: use cells of {most:.2} m or less round it")
+            let (star, most) = (In(self.star, "m"), In(self.star / PLUME_CELLS, "m"));
+            format!("the plume of fire {name} is {has:.1} cells across (D* {star:.2}), and needs {PLUME_CELLS:.0} to 16: use cells of {most:.2} or less round it")
         })
     }
 }
@@ -212,7 +213,7 @@ impl Carries {
                         return Err(format!("fire {} burns on {boundary}, and the part has no such surface with an area", b.fire.name));
                     }
                     let high = b.fire.flame_height(area);
-                    on_it = format!(", over {area:.3} m² of {boundary} and up to {high:.2} m from it");
+                    on_it = format!(", over {:.3} of {boundary} and up to {:.2} from it", In(area, "m²"), In(high, "m"));
                     Where::Over(Arc::new(tris), high)
                 }
             };

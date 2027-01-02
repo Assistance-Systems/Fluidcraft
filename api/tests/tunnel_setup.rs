@@ -331,7 +331,8 @@ fn a_part_on_the_ground_has_the_floor_at_its_lowest_point() {
     let mut s = Session::default();
     let r = ok(&mut s, "template.apply", json!({"inputs": {"template": "wind_tunnel", "part": stl, "scale": 1.0, "ground": true}}));
     assert_eq!(domain(&s), Domain::automatic_on_ground());
-    assert!(r.get("notes").is_none(), "{r}");
+    // it says how the part stands in the stream, and nothing else
+    assert_eq!(r["notes"], json!(["Part is 4 m along the flow, 1 m across it and 2 m high"]));
     // its floor row says why it is 0, the others stay automatic
     let all = ok(&mut s, "value.list", json!({}));
     let rows: Vec<&serde_json::Value> = all["values"].as_array().unwrap().iter().filter(|r| r["node"] == "regions/Tunnel").collect();

@@ -59,7 +59,12 @@ impl Setting {
     pub fn words(&self) -> String {
         match self {
             Setting::Number(x) => as_given(*x),
-            Setting::Text(t) => std::path::Path::new(t).file_name().map_or_else(|| t.clone(), |n| n.to_string_lossy().into_owned()),
+            Setting::Text(t) => {
+                // (a unit has a slash too: "5 kg/s", "20 W/(m.K)")
+                let path = std::path::Path::new(t);
+                let file = path.extension().is_some_and(|e| e.to_string_lossy().chars().all(char::is_alphanumeric));
+                path.file_name().filter(|_| file).map_or_else(|| t.clone(), |n| n.to_string_lossy().into_owned())
+            }
         }
     }
 }
@@ -656,7 +661,7 @@ mod tests {
         let y = crate::plot::ranges(&c).first.unwrap();
         assert!(y.0 < 0.28 && y.1 > 0.31, "{y:?}");
         // a file is called by its name, and a number is as it was given
-        assert_eq!(Setting::from("/parts/wing b.stl").words(), "wing b.stl");
+        assert_eq!(["/parts/wing b.stl", "5.5 kg/s", "20 W/(m.K)"].map(|t| Setting::from(t).words()), ["wing b.stl", "5.5 kg/s", "20 W/(m.K)"]);
         assert_eq!([10.0, 12.5, -0.0015, 0.1 + 0.2, 0.0, 1.5e-5, 2.5e8].map(|x| Setting::from(x).words()), ["10", "12.5", "-0.0015", "0.3", "0", "1.5e-5", "2.5e8"]);
         assert!(axes(&params[..1], &design(&params[..1], Design::Full).unwrap()).is_empty());
     }

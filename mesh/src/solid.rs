@@ -205,9 +205,10 @@ pub fn mesh_inside(
         ));
     }
     let mut warnings = vec![];
-    // the box's cell count bounds the inside's; a solid fills at least about half its box
+    // the cells of the box, of which those of the solid are the share of it that it fills (taken as at least half)
     let count = |h: V3| (0..3).map(|a| (ext[a] / h[a]).round().max(1.0)).product::<f64>();
-    let limit = 2.0 * max_cells.max(1) as f64;
+    let volume = tris.iter().map(|t| dot(sub(t[0], lo), cross(sub(t[1], t[0]), sub(t[2], t[0]))) / 6.0).sum::<f64>().abs();
+    let limit = max_cells.max(1) as f64 / (volume / ext.iter().product::<f64>()).clamp(0.5, 1.0);
     let inside = SurfaceIndex::from_triangles(tris.clone(), None);
     let places = places(&tris, &inside);
     let fitted = match size {
@@ -426,6 +427,15 @@ mod tests {
         assert!((v / exact - 1.0).abs() < 0.08, "{v} against {exact}");
         let q = crate::quality::check(&m.mesh);
         assert!(q.ok(), "{q:?}");
+    }
+
+    /// A block fills all of its box, and keeps to the number of cells it may have like a part with holes in it.
+    #[test]
+    fn a_solid_block_keeps_to_its_number_of_cells() {
+        let t = box_tris([0.0; 3], [0.03, 0.03, 0.01]);
+        let m = mesh_inside(&[("Block/surface", &t)], CellSize::AtMost(0.2e-3), 20_000).unwrap();
+        assert!((15_000..=20_000).contains(&m.mesh.n_cells()), "{}", m.mesh.n_cells());
+        assert!(m.warnings.iter().any(|w| w.contains("instead of 0.200 mm to keep it under about 20000 cells")), "{:?}", m.warnings);
     }
 
     /// The sides of a pipe meet its ends in circles, and so do the faces of its mesh: the points that both have are all

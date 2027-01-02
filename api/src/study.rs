@@ -6,13 +6,13 @@
 //! every report of a run gives (the last one, or the mean of one that swings), read back from the
 //! run's folder, so a study, a report and `results.get` share one source.
 
-use crate::changes::{shown, Changed};
+use crate::changes::Changed;
 use crate::commands::{execute, resolve, stl_part, stl_part_name_of, stl_part_placeable};
 use crate::guard::lock;
-use crate::labels::field_words;
+use crate::labels::{field_words, words_by_type};
 use crate::report_table::{constant, on_its_way, Row};
 use crate::run::{RunState, RunWatch};
-use crate::runs::{self, CaseRun, Files};
+use crate::runs::{self, CaseRun, Files, ReadWith};
 use crate::session::{Part, Session};
 use fluidcraft::case::{shown_as, values_in, Case, MeshKind, RefArea, ReportKind, RunKind, StopCriterion, StopKind};
 use fluidcraft::parts::PartSource;
@@ -87,20 +87,30 @@ impl Input {
     }
 }
 
-/// The unit input `key`, whose values are in `unit`, is shown in: the one the person prefers. Whether
-/// a parameter of the case in kelvin is a temperature or a difference of two cannot be told, so that
-/// one stays.
+/// The unit input `key`, whose values are in `unit`, is shown in: the one the person prefers, and for
+/// a temperature °C when they prefer none, as in its own box. Whether a parameter of the case in kelvin
+/// is a temperature or a difference of two cannot be told, so that one stays.
 fn preferred_unit(key: &str, unit: &str) -> String {
-    let either = unit == "K" && key.starts_with("${");
-    if either { unit } else { units::shown_in(unit) }.to_string()
+    match unit {
+        "K" if key.starts_with("${") => unit,
+        "K" => units::preferred_for(units::Dim::TEMPERATURE).unwrap_or("°C"),
+        _ => units::shown_in(unit),
+    }
+    .to_string()
+}
+
+/// Number `x` in `unit` as one in `to`, with the digits it takes to be the same value when it is typed back.
+fn converted(x: f64, unit: &str, to: &str) -> Option<f64> {
+    let there = units::from_si(units::to_si(x, unit).ok()?, to).ok()?;
+    let back = |y: f64| units::from_si(units::to_si(y, to).ok()?, unit).ok();
+    Some(Some(tidy(there)).filter(|y| back(*y) == Some(x)).unwrap_or(there))
 }
 
 /// Value `v` of input `key`, in `unit`, as it is shown ([`preferred_unit`]).
 fn preferred(key: &str, unit: &str, v: &Setting) -> (Setting, String) {
     let to = preferred_unit(key, unit);
     match v {
-        // (with all its digits: typed back, it is the value it was)
-        Setting::Number(x) if to != unit => (Setting::Number(shown(*x, unit).0), to),
+        Setting::Number(x) if to != unit => (Setting::Number(converted(*x, unit, &to).unwrap_or(*x)), to),
         _ => (v.clone(), to),
     }
 }
@@ -204,6 +214,10 @@ fn no_such_setting(case: &Case, key: &str) -> Option<String> {
             let instead = if takes_level(case) { "vary `fidelity` instead (Draft, Standard, Final)" } else { "its mesh has the cells it was given" };
             Some(format!("`cells` is the resolution of the lattice solver, and this case runs on a mesh: {instead}"))
         }
+        "speed" if !has_speed(case) => Some(match comes_in(case) {
+            Some(key) => format!("`speed` changes nothing in this case, whose flow comes in by another number: vary `{key}` instead"),
+            None => "`speed` changes nothing in this case: no inlet of it has a speed".into(),
+        }),
         WIND_FROM => case.wind_stays().map(|why| format!("`{WIND_FROM}`: {why}")),
         ANGLE_OF_ATTACK => case.angle_stays().map(|why| format!("`{ANGLE_OF_ATTACK}`: {why}")),
         "flow_throughs" if steady => Some("`flow_throughs` is how long a run in time lasts; this case's flow is steady, and its run ends when the answer has settled".into()),
@@ -224,9 +238,9 @@ fn round(x: f64) -> f64 {
     format!("{x:.3e}").parse().unwrap_or(x)
 }
 
-/// The unit the values of node field `field` are given in: SI, and degrees for an angle.
-fn unit_of(node: &str, field: &str) -> String {
-    match params::field_dim(node, field) {
+/// The unit the values of number `field` of `node` are given in: SI, and degrees for an angle.
+fn unit_of(case: &Case, node: &str, field: &str) -> String {
+    match case.number_dim(node, field) {
         Some(units::Dim::ANGLE) => "°".into(),
         Some(d) => params::unit_of(d),
         None => String::new(),
@@ -340,10 +354,10 @@ pub fn input(case: &Case, key: &str, size: Option<f64>) -> Result<Input, String>
                 return mesh_input(case, node, &row).map(|i| Input { key: key.into(), ..i });
             }
             let (n, f) = crate::parameters::canonical(case, node, field)?;
-            let unit = unit_of(&n, &f);
+            let unit = unit_of(case, &n, &f);
             let now = Some(from_si(case.number_at(&n, &f).map_err(|e| format!("`{key}`: {e}"))?, &unit));
             let object = node.rsplit('/').next().unwrap_or(node);
-            let (words, unit) = domain_side(case, node, field).unwrap_or_else(|| (field_words(field), unit));
+            let (words, unit) = domain_side(case, node, field).unwrap_or_else(|| (number_words(case, &n, &f), unit));
             // (a fifth of a temperature is far more than what one would try)
             let start = |x: f64| if unit == "K" { vec![has(x - 10.0), has(x), has(x + 10.0)] } else { around(x, None) };
             made(format!("{object}: {words}"), &unit, object, now.map(has), now.map(start).unwrap_or_default())
@@ -358,7 +372,7 @@ fn mesh_input(case: &Case, node: &str, row: &serde_json::Value) -> Result<Input,
     let key = format!("{node}/{field}");
     let share = (row["relative"] == true).then(|| row["percent_of_base"].as_f64()).flatten();
     let (n, f) = crate::parameters::canonical(case, node, field)?;
-    let unit = if share.is_some() { String::new() } else { unit_of(&n, &f) };
+    let unit = if share.is_some() { String::new() } else { unit_of(case, &n, &f) };
     let x = share.or_else(|| row["value"].as_f64().map(|x| from_si(x, &unit))).ok_or_else(|| format!("`{key}` is not a number"))?;
     let count = ["prism_layers", "curvature", "proximity"].contains(&field);
     let near = |x: f64| Setting::Number(if count { x.round() } else { round(x) });
@@ -366,9 +380,34 @@ fn mesh_input(case: &Case, node: &str, row: &serde_json::Value) -> Result<Input,
     start.dedup();
     let mesh = node.rsplit('/').next().unwrap_or(node);
     let label = row["label"].as_str().map(str::to_lowercase).unwrap_or_else(|| field_words(field));
-    let label = format!("{mesh}: {label}{}", if share.is_some() { ", in % of the base size" } else { "" });
+    let of = if share.is_some() {
+        ", in % of the base size"
+    } else if field == "wake_spread" {
+        ", in degrees"
+    } else {
+        ""
+    };
+    let label = format!("{mesh}: {label}{of}");
     let now = (row["auto"] != true).then(|| Setting::Number(tidy(x)));
     Ok(Input { key, label, unit, group: mesh.into(), now, start, choices: vec![] })
+}
+
+/// What number `field` of object `node` is called: what its type says that it is, or its name.
+fn number_words(case: &Case, node: &str, field: &str) -> String {
+    if let Some(words) = words_by_type(case, node, field) {
+        return words;
+    }
+    match field {
+        "energy.initial_temperature" | "initial_temperature" => "starting temperature".into(),
+        "properties.value.conductivity" => "thermal conductivity".into(),
+        "energy.turbulent_prandtl" => "turbulent Prandtl number".into(),
+        "thermal.specific_heat" => "specific heat".into(),
+        "sutherland.temperature" => "reference temperature of Sutherland's law".into(),
+        // (no temperature that somebody would read in °C)
+        "sutherland.constant" => "constant of Sutherland's law, in K".into(),
+        // (the group of numbers a solid keeps it in says nothing here)
+        f => field_words(f.strip_prefix("properties.value.").or(f.strip_prefix("shape.")).unwrap_or(f)),
+    }
 }
 
 /// A length of a region's domain in words, and its unit: "free length towards +X, in part lengths",
@@ -404,10 +443,14 @@ pub fn inputs(case: &Case, size: Option<f64>) -> Vec<Input> {
     let lattice = !case.solver.method.is_fv();
     // (a wind's bearing and a section's angle before the speed: that more wind gives more force is known)
     let mut keys: Vec<String> = vec![WIND_FROM.into(), ANGLE_OF_ATTACK.into()];
-    if has_speed(case) {
-        keys.push("speed".into());
-    }
+    let other = (!has_speed(case)).then(|| comes_in(case)).flatten();
+    keys.push(other.clone().unwrap_or_else(|| "speed".into()));
+    // (the heat of the one solid that makes some is as much the case's as its speed)
+    let mut hot = case.setup.solids.iter().filter(|x| x.heat_source.is_some()).map(|x| format!("solids/{}/heat_source.value", x.name));
+    let heat = hot.next().filter(|_| hot.next().is_none());
+    keys.extend(heat.clone());
     keys.push(FIDELITY.into());
+    let first: Vec<String> = other.into_iter().chain(heat).collect();
     // (the one part that the fluid is inside takes it along wherever it stands, and only gravity knows how it is turned)
     let names = part_names(case);
     let anywhere = case.fluid_inside() && names.len() == 1 && case.setup.physics.iter().all(|p| p.gravity.is_none());
@@ -423,7 +466,7 @@ pub fn inputs(case: &Case, size: Option<f64>) -> Vec<Input> {
     }
     // the numbers of the setup's objects, and of the mesh the solver runs on
     let setup = &case.setup;
-    let mut nodes: Vec<String> = vec![];
+    let mut nodes: Vec<String> = setup.solids.iter().map(|x| format!("solids/{}", x.name)).collect();
     for r in setup.regions.iter() {
         nodes.extend(r.boundaries.iter().filter(|b| case.on_mesh(b)).map(|b| format!("regions/{}/{}", r.name, b.name)));
         nodes.push(format!("regions/{}", r.name));
@@ -439,17 +482,21 @@ pub fn inputs(case: &Case, size: Option<f64>) -> Vec<Input> {
         nodes.push(mesh.clone());
     }
     // (numbers that this case's run does not read)
-    let heat = case.start_temperature().is_some();
+    let warm = case.start_temperature().is_some();
     let boils = setup.physics.iter().any(|p| p.cavitation.is_some() || p.evaporation.is_some());
     let steady = case.solver.method.run_kind() == fluidcraft::case::RunKind::Steady;
+    // (a mass flow makes the speed of its inlet)
+    let by_mass = |n: &str| setup.regions.iter().any(|r| r.boundaries.iter().any(|b| b.mass_flow.is_some() && n == format!("regions/{}/{}", r.name, b.name)));
     let idle = |n: &str, f: &str| match n.split_once('/') {
-        Some(("materials", _)) => !heat && (f.starts_with("thermal.") || f.starts_with("sutherland.")) || !boils && f == "vapour_pressure",
+        Some(("materials", _)) => !warm && (f.starts_with("thermal.") || f.starts_with("sutherland.")) || !boils && f == "vapour_pressure",
         Some(("physics", p)) => {
             let started = f == "time_step" || f == "initial_pressure" || f.starts_with("initial.");
             steady && started || f == "reference_pressure" && setup.physics.by_name(p).is_some_and(only_differences)
         }
+        // (what a solid stores counts while its temperature changes)
+        Some(("solids", _)) => steady && ["initial_temperature", "properties.value.density", "properties.value.specific_heat"].contains(&f),
         // (an imported mesh is as large as it is)
-        Some(("regions", _)) => setup.file_mesh && f.starts_with("domain."),
+        Some(("regions", _)) => setup.file_mesh && f.starts_with("domain.") || f == "speed" && by_mass(n),
         _ => false,
     };
     let mut seen: Vec<String> = vec![];
@@ -458,13 +505,15 @@ pub fn inputs(case: &Case, size: Option<f64>) -> Vec<Input> {
             // (a direction is not a number to vary one component of)
             let inlet = has_speed(case) && is_main_inlet(case, &n);
             let fields = case.node_numbers(&n).into_iter().filter(|f| !f.starts_with("direction") && !(inlet && f == "speed") && !idle(&n, f));
-            keys.extend(fields.map(|f| format!("{n}/{f}")));
+            keys.extend(fields.map(|f| format!("{n}/{f}")).filter(|k| !first.contains(k)));
             seen.push(n);
         }
     }
     // the mesh's sizes from one plan of it, which reads the parts
     let sizes = sizes.iter().flatten().filter_map(|row| mesh_input(case, &mesh, row).ok());
-    keys.iter().filter_map(|k| input(case, k, size).ok()).chain(sizes).collect()
+    // (what the study is mostly of stands by itself, not among the numbers of its object)
+    let of_the_case = |i: Input| if first.contains(&i.key) { Input { group: String::new(), ..i } } else { i };
+    keys.iter().filter_map(|k| input(case, k, size).ok()).map(of_the_case).chain(sizes).collect()
 }
 
 /// Whether a flow of physics `p` knows its pressure only as differences: one fluid of one density, so the pressure it is
@@ -515,9 +564,28 @@ pub fn first_of_part(case: &Case, part: &str) -> Option<String> {
     input(case, &key, None).is_ok().then_some(key)
 }
 
-/// Whether the case has one speed of its own, its free stream's (`speed`).
+/// Whether the case has one speed of its own, its free stream's or its inlet's (`speed`): not where a flow rate or a
+/// pressure says how much comes in.
 fn has_speed(case: &Case) -> bool {
-    !case.solver.method.is_fv() || case.is_tunnel_region()
+    !case.solver.method.is_fv() || case.is_tunnel_region() && case.tunnel_inlet().is_some() && case.speed_by_flow().is_none()
+}
+
+/// The number that says how much comes in, where the case has no speed of its own ([`has_speed`]): the first inlet's flow
+/// rate, total pressure or speed.
+fn comes_in(case: &Case) -> Option<String> {
+    use fluidcraft_case::setup::BoundaryKind::*;
+    let r = case.setup.regions.get(0)?;
+    r.boundaries.iter().filter(|b| case.on_mesh(b)).find_map(|b| {
+        let field = match b.kind {
+            Inlet { .. } if b.mass_flow.is_some() => "mass_flow",
+            Inlet { .. } => "speed",
+            MassFlowInlet { .. } => "mass_flow_rate",
+            VolumeFlowInlet { .. } => "volume_flow_rate",
+            TotalPressureInlet { .. } => "total_pressure",
+            _ => return None,
+        };
+        Some(format!("regions/{}/{}/{field}", r.name, b.name))
+    })
 }
 
 /// Whether node `node` is the wind tunnel's inlet, whose speed is `speed`.
@@ -744,7 +812,8 @@ pub fn plan(params: &mut [Parameter], d: Design, s: &Session) -> Result<Vec<Vari
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct Cost {
     pub cells: Option<usize>,
-    /// Between the earliest it can end and the latest, s.
+    /// Between the earliest it can end and the latest, s. Both are what it likely takes, where a run of the case tells
+    /// ([`Session::settled_like`]).
     pub seconds: Option<(f64, f64)>,
 }
 
@@ -754,10 +823,14 @@ pub struct Planned {
     pub session: Result<Session, String>,
     /// Why it cannot run; none when it can.
     pub cannot: Option<String>,
+    /// It hardly fits in the computer's memory, in words.
+    pub tight: Option<String>,
     /// It has the set-up of the case as it is.
     pub is_the_case: bool,
     /// The run the case has of it already.
     pub run: Option<u32>,
+    /// Some of the case's reports were made or changed after that run, and get their values from what it saved.
+    pub to_read: bool,
     /// The run of it that ended before it had its values, and the step the variant goes on from.
     pub goes_on: Option<(u32, u64)>,
     /// Its part has been made, so what `run` says is certain. A run of a part that has not been made had
@@ -772,26 +845,47 @@ pub fn look_at(s: &Session, params: &[Parameter], v: &Variant, before: &[Arc<Cas
     let session = variant_session(s, params, v);
     let vs = match &session {
         Ok(vs) => vs,
-        Err(e) => return Planned { cannot: Some(e.clone()), session, is_the_case: false, run: None, goes_on: None, made: false, cost: Cost::default() },
+        Err(e) => {
+            let cannot = Some(e.clone());
+            return Planned { cannot, tight: None, session, is_the_case: false, run: None, to_read: false, goes_on: None, made: false, cost: Cost::default() };
+        }
     };
-    let cannot = vs.missing_for_run().or_else(|| vs.case.check().into_iter().find(|i| i.error).map(|i| i.message));
+    let mut cannot = vs.missing_for_run().or_else(|| vs.case.check().into_iter().find(|i| i.error).map(|i| i.message));
     let is_the_case = same_case(&vs.case, &s.case);
     // (the shape of a part that has not been made is not known)
     let made = has_its_part(vs, s);
-    let (run, goes_on) = match there(vs, before, made) {
-        Some(There::Done(r)) => (Some(r.run), None),
-        Some(There::Begun(r, from)) => (None, Some((r.run, from.step))),
-        None => (None, None),
+    let (run, to_read, goes_on) = match there(vs, before, made) {
+        Some(There::Done(r)) => (Some(r.run), false, None),
+        Some(There::Flow(r)) => (Some(r.run), true, None),
+        Some(There::Begun(r, from)) => (None, false, Some((r.run, from.step))),
+        None => (None, false, None),
     };
+    let mesh = vs.case.solver.method.is_fv().then(|| crate::mesh::status(&vs.case, vs.case_path.as_deref(), vs.part_box(), &vs.case.solver.mesh).ok()).flatten();
+    // a variant too large for the memory would stop the study when its turn has come, hours into it
+    let tight = match vs.run_memory_issue(mesh.as_ref()).filter(|_| cannot.is_none() && run.is_none()) {
+        Some(i) if i.is_error() => {
+            cannot = Some(i.message);
+            None
+        }
+        i => i.map(|i| i.message),
+    };
+    let own = vs.fv_estimate_alone(mesh.as_ref()).map(|e| {
+        // (the runs are those of the case, not of a session that was made for one variant)
+        let like = s.settled_like(&vs.case, e.cells);
+        e.with_like(like)
+    });
     // (the time of one step tells how much of it has been done)
-    let (cells, time, step) = match (vs.estimate(), vs.fv_estimate(None)) {
+    let (cells, time, step) = match (vs.estimate(), own) {
         (Some(e), _) => (Some(e.cells), e.seconds.map(|s| (s, s)), e.seconds.zip(e.steps).map(|(t, n)| t / n.max(1) as f64)),
-        (_, Some(e)) => (Some(e.cells), e.seconds.map(|most| (e.seconds_at_least.unwrap_or(most), most)), e.seconds_per_step),
+        (_, Some(e)) => {
+            let likely = e.like.as_ref().map(|l| (l.seconds, l.seconds));
+            (Some(e.cells), likely.or_else(|| e.seconds.map(|most| (e.seconds_at_least.unwrap_or(most), most))), e.seconds_per_step)
+        }
         _ => (None, None, None),
     };
     let done = goes_on.zip(step).map_or(0.0, |((_, n), t)| n as f64 * t);
     let cost = Cost { cells, seconds: time.map(|(least, most)| ((least - done).max(0.0), (most - done).max(0.0))) };
-    Planned { cannot, is_the_case, run, goes_on, made, cost, session }
+    Planned { cannot, tight, is_the_case, run, to_read, goes_on, made, cost, session }
 }
 
 /// Whether the part of `vs`, a variant of the case of `s` whose own part is not made ([`variant_session`]), is the one `s` has.
@@ -819,6 +913,9 @@ pub fn runs_before(s: &Session) -> Vec<Arc<CaseRun>> {
 enum There {
     /// A run that has the answer, with a value of each of its reports.
     Done(Arc<CaseRun>),
+    /// A run that ended with the flow of the answer. Some of the reports were made or changed since, and have their values in
+    /// it ([`CaseRun::read_for`]).
+    Flow(Arc<CaseRun>),
     /// One that came part of the way, and the restart file to go on from.
     Begun(Arc<CaseRun>, RestartFile),
 }
@@ -837,10 +934,14 @@ fn there(vs: &Session, before: &[Arc<CaseRun>], made: bool) -> Option<There> {
         let same = before.iter().filter(|r| parts_read(&r.case) == parts && !since(r));
         same.map(|r| (r, Files { shape: r.manifest.shape.clone(), others: others.clone() })).collect()
     };
-    // one that has settled, and otherwise the one that came farthest; the newest of those that are alike
-    let answered = had.iter().filter(|(r, files)| answers(r, vs, files)).map(|(r, _)| *r);
-    if let Some(r) = answered.min_by_key(|r| (!r.settled(), std::cmp::Reverse(r.manifest.steps))) {
-        return Some(There::Done(r.clone()));
+    // one that has settled, and otherwise the one that came farthest; of those that are alike one that has the values, and then
+    // the newest
+    let answered = had.iter().filter_map(|(r, files)| Some((*r, answers(r, vs, files)?)));
+    if let Some((r, has)) = answered.min_by_key(|(r, has)| (!r.settled(), std::cmp::Reverse(r.manifest.steps), *has == Has::Flow)) {
+        return Some(match has {
+            Has::Values => There::Done(r.clone()),
+            Has::Flow => There::Flow(r.clone()),
+        });
     }
     let names = report_names(vs);
     let begun = had.iter().filter_map(|(r, files)| Some((*r, r.left_off(vs, files, &names)?)));
@@ -851,11 +952,25 @@ fn report_names(vs: &Session) -> Vec<&str> {
     vs.case.reports.iter().map(|r| r.name.as_str()).collect()
 }
 
-/// Whether run `r` has the answer of `vs`, which has `files`: it had the same set-up, came as far as it should, and has a value
-/// of each of the reports.
-fn answers(r: &CaseRun, vs: &Session, files: &Files) -> bool {
-    let has_all = vs.case.reports.iter().filter(|x| x.needs_run()).all(|x| r.rows.iter().any(|y| y.name == x.name && runs::value(y).is_some()));
-    has_all && r.came_far_enough(vs) && r.had(&vs.case, files, &report_names(vs))
+/// What a run has of the answer.
+#[derive(Clone, Copy, PartialEq)]
+enum Has {
+    /// The value of each report.
+    Values,
+    /// The flow that they are read from.
+    Flow,
+}
+
+/// What run `r` has of the answer of `vs`, which has `files`: it had the same set-up and came as far as it should. None when
+/// it has to be made again.
+fn answers(r: &CaseRun, vs: &Session, files: &Files) -> Option<Has> {
+    if !r.came_far_enough(vs) {
+        return None;
+    }
+    if r.has_all_of(&vs.case) && r.had(&vs.case, files, &report_names(vs)) {
+        return Some(Has::Values);
+    }
+    (r.had(&vs.case, files, &[]) && r.can_be_read_for(&vs.case, vs.report_context())).then_some(Has::Flow)
 }
 
 /// The case's parts, each with the full path of the file it is read from. The case's one STL file is a
@@ -917,6 +1032,9 @@ pub struct StudyProgress {
     /// What to do before one of its designs is picked, where cells this large do not tell which is best.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub to_pick_one: Option<String>,
+    /// What the values of a variant were read with, where its run was made before some of the case's reports were.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub read_with: BTreeMap<String, ReadWith>,
     /// What each variant was expected to take before the study began, s.
     #[serde(skip)]
     pub expected: Vec<Option<(f64, f64)>>,
@@ -930,13 +1048,16 @@ impl StudyProgress {
         self.variants.get(self.current?)
     }
 
-    /// Take in what a variant gave, in the order of the variants, and the goals the case is run for.
-    fn add(&mut self, out: Outcome, first: Vec<String>) {
+    /// Take in what a variant gave, in the order of the variants.
+    fn add(&mut self, gave: Gave) {
         let variants = &self.variants;
-        self.outcomes.push(out);
+        if let Some(with) = gave.read_with {
+            self.read_with.insert(gave.out.id.clone(), with);
+        }
+        self.outcomes.push(gave.out);
         self.outcomes.sort_by_key(|o| variants.iter().position(|v| v.id == o.id));
         if self.first.is_empty() {
-            self.first = first;
+            self.first = gave.first;
         }
     }
 
@@ -1062,10 +1183,10 @@ impl StudyHandle {
         let expected = planned.iter().map(|x| if x.run.is_some() { Some((0.0, 0.0)) } else { x.cost.seconds }).collect();
         let to_pick_one = unsure_which_is_best(&base.case, &spec.parameters).then(|| PICK_ONE.to_string());
         let mut progress = StudyProgress { spec: spec.clone(), variants: variants.clone(), state: "running".into(), units, expected, to_pick_one, ..Default::default() };
-        for (v, x) in variants.iter().zip(planned).filter(|(_, x)| x.made) {
+        // (what has to be read takes a moment on a large mesh)
+        for (v, x) in variants.iter().zip(planned).filter(|(_, x)| x.made && !x.to_read) {
             if let Some(r) = before.iter().find(|r| Some(r.run) == x.run) {
-                let (out, first) = outcome(v, r, &spec.parameters, true);
-                progress.add(out, first);
+                progress.add(outcome(v, r, &spec.parameters, true));
             }
         }
         let place = base.case_path.as_deref().map(|c| Place::of(base, c));
@@ -1197,11 +1318,11 @@ impl Work {
                 p.elapsed_s = t0.elapsed().as_secs_f64();
             });
             // a variant that fails, also by a fault of the program, leaves the others to run
-            let out = crate::guard::attempt(|| variant(&self.base, &self.params, v, true).map(|s| self.run_one(s, v)));
+            let gave = crate::guard::attempt(|| variant(&self.base, &self.params, v, true).map(|s| self.run_one(s, v)));
             *lock(&self.now) = None;
-            let (out, first) = out.unwrap_or_else(|e| (failed(v, e), vec![]));
+            let gave = gave.unwrap_or_else(|e| Gave::nothing(v, e));
             self.update(|p| {
-                p.add(out, first);
+                p.add(gave);
                 p.elapsed_s = t0.elapsed().as_secs_f64();
             });
             self.keep();
@@ -1227,10 +1348,15 @@ impl Work {
     }
 
     /// Run a variant to its end, or take the run the case has of it: its values when it came to its end,
-    /// and where it left off when it did not. The variant's values, and the goals the case is run for.
-    fn run_one(&self, mut s: Session, v: &Variant) -> (Outcome, Vec<String>) {
+    /// and where it left off when it did not.
+    fn run_one(&self, mut s: Session, v: &Variant) -> Gave {
         let from = match there(&s, &self.before, true) {
             Some(There::Done(r)) => return outcome(v, &r, &self.params, true),
+            // (one whose file cannot be read, or does not have it all, is made again)
+            Some(There::Flow(r)) => match r.read_for(&s.case, s.report_context()).filter(|r| r.has_all_of(&s.case)) {
+                Some(r) => return Gave { read_with: Some(ReadWith::of(&r.case)), ..outcome(v, &r, &self.params, true) },
+                None => None,
+            },
             // (the newest of its restart files that reads back whole)
             Some(There::Begun(r, _)) => r.restarts().latest().map(|(info, ..)| info.path),
             None => None,
@@ -1241,17 +1367,18 @@ impl Work {
         let went_on = from.and_then(|file| self.go(&mut s, Some(file)).ok()).filter(|e| e.steps > 0 || e.state != "failed");
         let Ended { state, error, seconds, .. } = match went_on.map_or_else(|| self.go(&mut s, None), Ok) {
             Ok(e) => e,
-            Err(e) => return (failed(v, e), vec![]),
+            Err(e) => return Gave::nothing(v, e),
         };
         // Values come from the run folder (one source with reports and results.get); a session
         // that records nothing falls back to the samples in memory.
         let stored = s.run_dir.clone().and_then(|d| runs::stored(&s, folder_number(&d)?, &d).ok());
-        let (mut out, first) = match stored.or_else(|| runs::unsaved(&s).map(Arc::new)) {
+        let mut gave = match stored.or_else(|| runs::unsaved(&s).map(Arc::new)) {
             Some(run) => outcome(v, &run, &self.params, false),
-            None => (Outcome { id: v.id.clone(), ..Default::default() }, vec![]),
+            None => Gave { out: Outcome { id: v.id.clone(), ..Default::default() }, first: vec![], read_with: None },
         };
-        (out.state, out.error, out.seconds) = (state.into(), error.or(out.error), Some(seconds));
-        (out, first)
+        let out = &mut gave.out;
+        (out.state, out.error, out.seconds) = (state.into(), error.or(out.error.take()), Some(seconds));
+        gave
     }
 
     /// Run the case of `s` until it ends, on from the restart file `from` when there is one.
@@ -1294,13 +1421,25 @@ fn folder_number(dir: &Path) -> Option<u32> {
     dir.file_name()?.to_str()?.parse().ok()
 }
 
-fn failed(v: &Variant, e: String) -> Outcome {
-    Outcome { id: v.id.clone(), state: "failed".into(), error: Some(e), ..Default::default() }
+/// What a variant gave.
+struct Gave {
+    out: Outcome,
+    /// The goals its case is run for.
+    first: Vec<String>,
+    /// What its values were read with, where its run was made before some of the case's reports were.
+    read_with: Option<ReadWith>,
 }
 
-/// What run `r` gave variant `v` of a study of `params`, in the units the case keeps its reports in,
-/// and the goals it is run for.
-fn outcome(v: &Variant, r: &CaseRun, params: &[Parameter], from_before: bool) -> (Outcome, Vec<String>) {
+impl Gave {
+    /// Variant `v` failed.
+    fn nothing(v: &Variant, e: String) -> Gave {
+        let out = Outcome { id: v.id.clone(), state: "failed".into(), error: Some(e), ..Default::default() };
+        Gave { out, first: vec![], read_with: None }
+    }
+}
+
+/// What run `r` gave variant `v` of a study of `params`, in the units the case keeps its reports in.
+fn outcome(v: &Variant, r: &CaseRun, params: &[Parameter], from_before: bool) -> Gave {
     let m = &r.manifest;
     let reports = &r.case.reports;
     let kept = |x: &Row| Some(values_in(reports, reports.by_name(&x.name)?, &x.unit).si(runs::value(x)?));
@@ -1310,6 +1449,9 @@ fn outcome(v: &Variant, r: &CaseRun, params: &[Parameter], from_before: bool) ->
     // a run too short to tell has settled on nothing: its flow has only started
     let short = !r.rows.iter().any(|x| x.trend.is_some());
     let started = |x: &Row| short && x.samples > 0 && !constant(x) && reports.by_name(&x.name).is_some_and(|r| !r.of_the_run());
+    // (a report made since has one value, which does not tell: the others do)
+    let settled = r.settled();
+    let moves = |x: &Row| on_its_way(x) || started(x) || x.made_after && !settled;
     let out = Outcome {
         id: v.id.clone(),
         state: m.state.clone(),
@@ -1317,12 +1459,12 @@ fn outcome(v: &Variant, r: &CaseRun, params: &[Parameter], from_before: bool) ->
         error: wrong.clone(),
         run: (r.run > 0).then_some(r.run),
         folder: (r.run > 0).then(|| crate::session::absolute(&r.folder)),
-        still_changing: r.rows.iter().filter(sound).filter(|x| on_its_way(x) || started(x)).map(|x| x.name.clone()).collect(),
+        still_changing: r.rows.iter().filter(sound).filter(|x| moves(x)).map(|x| x.name.clone()).collect(),
         seconds: m.finished_ms.map(|t| t.saturating_sub(m.started_ms) as f64 / 1000.0),
         from_before,
     };
     let first = r.answer().map(|a| a.values.into_iter().map(|f| f.report).collect()).unwrap_or_default();
-    (out, force_first(first, &r.case, params))
+    Gave { out, first: force_first(first, &r.case, params), read_with: None }
 }
 
 /// The goals `first` that `case` is run for, as a study of `params` has them. One that changes how
@@ -1427,12 +1569,18 @@ impl Session {
 }
 
 impl Session {
-    /// The runs of the session's study that can be read, each with what the study has of it and its variant.
+    /// The runs of the session's study that can be read, each with what the study has of it and its variant. One whose values
+    /// were read with reports made since has those.
     fn runs_of_study(&self) -> Vec<(Arc<CaseRun>, Outcome, Variant)> {
-        let Some((outcomes, variants)) = self.study.as_ref().map(|h| h.progress(|p| (p.outcomes.clone(), p.variants.clone()))) else { return vec![] };
+        let kept = self.study.as_ref().map(|h| h.progress(|p| (p.outcomes.clone(), p.variants.clone(), p.read_with.clone())));
+        let Some((outcomes, variants, read_with)) = kept else { return vec![] };
         let read = |o: Outcome| {
             let v = variants.iter().find(|v| v.id == o.id)?.clone();
-            Some((runs::stored(self, o.run?, o.folder.as_deref()?).ok()?, o, v))
+            let mut run = runs::stored(self, o.run?, o.folder.as_deref()?).ok()?;
+            if let Some(with) = read_with.get(&o.id) {
+                run = Arc::new(CaseRun { case: with.in_run(&run.case), ..CaseRun::clone(&run) });
+            }
+            Some((run, o, v))
         };
         outcomes.into_iter().filter_map(read).collect()
     }
@@ -1441,33 +1589,57 @@ impl Session {
     /// has are of the case as it was then. Empty where nothing was but how a run goes ([`Changed::how`]), as for the answer
     /// of a single run.
     pub fn since_study(&self) -> Vec<Changed> {
-        let Some(params) = self.study.as_ref().map(|h| h.progress(|p| p.spec.parameters.clone())) else { return vec![] };
+        self.beside_study().0
+    }
+
+    /// [`Session::since_study`], and the goals of the study that the case works out in another way now: at another point, by
+    /// another formula.
+    fn beside_study(&self) -> (Vec<Changed>, Vec<String>) {
+        let none = (vec![], vec![]);
+        let Some(params) = self.study.as_ref().map(|h| h.progress(|p| p.spec.parameters.clone())) else { return none };
         // the runs were made of one case, so any of them tells: the one most like the case as it is, whose part the case
         // is likely to have (nothing is known of the shape of one that would have to be made first)
         let now: Vec<Option<Setting>> = params.iter().map(|p| input(&self.case, &p.key, None).ok().and_then(|i| i.now)).collect();
         let unlike = |v: &Variant| v.values.iter().zip(&now).filter(|(v, now)| now.as_ref() != Some(*v)).count();
-        let Some((run, o, v)) = self.runs_of_study().into_iter().min_by_key(|(.., v)| unlike(v)) else { return vec![] };
+        let Some((run, o, v)) = self.runs_of_study().into_iter().min_by_key(|(.., v)| unlike(v)) else { return none };
         let vs = match variant_session(self, &params, &v) {
             Ok(vs) => vs,
             // (what it varies is gone from the case, or a file of it)
-            Err(e) => return vec![Changed::said(e)],
+            Err(e) => return (vec![Changed::said(e)], vec![]),
         };
         let goals: Vec<&str> = o.goals.keys().map(String::as_str).filter(|g| self.case.reports.by_name(g).is_some()).collect();
-        let changed = if has_its_part(&vs, self) {
-            run.changed_in(&vs.case, &vs.files(), &goals)
+        let (has_part, parts) = (has_its_part(&vs, self), parts_read(&vs.case));
+        let files = if has_part {
+            vs.files()
         } else {
-            let parts = parts_read(&vs.case);
             let shape = run.manifest.shape.clone().filter(|_| parts == parts_read(&run.case));
-            let mut all = run.changed_in(&vs.case, &Files { shape, others: runs::other_files(&vs.case) }, &goals);
+            Files { shape, others: runs::other_files(&vs.case) }
+        };
+        let mut changed = run.changed_in(&vs.case, &files, &goals);
+        let otherwise = run.worked_out_otherwise(&vs.case, &files, &goals);
+        if !has_part {
             let began = std::time::UNIX_EPOCH + Duration::from_millis(run.manifest.started_ms);
             let again = parts.iter().filter_map(|p| file_of(&p.source)).filter(|f| std::fs::metadata(f).and_then(|m| m.modified()).is_ok_and(|t| t > began));
-            all.extend(again.filter_map(|f| Some(Changed::said(format!("File \"{}\" written again", f.file_name()?.to_string_lossy())))));
-            all
-        };
-        if changed.iter().all(Changed::how) {
-            return vec![];
+            changed.extend(again.filter_map(|f| Some(Changed::said(format!("File \"{}\" written again", f.file_name()?.to_string_lossy())))));
         }
-        changed
+        if changed.iter().all(Changed::how) {
+            changed.clear();
+        }
+        (changed, otherwise)
+    }
+
+    /// The reports that were added to the case since its study ran, or are worked out in another way now, where nothing else
+    /// was changed: running it again gives the values they have.
+    pub fn reports_since_study(&self) -> Option<ReportsSince> {
+        let (has, count) = self.study.as_ref()?.progress(|p| (p.state != "running").then(|| (p.units.clone(), p.variants.len())))?;
+        let added: Vec<String> = self.case.reports.iter().filter(|r| r.needs_run() && !has.contains_key(&r.name)).map(|r| r.name.clone()).collect();
+        let (others, changed) = self.beside_study();
+        if !others.is_empty() || added.is_empty() && changed.is_empty() {
+            return None;
+        }
+        let gives = |r: &CaseRun| r.whole() && r.of_this_version() && r.came_far_enough(self) && r.can_be_read_for(&self.case, self.report_context());
+        let there = self.runs_of_study().iter().filter(|(r, ..)| gives(r)).count();
+        Some(ReportsSince { added, changed, runs: count - there.min(count) })
     }
 
     /// How fine the runs of the session's study are, where they are alike in that; of a study without a run, how fine the
@@ -1477,6 +1649,23 @@ impl Session {
         let first = levels.next().unwrap_or_else(|| level_of(&self.case));
         first.filter(|_| levels.all(|l| l == first))
     }
+}
+
+/// The reports of a case that its study does not have the values of as they are now.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct ReportsSince {
+    /// Those that were added since.
+    pub added: Vec<String>,
+    /// Those that are worked out in another way: at another point, by another formula.
+    pub changed: Vec<String>,
+    /// How many runs have to be made to have them. The others have them in the flow that they ended with.
+    #[serde(rename = "runs_to_make")]
+    pub runs: usize,
+}
+
+/// The names of reports in a line: "Side force", or "Side force" and "Lift force".
+pub fn quoted(names: &[String]) -> String {
+    crate::meshstudy::and(&names.iter().map(|r| format!("\"{r}\"")).collect::<Vec<_>>())
 }
 
 /// More time for the runs of a study whose values still changed when a limit of the case ended them: that

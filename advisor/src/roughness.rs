@@ -28,6 +28,7 @@ use fluidcraft_case::roughness::{
     KS_PLUS_SMOOTH,
 };
 use fluidcraft_case::setup::{Boundary, BoundaryKind, Phases, Setup, Turbulence, WallTreatment};
+use fluidcraft_case::units::written;
 use fluidcraft_case::wind::WindProfile;
 use fluidcraft_case::{Issue, NodePath};
 use serde::{Deserialize, Serialize};
@@ -292,14 +293,15 @@ fn metres(x: f64) -> String {
     if !(x.is_finite() && x > 0.0) {
         return format!("{x} m");
     }
-    let decimals = (2 - x.log10().floor() as i32).max(0) as usize;
-    let s = format!("{x:.decimals$}");
-    let s = if s.contains('.') {
-        s.trim_end_matches('0').trim_end_matches('.').to_string()
-    } else {
-        s
-    };
-    format!("{s} m")
+    written(x, "m", |x| {
+        let decimals = (2 - x.log10().floor() as i32).max(0) as usize;
+        let s = format!("{x:.decimals$}");
+        if s.contains('.') {
+            s.trim_end_matches('0').trim_end_matches('.').to_string()
+        } else {
+            s
+        }
+    })
 }
 
 /// The command that sets a boundary's roughness.

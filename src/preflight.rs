@@ -12,7 +12,8 @@ use crate::geometry::Grid;
 use crate::solver::Collision;
 use crate::tunnel::{grids_of, lattice_speed, level_cells, memory_of, most_across, InitMode, TunnelOpts};
 use fluidcraft_case::regime::{self, Passage};
-use fluidcraft_case::setup::{Continuum, MeshLevel};
+use fluidcraft_case::roughness::length_text;
+use fluidcraft_case::setup::{Continuum, MeshLength, MeshLevel};
 use fluidcraft_case::{Input, Resolved, Source};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -145,9 +146,40 @@ pub fn takes_level(case: &Case) -> bool {
     }
 }
 
-/// The fidelity `case` is set to; `None` when you gave it a grid or a run length of your own, or
+/// Where the size of the cells on the walls is kept in an automated mesh that has one in metres.
+const SURFACE_CELL_SIZE: &str = "controls.surface_size.metres";
+
+/// The cell sizes that a fidelity gives an automated mesh and that somebody gave the one of `case`: what each is called, its
+/// field and the size, m. A share of the base size is none: it goes along with it.
+fn own_sizes(case: &Case) -> Vec<(&'static str, &'static str, f64)> {
+    let Some(MeshKind::Polyhedral { source: PolySource::Automated { base_size, controls, .. } }) = case.active_mesh().map(|m| &m.kind) else { return vec![] };
+    let own = |l: Option<MeshLength>| match l {
+        Some(MeshLength::Metres(m)) => Some(m),
+        _ => None,
+    };
+    let sizes = [
+        ("base size", "base_size", (*base_size > 0.0).then_some(*base_size)),
+        ("surface cell size", SURFACE_CELL_SIZE, own(controls.surface_size)),
+        ("wake cell size", "controls.wake_size.metres", own(controls.wake_size)),
+        ("minimum surface size", "controls.min_surface_size.metres", own(controls.min_surface_size)),
+    ];
+    sizes.into_iter().filter_map(|(name, field, size)| Some((name, field, size?))).collect()
+}
+
+/// The cell size on the walls that somebody gave the automated mesh of `case`: every fidelity has the same one then.
+pub fn own_surface_size(case: &Case) -> Option<f64> {
+    own_sizes(case).into_iter().find(|s| s.1 == SURFACE_CELL_SIZE).map(|s| s.2)
+}
+
+/// The fidelity `case` is set to; `None` when you gave it cell sizes or a run length of your own, or
 /// when it has none to pick ([`takes_level`]).
 pub fn level_of(case: &Case) -> Option<Level> {
+    mesh_level(case).filter(|_| own_sizes(case).is_empty() || crate::wind_site::sized(case))
+}
+
+/// The fidelity that the grid of `case` is made for, also where some of its cells have a size of your own ([`level_of`] has none
+/// then); `None` for a base size of your own, which decides all the others.
+pub fn mesh_level(case: &Case) -> Option<Level> {
     if !takes_level(case) {
         return None;
     }
@@ -170,7 +202,7 @@ pub fn level_of(case: &Case) -> Option<Level> {
 /// Give `case` the grid and run length of `level`, and say what changed, in words. A lattice gets
 /// the level's cells across the part, and the run stops after the level's flow-throughs (the
 /// first flow-through criterion is changed, or one is added). An automated mesh gets the level's
-/// cell sizes (its base size becomes automatic); a steady run then stops when the drag settles
+/// cell sizes (those of your own become automatic); a steady run then stops when the drag settles
 /// as closely as the level asks ([`Level::settles_within`]), or after its most iterations
 /// ([`Level::iterations`]) when a step limit ends it, and one in time after the level's
 /// flow-throughs when flow-throughs do. Fails for a mesh whose cells are given: a block, or a
@@ -178,10 +210,37 @@ pub fn level_of(case: &Case) -> Option<Level> {
 /// study of the wind round buildings ([`crate::wind_site`]) stay sized by the buildings.
 pub fn set_level(case: &mut Case, level: Level) -> Result<String, String> {
     let sized = crate::wind_site::sized(case);
+    let own = own_sizes(case);
     let said = grid_and_length(case, level)?;
-    match sized.then(|| crate::wind_site::resize(case, level)).flatten() {
-        Some(cells) => Ok(format!("{}: {cells} ({})", level.label(), level.purpose())),
-        None => Ok(said),
+    if let Some(cells) = sized.then(|| crate::wind_site::resize(case, level)).flatten() {
+        return Ok(format!("{}: {cells} ({})", level.label(), level.purpose()));
+    }
+    // sizes of your own go back to automatic, with the formulas they follow
+    let mesh = case.solver.mesh.clone();
+    let node = format!("meshes/{mesh}");
+    let own: Vec<String> = own
+        .into_iter()
+        .map(|(name, field, size)| {
+            let by = case.binding(&node, field).map(|b| format!(" (= {})", b.expression)).unwrap_or_default();
+            case.bindings.retain(|b| !b.is_at(&node, field));
+            format!("{name} {}{by}", length_text(size))
+        })
+        .collect();
+    for m in case.meshes.0.iter_mut().filter(|m| m.name == mesh) {
+        if let MeshKind::Polyhedral { source: PolySource::Automated { controls, .. } } = &mut m.kind {
+            for size in [&mut controls.surface_size, &mut controls.wake_size, &mut controls.min_surface_size] {
+                *size = size.filter(|s| matches!(s, MeshLength::PercentOfBase(_)));
+            }
+        }
+    }
+    Ok(if own.is_empty() { said } else { format!("{said}. What was set by hand is automatic again: {}", own.join(", ")) })
+}
+
+/// [`set_level`] for a comparison of two cases: the cell sizes of your own stay, but for the base size.
+pub fn size_for(case: &mut Case, level: Level) -> Result<String, String> {
+    match crate::wind_site::sized(case) {
+        true => set_level(case, level),
+        false => grid_and_length(case, level),
     }
 }
 
@@ -272,14 +331,34 @@ fn settled(report: &str, level: Level) -> StopKind {
 /// Give a steady run the length of `level`. It stops when the case's headline coefficient
 /// ([`Case::headline_report`]) stays within what the level asks: the criterion that watches it
 /// gets the level's tolerance, or one is added. The step limit that alone stops the run, when it
-/// has one, takes the level's iterations. A criterion that is switched off stays off. Returns
-/// when the run stops, in words; `None` when neither of the two does.
+/// has one, takes the level's iterations; of several the lowest, and no other stops it sooner. A
+/// criterion that is switched off stays off. Returns when the run stops, in words; `None` when
+/// neither of the two does.
 fn iterate_for(case: &mut Case, level: Level) -> Option<String> {
     watch_the_answer(case, level);
-    if let Some(c) = case.stopping.0.iter_mut().find(|c| c.logic == Logic::Or && matches!(c.kind, StopKind::Steps { .. })) {
-        c.kind = StopKind::Steps { steps: level.iterations() };
+    let on = case.stopping.iter().any(|c| c.enabled && step_limit_alone(c).is_some());
+    let mut limits: Vec<&mut usize> = vec![];
+    for c in case.stopping.0.iter_mut().filter(|c| c.enabled == on && step_limit_alone(c).is_some()) {
+        if let StopKind::Steps { steps } = &mut c.kind {
+            limits.push(steps);
+        }
+    }
+    limits.sort();
+    if let Some((lowest, others)) = limits.split_first_mut() {
+        **lowest = level.iterations();
+        for steps in others {
+            **steps = (**steps).max(level.iterations());
+        }
     }
     steady_length(case)
+}
+
+/// The steps that criterion `c` alone ends a run after, on or off.
+fn step_limit_alone(c: &StopCriterion) -> Option<usize> {
+    match c.kind {
+        StopKind::Steps { steps } if c.logic == Logic::Or => Some(steps),
+        _ => None,
+    }
 }
 
 /// When a steady run stops, in words: the criterion on the case's headline coefficient and the
@@ -294,10 +373,7 @@ pub(crate) fn steady_length(case: &Case) -> Option<String> {
         }
         _ => None,
     });
-    let most = on().find_map(|c| match c.kind {
-        StopKind::Steps { steps } => Some(format!("after {steps} iterations")),
-        _ => None,
-    });
+    let most = on().filter_map(step_limit_alone).min().map(|steps| format!("after {steps} iterations"));
     match (settles, most) {
         (Some(s), Some(m)) => Some(format!("{s}, at the latest {m}")),
         (None, Some(m)) => Some(format!("stops {m}")),
@@ -454,34 +530,41 @@ pub fn refresh_collision(case: &mut Case, size: Option<[f64; 3]>) {
 /// Keep the physics' turbulence model in step with its choice for a finite-volume run. A
 /// model you picked stays; an automatic one follows the flow regime (laminar, transition model
 /// or fully turbulent, [`fluidcraft_case::regime`]) from the Reynolds number on the part's
-/// length along the flow (the tunnel's x; `size` in metres, `None` while no part is loaded) and
-/// the inlet's turbulence intensity. Physics with a free surface keeps its model: transition
-/// with a free surface is not validated. Does nothing for the lattice Boltzmann solver.
+/// length along the flow (the tunnel's x; `size` in metres, `None` while no part is loaded), the
+/// inlet's turbulence intensity and whether a wall is rough. Physics with a free surface keeps its
+/// model: transition with a free surface is not validated. Does nothing for the lattice Boltzmann
+/// solver.
 pub fn refresh_turbulence(case: &mut Case, size: Option<[f64; 3]>) {
     let nu = case.tunnel.nu;
     let re = size.map(|s| s[0]).filter(|l| *l > 0.0 && nu > 0.0).map(|l| case.tunnel.speed.abs() * l / nu);
-    follow_turbulence(case, |c, tu| c.refresh_turbulence(re, tu));
+    follow_turbulence(case, |c, tu, rough| c.refresh_turbulence(re, tu, rough));
 }
 
 /// [`refresh_turbulence`] for the fluid inside the parts, whose regime follows from `passage`, where
 /// it flows fastest (`None`: nothing says how much of it comes in).
 pub fn refresh_passage_turbulence(case: &mut Case, passage: Option<Passage>) {
-    follow_turbulence(case, |c, _| c.follow_turbulence(Some(regime::passage_turbulence(passage))));
+    follow_turbulence(case, |c, _, _| c.follow_turbulence(Some(regime::passage_turbulence(passage))));
+}
+
+/// [`refresh_turbulence`] where nothing blows, and the fluid rises along parts that make heat with a `rayleigh` number on
+/// their height.
+pub fn refresh_rising_turbulence(case: &mut Case, rayleigh: f64) {
+    follow_turbulence(case, |c, _, _| c.follow_turbulence(Some(regime::rising_turbulence(rayleigh))));
 }
 
 /// Let `refresh` pick the model of each physics it may be picked for, by the turbulence intensity of
-/// its inflow, and the solver follow when one changed.
-fn follow_turbulence(case: &mut Case, refresh: impl Fn(&mut Continuum, f64) -> bool) {
+/// its inflow and whether a wall is rough, and the solver follow when one changed.
+fn follow_turbulence(case: &mut Case, refresh: impl Fn(&mut Continuum, f64, bool) -> bool) {
     if !matches!(case.solver.method, SolverMethod::FvRans { .. }) {
         return;
     }
     let mut changed = false;
     for i in 0..case.setup.physics.0.len() {
         let name = case.setup.physics.0[i].name.clone();
-        let tu = case.setup.inflow_intensity(&name);
+        let (tu, rough) = (case.setup.inflow_intensity(&name), case.setup.rough_walls(&name));
         let c = &mut case.setup.physics.0[i];
         if !c.free_surface() {
-            changed |= refresh(c, tu);
+            changed |= refresh(c, tu, rough);
         }
     }
     if changed {
@@ -1028,6 +1111,71 @@ mod tests {
         let said = set_level(&mut t, Level::Final).unwrap();
         assert!(said.contains("4 flow-throughs") && within(&t).is_empty(), "{said}");
         assert_eq!(flow_throughs_of(&t.stopping), Some(4.0));
+    }
+
+    #[test]
+    fn a_cell_size_of_your_own_is_no_fidelity_and_picking_one_hands_it_back() {
+        use fluidcraft_case::params::Binding;
+        type Size = fn(&mut fluidcraft_case::setup::AutoMeshControls) -> &mut Option<MeshLength>;
+        let node = |c: &Case| format!("meshes/{}", c.solver.mesh);
+        let controls = |c: &mut Case, f: &mut dyn FnMut(&mut fluidcraft_case::setup::AutoMeshControls)| {
+            let i = c.meshes.find(&c.solver.mesh.clone()).unwrap();
+            let MeshKind::Polyhedral { source: PolySource::Automated { controls, .. } } = &mut c.meshes.get_mut(i).unwrap().kind else { panic!("an automated mesh") };
+            f(controls);
+        };
+        let sizes: [(&str, &str, Size); 3] = [
+            ("surface cell size", "surface_size", |c| &mut c.surface_size),
+            ("wake cell size", "wake_size", |c| &mut c.wake_size),
+            ("minimum surface size", "min_surface_size", |c| &mut c.min_surface_size),
+        ];
+        for (name, field, size) in sizes {
+            let mut c = Case::starting(TunnelOpts::default());
+            controls(&mut c, &mut |a| *size(a) = Some(MeshLength::Metres(0.002)));
+            // (with the same cells on the walls at every fidelity, the one it has would be a name only)
+            assert_eq!((level_of(&c), mesh_level(&c)), (None, Some(Level::Standard)), "{name}");
+            assert_eq!(own_surface_size(&c), (field == "surface_size").then_some(0.002));
+            c.bindings.push(Binding { node: node(&c), field: format!("controls.{field}.metres"), expression: "4 mm / 2".into() });
+            let said = set_level(&mut c, Level::Draft).unwrap();
+            assert!(said.ends_with(&format!("What was set by hand is automatic again: {name} 2 mm (= 4 mm / 2)")), "{said}");
+            assert_eq!(level_of(&c), Some(Level::Draft), "{name}");
+            controls(&mut c, &mut |a| assert_eq!(*size(a), None, "{name}"));
+            assert!(c.bindings.is_empty());
+            // a share of the base size goes along with it
+            controls(&mut c, &mut |a| *size(a) = Some(MeshLength::PercentOfBase(5.0)));
+            assert_eq!(level_of(&c), Some(Level::Draft), "{name}");
+            let said = set_level(&mut c, Level::Final).unwrap();
+            assert!(!said.contains("by hand"), "{said}");
+            controls(&mut c, &mut |a| assert_eq!(*size(a), Some(MeshLength::PercentOfBase(5.0)), "{name}"));
+            // two cases that are compared keep theirs
+            controls(&mut c, &mut |a| *size(a) = Some(MeshLength::Metres(0.002)));
+            size_for(&mut c, Level::Standard).unwrap();
+            assert_eq!(mesh_level(&c), Some(Level::Standard));
+            controls(&mut c, &mut |a| assert_eq!(*size(a), Some(MeshLength::Metres(0.002)), "{name}"));
+        }
+    }
+
+    #[test]
+    fn a_level_sets_the_step_limit_that_ends_the_run() {
+        let limit = |steps, enabled| StopCriterion { name: format!("{steps} at most"), enabled, ..StopCriterion::new(StopKind::Steps { steps }) };
+        let of = |c: &Case| c.stopping.iter().filter_map(step_limit_alone).collect::<Vec<_>>();
+        // beside the usual limit, as a case of the start page had: the run ended at 400, whatever was picked and said
+        let mut c = Case::starting(TunnelOpts::default());
+        c.stopping.add(limit(400, true));
+        assert_eq!(of(&c), [STEADY_ITERATION_CAP, 400]);
+        assert!(steady_length(&c).unwrap().ends_with("after 400 iterations"));
+        for (level, steps) in [(Level::Final, STEADY_ITERATION_CAP), (Level::Draft, 500), (Level::Standard, STEADY_ITERATION_CAP)] {
+            let said = set_level(&mut c, level).unwrap();
+            assert!(said.contains(&format!("at the latest after {steps} iterations")), "{said}");
+            assert_eq!(step_limit(&c.stopping, 1.0, 1e9), Some(steps), "{:?}", of(&c));
+        }
+        // of two that are lower, neither ends it sooner; one that is off keeps its number
+        let mut c = Case::starting(TunnelOpts::default());
+        c.stopping.0.retain(|s| step_limit_alone(s).is_none());
+        for l in [limit(300, true), limit(100, false), limit(800, true)] {
+            c.stopping.add(l);
+        }
+        set_level(&mut c, Level::Final).unwrap();
+        assert_eq!(of(&c), [STEADY_ITERATION_CAP, 100, STEADY_ITERATION_CAP]);
     }
 
     #[test]

@@ -11,7 +11,7 @@
 
 use crate::setuptree::SetupNode;
 use crate::tree::NodeId;
-use fluidcraft::case::{Case, Kind, ReportKind};
+use fluidcraft::case::{Case, Kind, Report, ReportKind};
 use fluidcraft_case::scene::PartShape;
 use fluidcraft_case::setup::{surface_matches, DOMAIN_SURFACES};
 
@@ -144,20 +144,53 @@ pub fn of_node(n: &NodeId, case: &Case) -> Highlight {
         NodeId::Setup(SetupNode::Interface(r, x)) => crate::setuptree::interface(s, r, x).map(|i| sides_of(&i.side_a, &i.side_b)),
         NodeId::Displayer(s, i) => crate::tree::field_scene_of(case, s).and_then(|f| f.displayers.get(*i)).map(|d| Highlight::of_surfaces(&d.surface_names().into_iter().map(String::from).collect::<Vec<_>>())),
         NodeId::MeshControl(m, c) => crate::tree::surface_controls_of(case, m).and_then(|cs| cs.iter().find(|x| x.name == *c)).map(|c| Highlight::of_surfaces(&c.surfaces)),
-        NodeId::Obj(Kind::Report, r) => case.reports.by_name(r).filter(|r| !matches!(r.kind, ReportKind::Probe { .. })).map(|r| {
-            // a force or moment on the whole part when it names no surfaces
-            if r.surfaces.is_empty() {
-                Highlight { surfaces: vec!["*".into()], ..Default::default() }
-            } else {
-                Highlight::of_surfaces(&r.surfaces)
-            }
-        }),
+        NodeId::Obj(Kind::Report, r) => case.reports.by_name(r).and_then(|r| of_report(r, case)),
         NodeId::Obj(Kind::DerivedPart, p) => case.derived_parts.by_name(p).map(|p| Highlight { derived: vec![p.name.clone()], ..Default::default() }),
         // a field scene draws a zone by its name
         NodeId::Setup(SetupNode::Zone(_, z)) => fluidcraft_api::scenes::zone_parts(case).into_iter().find(|p| p.name == *z).map(|p| Highlight { derived: vec![p.name], ..Default::default() }),
         _ => None,
     };
     found.unwrap_or_default()
+}
+
+/// What report `r` is taken on: a load's surfaces, or the whole part when it names none; the boundaries, regions and
+/// derived parts of a statistic; the openings a pressure drop is between. None for a number without a place, such as
+/// the count of cells.
+fn of_report(r: &Report, case: &Case) -> Option<Highlight> {
+    let named = |names: &[String]| names.iter().fold(Highlight::default(), |h, n| h.and(of_name(n, case)));
+    Some(match &r.kind {
+        ReportKind::Surface { parts, .. } | ReportKind::Volume { parts, .. } => named(parts),
+        ReportKind::PressureDrop { from, to, .. } => {
+            let (from, to) = case.pressure_drop_sides(from, to);
+            named(&from).and(named(&to))
+        }
+        ReportKind::Probe { at_part, .. } => Highlight { derived: at_part.iter().cloned().collect(), ..Default::default() },
+        // a mean or a maximum of another report: where that one is taken
+        ReportKind::Statistic { of, .. } => {
+            let of = case.reports.by_name(of).filter(|o| !matches!(o.kind, ReportKind::Statistic { .. }))?;
+            return of_report(of, case);
+        }
+        ReportKind::CourantMax | ReportKind::CourantMean | ReportKind::System { .. } | ReportKind::Expression { .. } => return None,
+        _ if r.surfaces.is_empty() => Highlight { surfaces: vec!["*".into()], ..Default::default() },
+        _ => Highlight::of_surfaces(&r.surfaces),
+    })
+}
+
+/// What a name in a report covers: a boundary (by its name, or `<region>/<boundary>`), a derived part or a region, else
+/// surfaces as the mesh names them ("Part/*").
+fn of_name(name: &str, case: &Case) -> Highlight {
+    let regions = &case.setup.regions;
+    let boundaries = regions.iter().flat_map(|r| r.boundaries.iter().filter(|b| b.name == name || format!("{}/{}", r.name, b.name) == name));
+    let surfaces: Vec<String> = boundaries.flat_map(|b| b.surfaces.iter().cloned()).collect();
+    if !surfaces.is_empty() {
+        Highlight::of_surfaces(&surfaces)
+    } else if case.derived_parts.by_name(name).is_some() {
+        Highlight { derived: vec![name.to_string()], ..Default::default() }
+    } else if regions.by_name(name).is_some() {
+        of_node(&NodeId::Setup(SetupNode::Region(name.to_string())), case)
+    } else {
+        Highlight::of_surfaces(&[name.to_string()])
+    }
 }
 
 /// What the mouse is on in the geometry scene.
@@ -175,6 +208,15 @@ pub enum Hit {
 /// domain ("domain/x-").
 pub fn boundary_taking<'a>(case: &'a Case, s: &str) -> Option<(&'a str, &'a fluidcraft_case::setup::Boundary)> {
     case.setup.regions.iter().find_map(|r| r.boundaries.iter().find(|b| b.surfaces.iter().any(|x| x == s)).map(|b| (r.name.as_str(), b)))
+}
+
+/// The surface `hit` is, as the setup names it: a part's ("Hull/deck") or a side of the domain ("domain/x-").
+pub fn surface(hit: &Hit) -> Option<String> {
+    match hit {
+        Hit::Surface(s) => Some(s.clone()),
+        Hit::Side(k) => DOMAIN_SURFACES.get(*k).map(|d| d.to_string()),
+        Hit::Derived(_) => None,
+    }
 }
 
 /// The tree node of the part surface `s` belongs to.
@@ -464,6 +506,7 @@ pub fn derived_shape(shape: &PartShape, k: f64, lo: V3, hi: V3) -> Option<Outlin
 mod tests {
     use super::*;
     use fluidcraft_case::scene::{DerivedPart, Repeat};
+    use serde_json::json;
 
     fn wind_tunnel() -> Case {
         Case::default()
@@ -536,6 +579,25 @@ mod tests {
         case.reports.0.push(fluidcraft::case::Report::new("Drag", ReportKind::Force { direction: [1.0, 0.0, 0.0] }));
         assert!(of_node(&NodeId::obj(Kind::Report, "Drag"), &case).takes("Part/keel"));
         case.derived_parts.0.push(DerivedPart::new("Plane 1", PartShape::Plane { origin: [0.0; 3], normal: [0.0, 0.0, 1.0], repeat: Repeat::Single }));
+        // a flow is through what it names, not the whole part, and a pressure drop between its openings
+        let mut on = |name: &str, kind: serde_json::Value| {
+            let mut of = json!({"name": name});
+            of.as_object_mut().unwrap().extend(kind.as_object().unwrap().clone());
+            case.reports.0.push(serde_json::from_value(of).unwrap());
+            of_node(&NodeId::obj(Kind::Report, name), &case)
+        };
+        let flow = on("Flow", json!({"type": "surface", "statistic": "volume_flow", "parts": ["Part/deck", "Plane 1"]}));
+        assert!(flow.takes("Part/deck") && !flow.takes("Part/keel") && flow.derived == ["Plane 1"], "{flow:?}");
+        let inlet = on("At the inlet", json!({"type": "surface", "statistic": "mass_flow", "parts": ["Inlet"]}));
+        assert!(inlet.side(0, 0) && !inlet.side(0, 1) && inlet.surfaces.is_empty(), "{inlet:?}");
+        let drop = on("Drop", json!({"type": "pressure_drop"}));
+        assert!(drop.side(0, 0) && drop.side(0, 1) && !drop.side(1, 0) && drop.surfaces.is_empty(), "{drop:?}");
+        assert!(on("In all of it", json!({"type": "volume", "statistic": "volume", "parts": ["Tunnel"]})).domain);
+        let mean = on("Mean", json!({"type": "statistic", "of": "Deck drag", "statistic": "mean"}));
+        assert!(mean.takes("Part/deck") && !mean.takes("Part/keel"), "{mean:?}");
+        // a number without a place covers nothing
+        assert!(on("Cells", json!({"type": "system", "quantity": "cell_count"})).is_empty());
+        assert!(on("Twice", json!({"type": "expression", "expression": "2 * ${Drag}"})).is_empty());
         let d = of_node(&NodeId::obj(Kind::DerivedPart, "Plane 1"), &case);
         assert_eq!(d.derived, ["Plane 1"]);
         assert!(d.shows_in_geometry(&case));

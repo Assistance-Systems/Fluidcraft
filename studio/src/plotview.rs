@@ -6,7 +6,7 @@
 
 use eframe::egui;
 use egui::{Color32, RichText};
-use egui_plot::{log_grid_spacer, AxisHints, GridInput, GridMark, HLine, HPlacement, Legend, Line, LineStyle, PlotBounds, PlotPoints, Points};
+use egui_plot::{log_grid_spacer, AxisHints, Corner, GridInput, GridMark, HLine, HPlacement, Legend, Line, LineStyle, PlotBounds, PlotPoints, Points};
 use fluidcraft_case::plotstyle::{colour_hex, Axis, AxisStyle, NumberFormat, PlotStyle, SeriesStyle};
 use fluidcraft_report::model::Plot;
 use fluidcraft_report::plot::{axis_label, drawn, ranges, thin, tick_label, ticks, ticks_along};
@@ -263,7 +263,21 @@ fn draw_curves(ui: &mut egui::Ui, id: &str, plot: &Plot, before: Option<&Plot>, 
         plot_widget = plot_widget.y_grid_spacer(log_grid_spacer(10));
     }
     if !beside && !named_by_its_axis(&label1, &series, !pre.is_empty() || !marks.is_empty()) {
-        plot_widget = plot_widget.legend(Legend::default());
+        // as large a share of the plot as its names need, beside the numbers of the axes
+        let font = egui::TextStyle::Body.resolve(ui.style());
+        let names = series.iter().chain(&pre).map(|(n, ..)| n).chain(marks.iter().map(|(n, _)| n));
+        let sizes: Vec<egui::Vec2> = names.map(|n| ui.fonts_mut(|f| f.layout_no_wrap(n.clone(), font.clone(), Color32::PLACEHOLDER)).size()).collect();
+        let room = (ui.available_size() - egui::vec2(70.0, 40.0)).max(egui::vec2(1.0, 1.0));
+        let wide = sizes.iter().map(|s| s.x).fold(0.0, f32::max) + 40.0;
+        let high = sizes.iter().map(|s| s.y + ui.spacing().item_spacing.y).sum::<f32>() + 16.0;
+        let end = |r: (Option<f64>, Option<f64>), flip: bool| if flip { (r.1, r.0) } else { r };
+        let on = |x: f64, y: f64| Some([share(end((x0, x1), sx.reverse), x)?, share(end((y0, y1), a1.reverse), y)?]);
+        let mut curves: Vec<Vec<[f64; 2]>> = series.iter().chain(&pre).map(|(_, pts, _)| pts.iter().filter_map(|p| on(p[0], p[1])).collect()).collect();
+        curves.extend(marks.iter().filter_map(|(_, y)| Some(vec![on(x0?, *y)?, on(x1?, *y)?])));
+        let key = egui::Id::unique(("plot legend", id));
+        let corner = legend_corner(&curves, [f64::from(wide / room.x), f64::from(high / room.y)], ui.data(|d| d.get_temp(key)));
+        ui.data_mut(|d| d.insert_temp(key, corner));
+        plot_widget = plot_widget.legend(Legend::default().position(corner));
     }
     let shown = plot_widget
         .x_axis_label(axis_label(plot, None))
@@ -320,6 +334,43 @@ fn draw_curves(ui: &mut egui::Ui, id: &str, plot: &Plot, before: Option<&Plot>, 
         });
     ui.data_mut(|d| d.insert_temp(y_key, YRange { set: shown.inner.y_set, manual: shown.inner.manual }));
     shown
+}
+
+/// How far `v` is from the first end of `r` to the other: 0 to 1.
+fn share(r: (Option<f64>, Option<f64>), v: f64) -> Option<f64> {
+    let (a, b) = (r.0?, r.1?);
+    (a != b).then(|| (v - a) / (b - a))
+}
+
+/// The corner for a plot's legend: the usual one, unless curves go under it there and another corner has less of them.
+/// `size` is the legend's, and the curves are in shares of the plot, from the corner where the axes begin. It stays
+/// where it was (`before`) while nothing goes under it, so that it does not jump about while a run goes.
+fn legend_corner(curves: &[Vec<[f64; 2]>], size: [f64; 2], before: Option<Corner>) -> Corner {
+    // how much of the curves lies under a legend there
+    let under = |c: Corner| -> f64 {
+        let far = [matches!(c, Corner::RightTop | Corner::RightBottom), matches!(c, Corner::RightTop | Corner::LeftTop)];
+        let hidden = |p: [f64; 2]| (0..2).all(|a| if far[a] { p[a] > 1.0 - size[a] } else { p[a] < size[a] });
+        let mut length = 0.0;
+        for w in curves.iter().flat_map(|c| c.windows(2)) {
+            let d = [w[1][0] - w[0][0], w[1][1] - w[0][1]];
+            // (a curve of few points goes a long way between two of them)
+            let steps = (0..2).map(|a| (4.0 * d[a].abs() / size[a]).ceil()).fold(1.0, f64::max).min(100.0);
+            let there = (0..=steps as usize).filter(|k| hidden([0, 1].map(|a| w[0][a] + d[a] * *k as f64 / steps))).count();
+            if there > 0 {
+                length += d[0].hypot(d[1]) * there as f64 / (steps + 1.0);
+            }
+        }
+        length
+    };
+    let now = before.unwrap_or(Corner::RightTop);
+    let mut best = (now, under(now));
+    for c in [Corner::RightTop, Corner::LeftTop, Corner::RightBottom, Corner::LeftBottom] {
+        let length = under(c);
+        if length < 0.5 * best.1 {
+            best = (c, length);
+        }
+    }
+    best.0
 }
 
 /// Whether the plot's axis names its one curve and nothing else in it needs a name (`more`: a
@@ -536,6 +587,26 @@ pub fn editing(ctx: &egui::Context) -> bool {
 mod tests {
     use super::*;
     use fluidcraft_report::model::Series;
+
+    /// The legend lies where no curve goes, and keeps its place while that is so.
+    #[test]
+    fn a_legend_lies_beside_the_curves() {
+        let size = [0.2, 0.1];
+        let curve = |y: [f64; 3]| vec![[0.0, y[0]], [0.3, y[1]], [1.0, y[2]]];
+        // two outlets of a pipe: most of the flow goes out of one of them
+        let outlets = [curve([0.65, 0.92, 0.95]), curve([0.35, 0.08, 0.05])];
+        assert_eq!(legend_corner(&outlets, size, None), Corner::LeftTop);
+        // a drag that falls to its answer leaves the usual corner free
+        let drag = [curve([1.0, 0.3, 0.2])];
+        assert_eq!(legend_corner(&drag, size, None), Corner::RightTop);
+        assert_eq!(legend_corner(&drag, size, Some(Corner::LeftBottom)), Corner::LeftBottom, "nothing is under it: it stays");
+        assert_eq!(legend_corner(&drag, size, Some(Corner::LeftTop)), Corner::RightTop, "the curve begins under it");
+        // a line between two points counts all along it, and a plot full of curves keeps the usual corner
+        assert_eq!(legend_corner(&[vec![[0.0, 1.0], [1.0, 1.0]]], size, None), Corner::RightBottom);
+        let full: Vec<_> = (0..=20).map(|k| vec![[0.0, k as f64 / 20.0], [1.0, k as f64 / 20.0]]).collect();
+        assert_eq!(legend_corner(&full, size, None), Corner::RightTop);
+        assert_eq!(legend_corner(&[], size, None), Corner::RightTop);
+    }
 
     /// Every axis has several numbers, at round values with room for them, whatever it goes from and to.
     #[test]

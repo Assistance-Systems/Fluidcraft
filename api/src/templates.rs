@@ -78,6 +78,19 @@ fn import(s: &mut Session, file: &Path, scale: Option<f64>, largest: f64, turn: 
     Ok((name, note))
 }
 
+/// How the part `name` stands where nothing blows.
+pub(crate) fn stands_still(name: &str, (lo, hi): ([f64; 3], [f64; 3])) -> String {
+    let [long, wide, high] = [0, 1, 2].map(|a| crate::changes::with_unit(hi[a] - lo[a], "m"));
+    format!("{name} is {long} along X, {wide} along Y and {high} high, along Z")
+}
+
+/// How the part `name` stands in the stream, "the wind" or "the flow", which runs along +X: whoever sees no picture of the case
+/// finds here that it lies on its side, or meets the flow with its back.
+pub(crate) fn stands(name: &str, (lo, hi): ([f64; 3], [f64; 3]), stream: &str) -> String {
+    let [long, wide, high] = [0, 1, 2].map(|a| crate::changes::with_unit(hi[a] - lo[a], "m"));
+    format!("{name} is {long} along {stream}, {wide} across it and {high} high")
+}
+
 /// The box around the part, m: its lowest and its highest corner.
 fn part_box(s: &Session) -> Result<([f64; 3], [f64; 3]), ApiError> {
     s.part_box().filter(|(lo, hi)| (0..3).all(|a| hi[a] > lo[a])).ok_or_else(|| bad("the part has no volume: it is flat, or its file is empty"))
@@ -115,10 +128,12 @@ fn picture(s: &mut Session, part: &str, field: &str, map: &str, unit: Option<&st
 
 /// One form per template, in the order of `list` (id, description):
 /// `{template, title, purpose, description, inputs: [{name, label, kind, unit, default,
-/// required, help, choices?, empty?, files?, metres_up_to?}]}`. `kind` is `file`, `number`,
-/// `vector` (three numbers), `choice`, `bool` or `text`; `empty` says what leaving an optional input
-/// empty means, `files` which file types a `file` may be (their extensions), and `metres_up_to` the
-/// largest size of an STL file that is taken to be in metres when its unit is guessed.
+/// required, help, choices?, empty?, files?, metres_up_to?, or?, or_words?}]}`. `kind` is `file`,
+/// `number`, `vector` (three numbers), `choice`, `bool` or `text`; `empty` says what leaving an
+/// optional input empty means, `files` which file types a `file` may be (their extensions),
+/// `metres_up_to` the largest size of an STL file that is taken to be in metres when its unit is
+/// guessed, `or` the inputs that may be given instead of this one, each `{name, unit}`: the unit
+/// typed with the number tells them apart; and `or_words` says so in words.
 pub fn forms(list: &[(&str, &str)], schema: &Value) -> Vec<Value> {
     list.iter()
         .map(|(id, what)| {
@@ -157,7 +172,8 @@ fn purpose(what: &str) -> String {
 }
 
 /// The inputs of template `id` in the schema: (name, property schema, required), in the
-/// table's order, then any the table does not know (alphabetical).
+/// table's order, then any the table does not know (alphabetical). Those that another one's box takes
+/// ([`instead`]) have none of their own.
 fn fields(schema: &Value, id: &str) -> Vec<(String, Value, bool)> {
     let defs = schema.get("$defs").cloned().unwrap_or(Value::Null);
     let variants = schema.get("oneOf").and_then(Value::as_array).cloned().unwrap_or_default();
@@ -167,7 +183,8 @@ fn fields(schema: &Value, id: &str) -> Vec<(String, Value, bool)> {
     collect(v, &defs, &mut props, &mut required, 0);
     props.remove("template");
     let mut names: Vec<String> = order(id).iter().map(|s| s.to_string()).filter(|n| props.contains_key(n)).collect();
-    names.extend(props.keys().filter(|k| !order(id).contains(&k.as_str())).cloned());
+    let taken = |k: &str| order(id).iter().any(|n| *n == k || instead(id, n).iter().any(|i| i.0 == k));
+    names.extend(props.keys().filter(|k| !taken(k)).cloned());
     names.into_iter().map(|n| (n.clone(), props[&n].clone(), required.contains(&n))).collect()
 }
 
@@ -238,7 +255,19 @@ fn input(template: &str, name: &str, prop: &Value, required: bool) -> Value {
             i[k] = v;
         }
     }
+    let or: Vec<Value> = instead(template, name).iter().map(|(name, unit)| json!({"name": name, "unit": unit})).collect();
+    if !or.is_empty() {
+        i["or"] = or.into();
+    }
     i
+}
+
+/// The inputs that may be given instead of input `name`, with their units.
+fn instead(template: &str, name: &str) -> &'static [(&'static str, &'static str)] {
+    match (template, name) {
+        ("internal_flow", "speed") => &[("flow", "m³/s"), ("mass_flow", "kg/s")],
+        _ => &[],
+    }
 }
 
 /// The order inputs are asked in.
@@ -285,7 +314,8 @@ fn look(template: &str, name: &str) -> Value {
             "label": "Velocity",
             "unit": "m/s",
             "default": fluidcraft::model::InternalFlow::SPEED,
-            "help": "How fast the fluid comes in at the inlet: the first opening from low to high x. To make another opening the inlet, change its Type once the case is made."
+            "or_words": "or a flow: 120 L/min, 2 kg/s",
+            "help": "How fast the fluid comes in at the inlet, or how much of it: type 120 L/min, 7 m³/h or 2 kg/s when you know the flow. The inlet is the first opening from low to high x. To make another opening the inlet, change its Type once the case is made."
         }),
         ("internal_flow", "fluid") => {
             let choices = ["Water", "Sea water", "Air"].map(|m| json!({"label": m, "value": m}));
@@ -332,7 +362,9 @@ fn look(template: &str, name: &str) -> Value {
             let choices = ["Air", "Water", "Sea water"].map(|m| json!({"label": m, "value": m}));
             json!({"label": "Fluid", "kind": "choice", "choices": choices, "default": "Air", "help": "What flows past the part and carries the heat away."})
         }
-        ("hot_part", "speed") => json!({"label": "Velocity", "unit": "m/s", "default": HotPart::SPEED, "help": "How fast the air or water comes, before it meets the part."}),
+        ("hot_part", "speed") => {
+            json!({"label": "Velocity", "unit": "m/s", "default": HotPart::SPEED, "help": "How fast the air or water comes, before it meets the part. Give 0 where nothing blows: the part's own warmth then sets it in motion."})
+        }
         ("hot_part", "temperature") => {
             json!({"label": "Temperature", "unit": "°C", "default": HotPart::TEMPERATURE, "help": "The temperature of the air or water before it meets the part."})
         }

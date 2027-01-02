@@ -113,7 +113,7 @@ impl Contact {
     }
 
     /// The pairs as (face of the first solid, face of the second, conductance W/K).
-    fn pairs(&self) -> impl Iterator<Item = (usize, usize, f64)> + '_ {
+    pub(super) fn pairs(&self) -> impl Iterator<Item = (usize, usize, f64)> + '_ {
         self.overlap
             .pairs
             .iter()

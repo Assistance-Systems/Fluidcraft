@@ -544,6 +544,79 @@ fn the_rim_of_a_sheet_thinner_than_its_cells_is_not_drawn_in() {
     }
 }
 
+/// A sheet thinner than its cells and a bar one cell wide keep their edges. The two round a sheet are nearer to each other
+/// than its wall points, so a point on one of them kept those across the rim off the other. And a wall face between two edges
+/// lost points of one of them for having more than two on "an edge". That left bites up to a cell deep in the rim: beside
+/// finer cells, at one corner in four, and wherever the sheet stands askew. Round four of them in a road sign 4 mm thick the
+/// flow reached a million metres a second in 33 iterations.
+#[test]
+fn a_sheet_and_a_slender_bar_keep_their_edges() {
+    let sides = ["ZMin", "ZMax", "YMin", "YMax", "XMin", "XMax"];
+    let mut wrong = Vec::new();
+    // How thick and wide it is in cells of 40 mm, whether its sides have names, how it is turned about z and about y, whether
+    // the cells in the middle are 20 mm, and how far from its edges the wall is on average, mm: at most, and before.
+    for (thick, wide, named, turn, lean, fine, most, was) in [
+        (0.004, 0.6, false, 0.0, 0.0, false, 1e-6, 0.79),
+        (0.004, 0.6, false, 0.0, 0.0, true, 1e-6, 0.81),
+        (0.004, 0.6, true, 0.0, 0.0, true, 1e-6, 0.004),
+        (0.012, 0.6, false, 0.0, 0.0, true, 1e-6, 0.98),
+        (0.05, 0.6, false, 0.0, 0.0, false, 0.2, 4.06),
+        (0.004, 0.6, false, 10.0, 0.0, true, 0.6, 2.46),
+        (0.004, 0.6, false, 0.0, 10.0, false, 0.1, 1.7),
+        (0.012, 0.6, false, 0.0, 45.0, false, 1.4, 4.54),
+        (0.018, 0.6, false, 20.0, 30.0, true, 2.8, 4.4),
+        (0.05, 0.05, false, 0.0, 0.0, false, 1e-6, 2.0),
+        (0.05, 0.05, false, 3.0, 0.0, false, 0.3, 2.65),
+        (0.07, 0.07, false, 10.0, 0.0, false, 1.3, 5.14),
+    ] {
+        let (lo, hi) = ([-0.5 * thick, -0.6, -0.5 * wide], [0.5 * thick, 0.6, 0.5 * wide]);
+        let ((s, c), (t, u)) = (f64::to_radians(turn).sin_cos(), f64::to_radians(lean).sin_cos());
+        let at = |p: V3| -> V3 {
+            let q = [c * p[0] - s * p[1], s * p[0] + c * p[1], p[2]];
+            [u * q[0] + t * q[2] + 0.06, q[1], -t * q[0] + u * q[2] + 2.3]
+        };
+        let part: Vec<[V3; 3]> = cuboid(lo, hi).iter().map(|t| t.map(at)).collect();
+        let parts: Vec<(&str, &[[V3; 3]])> = if named { sides.into_iter().zip(part.chunks(2)).collect() } else { vec![("part", &part)] };
+        let mut spec = OctreeSpec::new([-0.9628, -1.28, 1.28], [0.9572, 1.28, 3.2], 0.32);
+        for (name, tris) in &parts {
+            spec.surfaces.push(Surface { name: name.to_string(), triangles: tris.to_vec(), size: Some(0.04), remove_inside: true });
+        }
+        spec.joined.push((0..parts.len()).collect());
+        if fine {
+            spec.boxes.push(RefinementBox { min: [-0.3, -0.2, 1.9], max: [0.4, 0.2, 2.8], size: 0.02 });
+        }
+        let m = generate_wall_resolved(&spec, &Progress::NONE).unwrap().0.mesh;
+        let names: Vec<String> = parts.iter().map(|(name, _)| name.to_string()).collect();
+        let mut m = part_sides(&m, &names).unwrap().unwrap_or(m);
+        snap_relaxed(&mut m, &parts, 3, 60, &Progress::NONE).unwrap();
+        assert!(fluidcraft_mesh::quality::check(&m).ok());
+        let wall: Vec<[V3; 3]> = names
+            .iter()
+            .filter_map(|name| m.patch(name))
+            .flat_map(|patch| patch.faces())
+            .flat_map(|f| {
+                let pts: Vec<V3> = m.face(f).iter().map(|&p| m.points()[p]).collect();
+                let middle = m.face_centres()[f];
+                (0..pts.len()).map(|i| [middle, pts[i], pts[(i + 1) % pts.len()]]).collect::<Vec<_>>()
+            })
+            .collect();
+        // places all along the four long edges, and the four across them
+        let along = |a: f64, b: f64, n: usize| (0..=n).map(move |i| a + (b - a) * i as f64 / n as f64);
+        let mut places: Vec<V3> = Vec::new();
+        for x in [lo[0], hi[0]] {
+            places.extend([lo[2], hi[2]].iter().flat_map(|&z| along(lo[1], hi[1], 150).map(move |y| [x, y, z])));
+            places.extend([lo[1], hi[1]].iter().flat_map(|&y| along(lo[2], hi[2], 75).map(move |z| [x, y, z])));
+        }
+        let off: Vec<f64> = places.iter().map(|&p| 1e3 * distance(at(p), &wall)).collect();
+        let (mean, worst) = (off.iter().sum::<f64>() / off.len() as f64, off.iter().fold(0.0, |a: f64, b| a.max(*b)));
+        println!("{} by {} mm, turned {turn}, leaning {lean}, named {named}, finer {fine}: {mean:.3} mm off its edges, {worst:.1} at most (was {was})", 1e3 * thick, 1e3 * wide);
+        if mean > most {
+            wrong.push((thick, wide, turn, lean, mean));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:?}");
+}
+
 /// Where a part runs out thin, like the tail of a wing, the last wall faces of its two sides are about as long as each
 /// other, and each lies on its own side. The steps the mesh starts from end at other places on the two sides, and the
 /// strip left over on one of them stayed as it was: a tenth as long as the face it met. The wall layers there leaned by

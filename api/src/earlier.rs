@@ -6,6 +6,7 @@
 
 use std::path::Path;
 
+use fluidcraft::case::Case;
 use fluidcraft::tunnel::Sample;
 use fluidcraft_case::results::RunWriter;
 
@@ -82,5 +83,28 @@ impl Session {
         let as_it_was = changed.iter().all(|c| c.bears == Bears::Length);
         let ended = runs::ended_by(m, &st.case, &self.case).filter(|_| as_it_was).map(|by| (m.steps as usize, by));
         Some(Earlier { whole: as_it_was && (m.resumed_from.is_none() || m.whole), ended, samples: st.samples, residuals: st.residuals })
+    }
+
+    /// Why the session's case cannot go on from the restart file `file`: it has another mesh than the run that saved it. In
+    /// words, with what was changed since and how to get that run's set-up back. None where the two have the same mesh, and
+    /// where that cannot be told, as for a file that is in no run's folder: the run finds out.
+    pub(crate) fn meshed_otherwise(&self, file: &Path) -> Option<String> {
+        let mut st = StoredRun::load(fluidcraft_case::restart::run_of(file)?).ok()?;
+        runs::move_with_the_case(self, &mut st);
+        let changed = runs::changed((&st.case, &Files::of(&st.manifest)), (&self.case, &self.files()), &[]);
+        let told: Vec<String> = changed.iter().filter(|c| !c.how()).map(Changed::text).collect();
+        let mesh = |c: &Case| Some(crate::mesh::recipe(c, &c.solver.mesh, None).ok()?.inputs());
+        if told.is_empty() || mesh(&st.case)? == mesh(&self.case)? {
+            return None;
+        }
+        let run = st.manifest.run;
+        // (a file of another case's run has a set-up that the case's own runs do not hold)
+        let own = self.latest_restart(Some(run)).is_ok_and(|(_, info, _)| info.path.parent() == file.parent());
+        let back = format!("To go on with it, give the case its set-up back: version.restore {{\"name\": \"run {run}\"}}, or Use its set-up in Studio's table of runs. ");
+        Some(format!(
+            "run {run} had another mesh than the case has now, and its flow does not fit there. Changed since: {}. {}With the case as it is now, start a new run (run.start)",
+            told.join("; "),
+            if own { &back } else { "" }
+        ))
     }
 }

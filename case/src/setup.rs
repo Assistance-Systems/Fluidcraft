@@ -14,8 +14,10 @@
 
 use crate::issue::{Issue, NodePath};
 use crate::objects::{named, Named, ObjectList};
+use crate::outlet::Backflow;
 use crate::provenance::Provenance;
 use crate::resolved::{Input, Resolved};
+use crate::units::In;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::path::PathBuf;
@@ -1219,10 +1221,11 @@ impl Continuum {
     /// Bring the turbulence model in step with its choice. A locked choice (yours) is the model;
     /// an automatic one follows the flow regime for the Reynolds number `re` (U L / ν on the
     /// body's length along the flow; `None` while it is not known) and the inflow's turbulence
-    /// `intensity`. A file from before the automatic choice keeps a model you picked, and lets
-    /// FluidCraft choose when it has the default (k-ω SST). Returns true when the model changed.
-    pub fn refresh_turbulence(&mut self, re: Option<f64>, intensity: f64) -> bool {
-        self.follow_turbulence(re.filter(|r| r.is_finite() && *r > 0.0).map(|re| crate::regime::auto_turbulence(re, intensity)))
+    /// `intensity`, and whether a wall in it is `rough`. A file from before the automatic choice keeps
+    /// a model you picked, and lets FluidCraft choose when it has the default (k-ω SST). Returns true
+    /// when the model changed.
+    pub fn refresh_turbulence(&mut self, re: Option<f64>, intensity: f64, rough: bool) -> bool {
+        self.follow_turbulence(re.filter(|r| r.is_finite() && *r > 0.0).map(|re| crate::regime::auto_turbulence(re, intensity, rough)))
     }
 
     /// [`Continuum::refresh_turbulence`] with the automatic choice made (`None`: it cannot be made
@@ -1324,7 +1327,7 @@ impl Continuum {
             self.energy = Some(Energy::at(Energy::STANDARD_TEMPERATURE));
             c.push(Change {
                 field: "energy".into(),
-                value: format!("on, {} K", Energy::STANDARD_TEMPERATURE),
+                value: format!("on, {}", In(Energy::STANDARD_TEMPERATURE, "K")),
                 reason: "the density of an ideal gas follows its temperature, so the run solves for it".into(),
             });
         }
@@ -1332,7 +1335,7 @@ impl Continuum {
             self.energy = Some(Energy::at(Energy::STANDARD_TEMPERATURE));
             c.push(Change {
                 field: "energy".into(),
-                value: format!("on, {} K", Energy::STANDARD_TEMPERATURE),
+                value: format!("on, {}", In(Energy::STANDARD_TEMPERATURE, "K")),
                 reason: "the density polynomial follows the temperature, so the run solves for it".into(),
             });
         }
@@ -1570,6 +1573,20 @@ impl BoundaryKind {
         BoundaryKind::Inlet { speed, direction, given: InletGiven::SpeedAndDirection }
     }
 
+    /// Whether what comes in here has a turbulence that can be given ([`Boundary::turbulence`]).
+    pub fn brings_turbulence(&self) -> bool {
+        use BoundaryKind::*;
+        matches!(self, Inlet { .. } | MassFlowInlet { .. } | VolumeFlowInlet { .. } | TotalPressureInlet { .. } | FreeStream { .. })
+    }
+
+    /// The speed (m/s) of a velocity inlet. What comes in elsewhere has one that the run finds.
+    fn inlet_speed(&self) -> Option<f64> {
+        match *self {
+            BoundaryKind::Inlet { speed, .. } => Some(speed),
+            _ => None,
+        }
+    }
+
     /// The type of boundary it is.
     pub fn type_of(&self) -> BoundaryType {
         match self {
@@ -1598,6 +1615,18 @@ impl BoundaryKind {
                 | BoundaryKind::TotalPressureInlet { .. }
                 | BoundaryKind::FreeStream { .. }
         )
+    }
+
+    /// Whether fluid at rest stands outside it, and comes in as the flow draws it in: a total pressure of 0 Pa, which is what
+    /// the sides of a box in still air have for the finite volumes ([`Region::open`]). No wind blows through it.
+    pub fn draws_from_rest(&self) -> bool {
+        matches!(self, BoundaryKind::TotalPressureInlet { total_pressure, .. } if *total_pressure == 0.0)
+    }
+
+    /// Whether what gets too much for the region finds a way out here, as hot gas that expands does: an outlet, or a side that is open
+    /// to fluid at rest.
+    pub fn lets_out(&self) -> bool {
+        matches!(self, BoundaryKind::Outlet { .. }) || self.draws_from_rest()
     }
 
     /// Whether it has values of its own (a speed, a pressure, a level), which a boundary keeps
@@ -1713,14 +1742,55 @@ pub fn direction_words(d: [f64; 3]) -> String {
 /// An inlet's velocity in words: "40 m/s along +X", "40 m/s normal to the boundary".
 fn inlet_words(speed: f64, direction: [f64; 3], given: InletGiven) -> String {
     match given {
-        InletGiven::Normal => format!("{speed} m/s normal to the boundary"),
-        _ => format!("{speed} m/s along {}", direction_words(direction)),
+        InletGiven::Normal => format!("{} normal to the boundary", In(speed, "m/s")),
+        _ => format!("{} along {}", In(speed, "m/s"), direction_words(direction)),
     }
 }
 
 fn upper_first(t: &str) -> String {
     let mut c = t.chars();
     c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default()
+}
+
+/// What comes in through the openings of an inlet, in each of the ways that an inlet can give it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Inflow {
+    /// The area of the openings, m².
+    pub area: f64,
+    /// The mean speed straight into them, m/s.
+    pub speed: f64,
+    /// m³/s.
+    pub volume: f64,
+    /// kg/s.
+    pub mass: f64,
+}
+
+impl Inflow {
+    /// The inlet of type `ty` that brings this flow, with the name of its number and the number in words; what else
+    /// `before` says, the values the inlet last had as that type, stays. None for a type that does not say how much comes
+    /// in, and where `before` brings as much.
+    fn said_as(self, ty: BoundaryType, before: Option<&BoundaryKind>) -> Option<(BoundaryKind, &'static str, String)> {
+        let mut kind = match (before, ty) {
+            (Some(k), _) => k.clone(),
+            (None, BoundaryType::Inlet) => BoundaryKind::Inlet { speed: f64::NAN, direction: [1.0, 0.0, 0.0], given: InletGiven::Normal },
+            (None, BoundaryType::MassFlowInlet) => BoundaryKind::MassFlowInlet { mass_flow_rate: f64::NAN, direction: None },
+            (None, BoundaryType::VolumeFlowInlet) => BoundaryKind::VolumeFlowInlet { volume_flow_rate: f64::NAN, direction: None },
+            _ => return None,
+        };
+        let (number, now, name, unit) = match &mut kind {
+            BoundaryKind::Inlet { speed, .. } => (speed, self.speed, "Inlet velocity", "m/s"),
+            BoundaryKind::MassFlowInlet { mass_flow_rate, .. } => (mass_flow_rate, self.mass, "Mass flow rate", "kg/s"),
+            BoundaryKind::VolumeFlowInlet { volume_flow_rate, .. } => (volume_flow_rate, self.volume, "Volume flow rate", "m\u{b3}/s"),
+            _ => return None,
+        };
+        if (*number - now).abs() <= 1e-3 * now.abs() {
+            return None;
+        }
+        // (four digits: nobody gives a flow more closely)
+        *number = format!("{now:.3e}").parse().unwrap_or(now);
+        let words = In(*number, unit).to_string();
+        Some((kind, name, words))
+    }
 }
 
 /// How a velocity inlet's velocity is given ("Velocity specification").
@@ -1856,8 +1926,9 @@ impl InletTurbulence {
     pub const INTENSITY: f64 = 0.01;
     pub const VISCOSITY_RATIO: f64 = 10.0;
 
-    /// Automatic values for an inlet at `speed` (m/s) into a fluid of kinematic viscosity `nu`.
-    pub fn auto(speed: f64, nu: f64) -> InletTurbulence {
+    /// Automatic values for an inlet at `speed` (m/s, None: known once the run is under way) into a
+    /// fluid of kinematic viscosity `nu`.
+    pub fn auto(speed: impl Into<Option<f64>>, nu: f64) -> InletTurbulence {
         let mut t = InletTurbulence {
             specification: TurbulenceSpec::ViscosityRatio,
             intensity: Resolved::default(),
@@ -1875,8 +1946,10 @@ impl InletTurbulence {
     }
 
     /// Recompute the automatic values after the inlet speed, the fluid or a locked value
-    /// changed.
-    pub fn refresh(&mut self, speed: f64, nu: f64) {
+    /// changed. An inlet with a flow rate or a total pressure has no speed of its own, and a free
+    /// stream has a Mach number (`None`): what the other two numbers imply is 0 there, as the run
+    /// finds it.
+    pub fn refresh(&mut self, speed: impl Into<Option<f64>>, nu: f64) {
         match (self.viscosity_ratio.locked, self.length_scale.locked) {
             (true, false) => self.specification = TurbulenceSpec::ViscosityRatio,
             (false, true) => self.specification = TurbulenceSpec::LengthScale,
@@ -1884,6 +1957,28 @@ impl InletTurbulence {
         }
         let i = Self::INTENSITY;
         self.intensity.refresh(Resolved::auto(i, "inlet.intensity", "1 %: a quiet wind tunnel or towing tank", vec![]));
+        let Some(speed) = speed.into() else {
+            if !self.length_scale.locked {
+                self.specification = TurbulenceSpec::ViscosityRatio;
+            }
+            let given = self.specification == TurbulenceSpec::LengthScale;
+            self.viscosity_ratio.refresh(match given {
+                true => Resolved::auto(
+                    0.0,
+                    "inlet.viscosity_ratio",
+                    "implied by the length scale and the speed the flow comes in at, which the run finds: ν_t/ν = C_μ^¼ √k ℓ / ν, k = 3/2 (I U)²",
+                    vec![],
+                ),
+                false => Resolved::auto(Self::VISCOSITY_RATIO, "inlet.viscosity_ratio", "10: a common inflow value", vec![]),
+            });
+            self.length_scale.refresh(Resolved::auto(
+                0.0,
+                "inlet.length_scale",
+                "implied by the viscosity ratio and the speed the flow comes in at, which the run finds: ℓ = (ν_t/ν) ν / (C_μ^¼ √k), k = 3/2 (I U)²",
+                vec![],
+            ));
+            return;
+        };
         let k = self.k(speed);
         let sk = k.sqrt();
         let speed_in = Input::new("inlet speed U", format!("{speed} m/s"));
@@ -2155,6 +2250,17 @@ impl Boundary {
     /// The values it last had as type `ty` ([`Boundary::earlier`]).
     pub fn earlier_kind(&self, ty: BoundaryType) -> Option<&BoundaryKind> {
         self.earlier.iter().find(|k| k.type_of() == ty)
+    }
+
+    /// Whether the boundary, were it of kind `kind`, brings what one number says: a flow rate, or a speed straight into
+    /// its openings that is alike all over them. Not where the liquid comes in below a water level.
+    pub fn brings_one_flow(&self, kind: &BoundaryKind) -> bool {
+        let one_speed = || self.profile.is_none() && self.wind.is_none() && self.tables.speed.is_none() && self.functions.iter().all(|f| f.field != "speed");
+        match kind {
+            BoundaryKind::Inlet { given, .. } => self.water_level.is_none() && (self.mass_flow.is_some() || *given == InletGiven::Normal && one_speed()),
+            BoundaryKind::MassFlowInlet { .. } | BoundaryKind::VolumeFlowInlet { .. } => true,
+            _ => false,
+        }
     }
 
     /// The unit direction an inlet's flow comes in along on `surface`: the direction given, or
@@ -2503,17 +2609,19 @@ struct DomainIn {
     #[serde(default)]
     unit: DomainUnit,
     automatic: Option<bool>,
-    #[serde(default)]
-    fluid: FluidSide,
+    fluid: Option<FluidSide>,
 }
 
 impl<'de> Deserialize<'de> for Domain {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Domain, D::Error> {
         let f = DomainIn::deserialize(d)?;
-        if f.fluid == FluidSide::Inside {
+        if f.fluid == Some(FluidSide::Inside) {
             return Ok(Domain::inside());
         }
-        if f.automatic == Some(true) {
+        let lengths = [f.x_min, f.x_max, f.y_min, f.y_max, f.z_min, f.z_max, f.upstream, f.downstream, f.sides, f.above, f.below];
+        // "around" with nothing else is the way back from "inside"
+        let back = f.fluid.is_some() && lengths.iter().all(Option::is_none);
+        if f.automatic.unwrap_or(back) {
             // an automatic domain keeps nothing of its lengths but the floor at the parts
             return Ok(if f.z_min == Some(0.0) { Domain::automatic_on_ground() } else { Domain::automatic() });
         }
@@ -3637,6 +3745,116 @@ impl Region {
         self.boundaries.iter().find(|b| b.name == surface || b.surfaces.iter().any(|s| s == surface))
     }
 
+    /// The boundary that `surface` of boundary `name` has when it is to be of type `to`: that one where it covers no other
+    /// surface or is of that type already, else a new one beside it with the same settings, named after the surface. With it
+    /// what was done, where it was split off.
+    fn boundary_of_its_own(&mut self, name: &str, surface: &str, to: BoundaryType) -> Result<(String, Option<Change>), String> {
+        let list = |all: &[String]| all.iter().map(|s| surface_label(s)).collect::<Vec<_>>().join(", ");
+        let i = self.boundaries.find(name).ok_or_else(|| format!("no boundary named \"{name}\""))?;
+        let b = &mut self.boundaries.0[i];
+        let k = b.surfaces.iter().position(|s| s == surface).ok_or_else(|| match b.surfaces.as_slice() {
+            [] => format!("boundary \"{name}\" does not cover \"{surface}\": it covers no surface"),
+            all => format!("boundary \"{name}\" does not cover \"{surface}\": it covers {}", all.join(", ")),
+        })?;
+        if b.surfaces.len() == 1 || b.kind.type_of() == to {
+            return Ok((name.into(), None));
+        }
+        let mut own = Boundary { surfaces: vec![b.surfaces.remove(k)], ..b.clone() };
+        // both are changed by you now: the template that made the one keeps its hands off them
+        b.provenance.touch();
+        own.provenance.touch();
+        let left = list(&b.surfaces);
+        let label = surface_label(surface);
+        own.name = match (surface.starts_with("domain/"), self.boundaries.find(&label)) {
+            (true, _) => self.boundaries.unique_name(&format!("{name} {label}")),
+            (false, None) => label.clone(),
+            // (two parts may each have an "Opening 1")
+            (false, Some(_)) => self.boundaries.unique_name(&surface.replace('/', " ")),
+        };
+        let made = own.name.clone();
+        self.boundaries.0.insert(i + 1, own);
+        Ok((made.clone(), Some(Change { field: "Boundary".into(), value: made, reason: format!("{label} has a boundary of its own now, and \"{name}\" keeps {left}") })))
+    }
+
+    /// What the sides of the box that [`Region::open`] opened are called, with its floor, and its top.
+    pub const OPEN_SIDES: &'static str = "Open sides";
+    pub const OPEN_TOP: &'static str = "Open top";
+
+    /// Open the box around the parts to fluid at rest, where gravity is `g`: a total pressure of zero on its sides and its floor,
+    /// and a top that lets out what rises. A ground or another wall that is no slip wall stays, and so do symmetry planes, sides
+    /// that are joined to another, and those of `except`. A top that is the only side to open lets fluid in from rest as well, and
+    /// with `from_above` it is one of the sides: what sinks draws fluid down after it. What was done: nothing where all of them are
+    /// open like that already.
+    ///
+    /// Outlets all round would not do. What comes back in through one gets its speed for nothing, so that an even stream of any
+    /// speed through the box is as good an answer as none, and one grows by itself and takes the heat away: a plate of 10 W got to
+    /// 24 to 52 °C, by the size of the box, which a total pressure and a top that lets nothing back in leave at 57 °C in all of them.
+    fn open(&mut self, g: [f64; 3], except: &[String], from_above: bool) -> Result<Vec<Change>, String> {
+        let name = &self.name;
+        if self.domain.is_inside() {
+            return Err(format!("the fluid of region \"{name}\" is inside the parts: there is no box around them to open"));
+        }
+        let has = |b: &Boundary, side: &str| b.surfaces.iter().any(|s| s == side);
+        let open = self.sides_to_open(except);
+        // the side that gravity points away from most
+        let a = (1..3).fold(0, |a, b| if g[b].abs() > g[a].abs() { b } else { a });
+        let top = DOMAIN_SURFACES[2 * a + usize::from(g[a] < 0.0)];
+        let (above, round): (Vec<&str>, Vec<&str>) = open.iter().copied().partition(|d| *d == top && !from_above);
+        if open.is_empty() {
+            return Err(format!("region \"{name}\" has no side to open: they are walls, symmetry planes or joined to another side. Give one another type first (boundary.type)"));
+        }
+        let of = |d: &str| self.boundaries.iter().find(|b| has(b, d));
+        let lets_out = |b: &Boundary| b.kind == BoundaryKind::Outlet { pressure: 0.0 } && b.backflow == Backflow::Prevent;
+        let alone = round.is_empty();
+        if round.iter().all(|d| of(d).is_some_and(|b| b.kind.draws_from_rest())) && above.iter().all(|d| of(d).is_some_and(|b| if alone { b.kind.draws_from_rest() } else { lets_out(b) })) {
+            return Ok(vec![]);
+        }
+
+        // the new ones stand where the first of those that had the sides stood
+        let at = self.boundaries.iter().position(|b| open.iter().any(|d| has(b, d))).unwrap_or(0);
+        self.boundaries.0.retain_mut(|b| {
+            let had = b.surfaces.len();
+            b.surfaces.retain(|s| !open.contains(&s.as_str()));
+            if b.surfaces.len() < had {
+                b.provenance.touch();
+            }
+            had == 0 || !b.surfaces.is_empty()
+        });
+        let mut add = |k: usize, name: &str, sides: &[&str], kind: BoundaryKind, backflow: Backflow, why: &str| {
+            let name = self.boundaries.unique_name(name);
+            let surfaces: Vec<String> = sides.iter().map(|s| s.to_string()).collect();
+            let told = surfaces.iter().map(|s| surface_label(s)).collect::<Vec<_>>().join(", ");
+            self.boundaries.0.insert(at + k, Boundary { surfaces, kind, backflow, ..Boundary::default_wall(&name) });
+            Change { field: "Boundary".into(), value: name, reason: format!("{told}: {why}") }
+        };
+        let rest = BoundaryKind::TotalPressureInlet { total_pressure: 0.0, direction: None, temperature: None };
+        if alone {
+            return Ok(vec![add(0, Region::OPEN_TOP, &above, rest, Backflow::Normal, "what rises leaves, and what comes in comes from rest")]);
+        }
+        let mut done = vec![add(0, Region::OPEN_SIDES, &round, rest, Backflow::Normal, "what comes in comes from rest")];
+        if !above.is_empty() {
+            done.push(add(1, Region::OPEN_TOP, &above, BoundaryKind::Outlet { pressure: 0.0 }, Backflow::Prevent, "what rises leaves, and nothing comes back in"));
+        }
+        Ok(done)
+    }
+
+    /// The sides of the box around the parts that [`Region::open`] opens.
+    fn sides_to_open(&self, except: &[String]) -> Vec<&'static str> {
+        let has = |b: &Boundary, side: &str| b.surfaces.iter().any(|s| s == side);
+        // (one wall all round is no ground: it is what a new region starts with)
+        let stays = |b: &Boundary| match b.kind {
+            BoundaryKind::Wall { slip } => !slip && !DOMAIN_SURFACES.iter().all(|d| has(b, d)),
+            _ => b.kind == BoundaryKind::Symmetry,
+        };
+        let kept = |d: &str| except.iter().any(|s| s == d) || self.joins(d) || self.boundaries.iter().any(|b| stays(b) && has(b, d));
+        DOMAIN_SURFACES.into_iter().filter(|d| !kept(d)).collect()
+    }
+
+    /// Whether the box around the parts has a side that can open to the surroundings, besides those of `except`.
+    pub fn has_sides_to_open(&self, except: &[String]) -> bool {
+        !self.domain.is_inside() && !self.sides_to_open(except).is_empty()
+    }
+
     /// Whether mesh surface `surface` is a side of a periodic pair or a mesh interface, which
     /// join it to another surface instead of a boundary.
     pub fn joins(&self, surface: &str) -> bool {
@@ -4364,7 +4582,18 @@ impl Setup {
     /// boundary covers is turned to come in normal to it. An outlet starts at 0 Pa, a calm sea at
     /// the physics' water level, a free stream at the region's free stream (else Mach 2 in
     /// standard air).
-    pub fn starting_kind(&self, region: &str, boundary: Option<&str>, ty: BoundaryType, case_speed: Option<f64>) -> Result<(BoundaryKind, Option<Change>), String> {
+    ///
+    /// An inlet that is to give its flow another way, as a speed, a volume or a mass, brings as much as it does now where
+    /// that is known (`brings`): it takes the values it last had as that type when they do, and else another number. Where
+    /// it is not known, a flow rate starts at a number of no meaning.
+    pub fn starting_kind(
+        &self,
+        region: &str,
+        boundary: Option<&str>,
+        ty: BoundaryType,
+        case_speed: Option<f64>,
+        brings: Option<Inflow>,
+    ) -> Result<(BoundaryKind, Option<Change>), String> {
         let r = self.regions.by_name(region).ok_or_else(|| format!("no region named \"{region}\""))?;
         let b = match boundary {
             Some(n) => Some(r.boundaries.by_name(n).ok_or_else(|| format!("no boundary named \"{n}\""))?),
@@ -4372,16 +4601,22 @@ impl Setup {
         };
         let phys = self.physics.by_name(&r.physics);
         let note = |field: &str, value: String, reason: String| Some(Change { field: field.into(), value, reason });
+        let earlier = b.and_then(|b| b.earlier_kind(ty));
+        // the same flow, said another way
+        let one_flow = earlier.is_none_or(|k| b.is_some_and(|b| b.brings_one_flow(k)));
+        if let Some((kind, field, value)) = brings.filter(|_| one_flow).and_then(|f| f.said_as(ty, earlier)) {
+            return Ok((kind, note(field, value, "what the inlet brought before".into())));
+        }
         // the values it had the last time it was of this type
-        if let Some(k) = b.and_then(|b| b.earlier_kind(ty)) {
+        if let Some(k) = earlier {
             let value = match *k {
                 BoundaryKind::Inlet { speed, direction, given } => inlet_words(speed, direction, given),
-                BoundaryKind::Outlet { pressure } => format!("{pressure} Pa"),
-                BoundaryKind::CalmSea { level, .. } => format!("level {level} m"),
+                BoundaryKind::Outlet { pressure } => In(pressure, "Pa").to_string(),
+                BoundaryKind::CalmSea { level, .. } => format!("level {}", In(level, "m")),
                 BoundaryKind::FreeStream { mach, .. } => format!("Mach {mach}"),
-                BoundaryKind::MassFlowInlet { mass_flow_rate, .. } => format!("{mass_flow_rate} kg/s"),
-                BoundaryKind::VolumeFlowInlet { volume_flow_rate, .. } => format!("{volume_flow_rate} m\u{b3}/s"),
-                BoundaryKind::TotalPressureInlet { total_pressure, .. } => format!("{total_pressure} Pa total pressure"),
+                BoundaryKind::MassFlowInlet { mass_flow_rate, .. } => In(mass_flow_rate, "kg/s").to_string(),
+                BoundaryKind::VolumeFlowInlet { volume_flow_rate, .. } => In(volume_flow_rate, "m³/s").to_string(),
+                BoundaryKind::TotalPressureInlet { total_pressure, .. } => format!("{} total pressure", In(total_pressure, "Pa")),
                 BoundaryKind::Outflow { split } => format!("split {split}"),
                 _ => String::new(),
             };
@@ -4547,6 +4782,12 @@ impl Setup {
             .unwrap_or(InletTurbulence::INTENSITY)
     }
 
+    /// Whether a wall of the regions with the physics `name` is rough: the ground under a wind, a hull.
+    pub fn rough_walls(&self, physics: &str) -> bool {
+        let rough = |b: &Boundary| b.roughness.is_some() && matches!(b.kind, BoundaryKind::Wall { slip: false });
+        self.regions.iter().filter(|r| r.physics == physics).any(|r| r.boundaries.iter().any(rough))
+    }
+
     /// Keep each physics' automatic start (potential flow or uniform) in step with its time.
     pub fn refresh_starts(&mut self) {
         for c in self.physics.0.iter_mut() {
@@ -4615,15 +4856,13 @@ impl Setup {
             }
         }
         // inlet turbulence follows the inlet speed and the region's fluid
-        let nus: Vec<f64> = self.regions.0.iter().map(|r| self.region_nu(r).unwrap_or(1.5e-5)).collect();
-        for (r, nu) in self.regions.0.iter_mut().zip(nus) {
-            for b in r.boundaries.0.iter_mut() {
-                match b.kind {
-                    BoundaryKind::Inlet { speed, .. } => b.turbulence.get_or_insert_with(|| InletTurbulence::auto(speed, nu)).refresh(speed, nu),
-                    _ => b.turbulence = None,
-                }
+        self.each_with_nu(|b, nu| match b.kind.brings_turbulence() {
+            true => {
+                let speed = b.kind.inlet_speed();
+                b.turbulence.get_or_insert_with(|| InletTurbulence::auto(speed, nu)).refresh(speed, nu);
             }
-        }
+            false => b.turbulence = None,
+        });
         // cavitation: the liquid's vapour pressure and the fastest inlet of its regions
         type CavInputs = ((String, Option<f64>), Option<f64>);
         let cav: Vec<Option<CavInputs>> = self
@@ -4683,6 +4922,25 @@ impl Setup {
         crate::eulerian::refresh(self);
         crate::surface_tension::refresh(self);
         crate::evaporation::refresh(self);
+    }
+
+    /// Do `f` with each boundary and the kinematic viscosity (m²/s) of its region's fluid.
+    fn each_with_nu(&mut self, mut f: impl FnMut(&mut Boundary, f64)) {
+        let nus: Vec<f64> = self.regions.0.iter().map(|r| self.region_nu(r).unwrap_or(1.5e-5)).collect();
+        for (r, nu) in self.regions.0.iter_mut().zip(nus) {
+            r.boundaries.0.iter_mut().for_each(|b| f(b, nu));
+        }
+    }
+
+    /// Give what comes in the automatic turbulence where the case has none of it, which is what a run takes
+    /// there: at a boundary that was just made, and in a case file of an older version, which wrote it for velocity
+    /// inlets alone. Two cases are held against each other with it.
+    pub fn fill_in_turbulence(&mut self) {
+        self.each_with_nu(|b, nu| {
+            if b.turbulence.is_none() && b.kind.brings_turbulence() {
+                b.turbulence = Some(InletTurbulence::auto(b.kind.inlet_speed(), nu));
+            }
+        });
     }
 
     /// Kinematic viscosity (m²/s) of the fluid in a region (the liquid of a free surface).
@@ -5075,8 +5333,11 @@ impl Setup {
                         );
                     }
                     let (ratio, len) = (t.viscosity_ratio.value, t.length_scale.value);
-                    if !(ratio > 0.0 && len > 0.0) {
-                        let field = if t.specification == TurbulenceSpec::LengthScale { "length_scale" } else { "viscosity_ratio" };
+                    let by_length = t.specification == TurbulenceSpec::LengthScale;
+                    // where the run finds the speed there is only the one it goes by
+                    let known = matches!(b.kind, BoundaryKind::Inlet { .. });
+                    if !((ratio > 0.0 || by_length && !known) && (len > 0.0 || !by_length && !known)) {
+                        let field = if by_length { "length_scale" } else { "viscosity_ratio" };
                         v.push(
                             Issue::error(bn.clone(), "the inlet's turbulent viscosity ratio and length scale must be above zero")
                                 .rule("boundary.turbulence_scale")
@@ -5242,7 +5503,7 @@ impl Setup {
                 v.push(
                     Issue::warning(
                         node.clone(),
-                        format!("the sea's cells around the hull zone ({bg:.3} m) are {:.1}× the hull zone's outer cells ({outer:.3} m); overset hands over best between cells of about the same size (0.5–2×)", bg / outer),
+                        format!("the sea's cells around the hull zone ({bg:.3}) are {:.1}× the hull zone's outer cells ({outer:.3}); overset hands over best between cells of about the same size (0.5–2×)", bg / outer, bg = In(bg, "m"), outer = In(outer, "m")),
                     )
                     .rule("sea.hull_zone_hand_over")
                     .fix("Match the hull zone", "value.reset", json!({"node": node.to_string(), "field": "background_cell_at_hull_zone"})),
@@ -5965,6 +6226,19 @@ pub enum SetupEdit {
     /// parts' lowest point. `automatic` true lets each solver size the domain for itself.
     #[serde(rename = "region.set")]
     SetRegion { name: String, physics: Option<String>, domain: Option<Domain> },
+    /// Open the box around the parts to fluid at rest, for the finite volumes: what case.still_air does to the sides there. Fluid
+    /// comes in from rest through the sides and the floor (a total pressure of 0 Pa), and what rises leaves through the top, the
+    /// side that gravity points away from, which lets nothing back in. With `from_above` it comes in from rest through the top as
+    /// well, for what sinks, such as a gas heavier than the fluid. Symmetry planes and walls that are not slip walls, such as a
+    /// ground, stay, and so do the sides in `except` ("domain/z-").
+    #[serde(rename = "region.open")]
+    OpenRegion {
+        region: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        except: Vec<String>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        from_above: bool,
+    },
     /// Change what a sea region's mesh plan is made from; its automatic sizes follow.
     #[serde(rename = "sea.set")]
     SetSea {
@@ -6054,6 +6328,10 @@ pub enum SetupEdit {
     SetBoundaryType {
         region: String,
         name: String,
+        /// Only this surface of the boundary ("Pipe/Opening 2"), which gets a boundary of its own when the boundary has more:
+        /// one outlet of several becomes an inlet and the others stay. The reply's `node` is that boundary.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        surface: Option<String>,
         /// wall, slip_wall, inlet, outlet, symmetry, calm_sea, wave_inlet, free_stream, mass_flow_inlet, volume_flow_inlet, total_pressure_inlet or outflow.
         #[serde(rename = "type")]
         to: BoundaryType,
@@ -6061,6 +6339,9 @@ pub enum SetupEdit {
         /// the command layer fills it in.
         #[serde(skip)]
         case_speed: Option<f64>,
+        /// What the boundary brings now, where that is known; the command layer fills it in.
+        #[serde(skip)]
+        brings: Option<Inflow>,
     },
     #[serde(rename = "body.add")]
     AddBody { body: Body },
@@ -6347,6 +6628,7 @@ impl SetupEdit {
             SetupEdit::AssignParts { .. } => "parts.assign",
             SetupEdit::AddRegion { .. } => "region.add",
             SetupEdit::SetRegion { .. } => "region.set",
+            SetupEdit::OpenRegion { .. } => "region.open",
             SetupEdit::SetSea { .. } => "sea.set",
             SetupEdit::AddBoundary { .. } => "boundary.add",
             SetupEdit::SplitBoundary { .. } => "boundary.split",
@@ -7334,6 +7616,13 @@ impl Setup {
                 let i = r.boundaries.add(boundary);
                 NodePath::new(&["regions", &region, r.boundaries.get(i).unwrap().name()])
             }
+            SetupEdit::OpenRegion { region, except, from_above } => {
+                let physics = find(&mut self.regions, &region, "region")?.physics.clone();
+                let g = self.physics.by_name(&physics).and_then(|p| p.gravity).unwrap_or(STANDARD_GRAVITY);
+                let r = find(&mut self.regions, &region, "region")?;
+                notes.extend(r.open(g, &except, from_above)?);
+                NodePath::new(&["regions", &region])
+            }
             SetupEdit::SplitBoundary { region, name } => {
                 let r = find(&mut self.regions, &region, "region")?;
                 let i = r.boundaries.find(&name).ok_or_else(|| format!("no boundary named \"{name}\""))?;
@@ -7512,9 +7801,17 @@ impl Setup {
                 b.provenance.touch();
                 NodePath::new(&["regions", &region, &name])
             }
-            SetupEdit::SetBoundaryType { region, name, to, case_speed } => {
-                let (kind, note) = self.starting_kind(&region, Some(&name), to, case_speed)?;
+            SetupEdit::SetBoundaryType { region, name, surface, to, case_speed, brings } => {
+                let (kind, note) = self.starting_kind(&region, Some(&name), to, case_speed, brings)?;
                 let r = find(&mut self.regions, &region, "region")?;
+                let name = match surface {
+                    Some(s) => {
+                        let (name, left) = r.boundary_of_its_own(&name, &s, to)?;
+                        notes.extend(left);
+                        name
+                    }
+                    None => name,
+                };
                 let b = find(&mut r.boundaries, &name, "boundary")?;
                 if b.kind.type_of() != to {
                     b.set_kind(kind);
@@ -8268,8 +8565,13 @@ mod tests {
         }
         let around = serde_json::to_value(Domain::automatic()).unwrap();
         assert!(around.get("fluid").is_none() && around.as_object().unwrap().len() == 8);
-        let back: Domain = serde_json::from_value(serde_json::json!({"fluid": "around", "automatic": true})).unwrap();
-        assert_eq!(back, Domain::automatic());
+        for given in [serde_json::json!({"fluid": "around", "automatic": true}), serde_json::json!({"fluid": "around"})] {
+            assert_eq!(serde_json::from_value::<Domain>(given).unwrap(), Domain::automatic());
+        }
+        // lengths of your own are given together, and an empty domain says nothing
+        for given in [serde_json::json!({"fluid": "around", "x_min": 3.0}), serde_json::json!({"fluid": "around", "automatic": false}), serde_json::json!({})] {
+            assert!(serde_json::from_value::<Domain>(given).unwrap_err().to_string().contains("missing field"));
+        }
     }
 
     /// Its region has no sides, and says when nothing lets the fluid through.
@@ -8485,6 +8787,75 @@ mod tests {
         let r = s.regions.get(0).unwrap();
         assert_eq!(r.boundary_for("outlet").map(|b| b.name.as_str()), Some("Far outlet"));
         assert!(r.boundary_for("nope").is_none() && !r.joins("outlet"));
+    }
+
+    #[test]
+    fn a_region_opens_to_fluid_at_rest() {
+        let open_but = |s: &mut Setup, except: &[&str], from_above: bool| {
+            let except = except.iter().map(|d| format!("domain/{d}")).collect();
+            s.apply(SetupEdit::OpenRegion { region: "Tunnel".into(), except, from_above })
+        };
+        let open = |s: &mut Setup| open_but(s, &[], false);
+        let told = |s: &Setup| s.regions.get(0).unwrap().boundaries.iter().map(|b| (b.name.clone(), b.kind.clone(), b.surfaces.clone())).collect::<Vec<_>>();
+        let sides = |which: &[&str]| which.iter().map(|d| format!("domain/{d}")).collect::<Vec<_>>();
+        let rest = BoundaryKind::TotalPressureInlet { total_pressure: 0.0, direction: None, temperature: None };
+        let out = BoundaryKind::Outlet { pressure: 0.0 };
+
+        let mut s = wind_tunnel("part.stl".into(), 1.0, 10.0, material("Air").unwrap());
+        let part = told(&s).pop().unwrap();
+        let d = open(&mut s).unwrap();
+        let opened = vec![("Open sides".into(), rest.clone(), sides(&["x-", "x+", "y-", "y+", "z-"])), ("Open top".into(), out.clone(), sides(&["z+"])), part.clone()];
+        assert_eq!(told(&s), opened);
+        assert_eq!(s.regions.get(0).unwrap().boundaries.by_name("Open top").unwrap().backflow, crate::outlet::Backflow::Prevent);
+        assert_eq!(
+            d.changes.iter().map(|c| c.reason.as_str()).collect::<Vec<_>>(),
+            ["\u{2212}X, +X, \u{2212}Y, +Y, \u{2212}Z: what comes in comes from rest", "+Z: what rises leaves, and nothing comes back in"]
+        );
+        // once more changes nothing, and says so
+        assert_eq!(open(&mut s).unwrap().changes, vec![]);
+        assert_eq!(told(&s), opened);
+
+        // for what sinks the top is one of the sides, and it goes back to what it was for what rises
+        let d = open_but(&mut s, &[], true).unwrap();
+        assert_eq!(told(&s), [("Open sides".into(), rest.clone(), sides(&["x-", "x+", "y-", "y+", "z-", "z+"])), part.clone()]);
+        assert_eq!(d.changes.len(), 1);
+        assert_eq!(open_but(&mut s, &[], true).unwrap().changes, vec![]);
+        open(&mut s).unwrap();
+        assert_eq!(told(&s), opened);
+
+        // sides to leave as they are, and a top that is alone to open lets in what it lets out
+        let mut pit = s.clone();
+        pit.regions.get_mut(0).unwrap().boundaries.0[0].kind = BoundaryKind::Wall { slip: true };
+        let round = ["x-", "x+", "y-", "y+", "z-"];
+        open_but(&mut pit, &round, false).unwrap();
+        assert_eq!(told(&pit)[..2], [("Open sides".into(), BoundaryKind::Wall { slip: true }, sides(&round)), ("Open top".into(), rest.clone(), sides(&["z+"]))]);
+        assert_eq!(pit.regions.get(0).unwrap().boundaries.by_name("Open top").unwrap().backflow, crate::outlet::Backflow::Normal);
+        assert_eq!(open_but(&mut pit, &round, false).unwrap().changes, vec![]);
+
+        // the top goes by gravity, a ground stays, and so does a symmetry plane
+        s.physics.get_mut(0).unwrap().gravity = Some([0.0, 9.81, 0.0]);
+        let r = s.regions.get_mut(0).unwrap();
+        r.boundaries.0.push(Boundary { surfaces: sides(&["z-"]), ..Boundary::default_wall("Ground") });
+        r.boundaries.0.push(Boundary { surfaces: sides(&["x+"]), kind: BoundaryKind::Symmetry, ..Boundary::default_wall("Mirror") });
+        r.boundaries.0[0].surfaces.retain(|d| d != "domain/z-" && d != "domain/x+");
+        open(&mut s).unwrap();
+        assert_eq!(told(&s)[..2], [("Open sides".into(), rest, sides(&["x-", "y+", "z+"])), ("Open top".into(), out, sides(&["y-"]))]);
+        assert_eq!(told(&s)[2..].iter().map(|b| b.0.as_str()).collect::<Vec<_>>(), ["Part surface", "Ground", "Mirror"]);
+
+        // one wall all round is what a new region has, and opens
+        let mut new = s.clone();
+        new.regions.get_mut(0).unwrap().boundaries = ObjectList(vec![Boundary { surfaces: DOMAIN_SURFACES.map(String::from).into(), ..Boundary::default_wall("Domain sides") }]);
+        open(&mut new).unwrap();
+        assert_eq!(told(&new).iter().map(|b| (b.0.as_str(), b.2.len())).collect::<Vec<_>>(), [("Open sides", 5), ("Open top", 1)]);
+
+        // with a ground that goes round all but the mirror there is nothing to open, and inside a part no box
+        let mut shut = s.clone();
+        shut.regions.get_mut(0).unwrap().boundaries.0[2].surfaces.extend(sides(&["x-", "y-", "y+", "z+"]));
+        let before = shut.clone();
+        assert!(open(&mut shut).unwrap_err().contains("has no side to open"));
+        assert_eq!(shut, before);
+        s.regions.get_mut(0).unwrap().domain = Domain::inside();
+        assert!(open(&mut s).unwrap_err().contains("is inside the parts"));
     }
 
     #[test]
@@ -8817,7 +9188,14 @@ mod tests {
     #[test]
     fn a_boundary_changed_to_another_type_starts_from_values_that_suit() {
         let mut s = wind_tunnel("part.stl".into(), 1.0, 40.0, material("Air").unwrap());
-        let ty = |name: &str, to: BoundaryType, case_speed: Option<f64>| SetupEdit::SetBoundaryType { region: "Tunnel".into(), name: name.into(), to, case_speed };
+        let ty = |name: &str, to: BoundaryType, case_speed: Option<f64>| SetupEdit::SetBoundaryType {
+            region: "Tunnel".into(),
+            name: name.into(),
+            surface: None,
+            to,
+            case_speed,
+            brings: None,
+        };
         let b = |s: &Setup, name: &str| s.regions.get(0).unwrap().boundaries.by_name(name).unwrap().clone();
         // the outlet made an inlet: the region's inlet's 40 m/s, coming in through its +X side
         let d = s.apply(ty("Outlet", BoundaryType::Inlet, None)).unwrap();
@@ -8883,6 +9261,90 @@ mod tests {
         assert_eq!(serde_json::from_value::<Boundary>(j).unwrap(), b(&s, "Outlet"));
         assert!(serde_json::to_value(Boundary::default_wall("Ball/surface")).unwrap().get("earlier").is_none(), "left out when empty");
         assert!(s.apply(ty("Nope", BoundaryType::Inlet, None)).unwrap_err().contains("Nope"));
+    }
+
+    /// One surface of a boundary that is made another type gets a boundary of its own, and the others stay as they are.
+    #[test]
+    fn one_surface_of_a_boundary_can_be_of_another_type() {
+        let mut s = wind_tunnel("part.stl".into(), 1.0, 40.0, material("Air").unwrap());
+        let ty = |name: &str, surface: &str, to: BoundaryType| SetupEdit::SetBoundaryType {
+            region: "Tunnel".into(),
+            name: name.into(),
+            surface: Some(surface.into()),
+            to,
+            case_speed: None,
+            brings: None,
+        };
+        let all = |s: &Setup| s.regions.get(0).unwrap().boundaries.0.clone();
+        let before = all(&s);
+        let sides = before.iter().position(|b| b.name == "Tunnel sides").unwrap();
+        let d = s.apply(ty("Tunnel sides", "domain/y+", BoundaryType::Inlet)).unwrap();
+        assert_eq!(d.node.0, "regions/Tunnel/Tunnel sides +Y");
+        let why = &d.changes[0];
+        assert_eq!((why.field.as_str(), why.value.as_str()), ("Boundary", "Tunnel sides +Y"));
+        assert_eq!(why.reason, "+Y has a boundary of its own now, and \"Tunnel sides\" keeps \u{2212}Y, \u{2212}Z, +Z");
+        assert!(d.changes.iter().any(|c| c.field == "Inlet velocity"), "{:?}", d.changes);
+        let now = all(&s);
+        assert_eq!((&now[sides].kind, now[sides].surfaces.join(" ").as_str()), (&before[sides].kind, "domain/y- domain/z- domain/z+"));
+        assert!(matches!(now[sides + 1].kind, BoundaryKind::Inlet { .. }) && now[sides + 1].surfaces == ["domain/y+"]);
+        assert_eq!(now.len(), before.len() + 1);
+        // alone on its boundary it takes the boundary with it, and of that type already it stays where it is
+        assert_eq!(s.apply(ty("Tunnel sides +Y", "domain/y+", BoundaryType::Outlet)).unwrap().node.0, "regions/Tunnel/Tunnel sides +Y");
+        let (same, now) = (now[sides].kind.type_of(), all(&s));
+        assert!(s.apply(ty("Tunnel sides", "domain/y-", same)).unwrap().changes.is_empty());
+        assert_eq!(all(&s), now);
+        let e = s.apply(ty("Tunnel sides", "domain/x+", BoundaryType::Wall)).unwrap_err();
+        assert_eq!(e, "boundary \"Tunnel sides\" does not cover \"domain/x+\": it covers domain/y-, domain/z-, domain/z+");
+        assert_eq!(all(&s), now, "a refused edit changes nothing");
+        // two parts that each have an opening of that name
+        let walls = now.iter().position(|b| b.name == "Part surface").unwrap();
+        s.regions.0[0].boundaries.0[walls].surfaces = ["A/Opening 1", "B/Opening 1", "B/Opening 2"].map(String::from).to_vec();
+        for (one, name) in [("B/Opening 1", "Opening 1"), ("A/Opening 1", "A Opening 1")] {
+            assert_eq!(s.apply(ty("Part surface", one, BoundaryType::Outlet)).unwrap().node.0, format!("regions/Tunnel/{name}"));
+        }
+    }
+
+    /// An inlet that is to give its flow another way brings as much as before, where it is known how much that is.
+    #[test]
+    fn an_inlet_keeps_its_flow_when_it_gives_it_another_way() {
+        let mut s = wind_tunnel("part.stl".into(), 1.0, 40.0, material("Water").unwrap());
+        // openings of 20 cm², and water of 1000 kg/m³
+        let at = |speed: f64| Some(Inflow { area: 0.002, speed, volume: 0.002 * speed, mass: 2.0 * speed });
+        let to = |s: &mut Setup, to: BoundaryType, brings: Option<Inflow>| {
+            let d = s.apply(SetupEdit::SetBoundaryType { region: "Tunnel".into(), name: "Inlet".into(), surface: None, to, case_speed: None, brings }).unwrap();
+            let kind = s.regions.get(0).unwrap().boundaries.by_name("Inlet").unwrap().kind.clone();
+            (kind, d.changes[0].value.clone(), d.changes[0].reason.clone())
+        };
+        let give = |s: &mut Setup, kind: BoundaryKind| {
+            s.apply(SetupEdit::SetBoundary { region: "Tunnel".into(), name: "Inlet".into(), kind: Some(kind), surfaces: None, damping: None }).unwrap();
+        };
+        let normal = |speed: f64| BoundaryKind::Inlet { speed, direction: [1.0, 0.0, 0.0], given: InletGiven::Normal };
+        let volume = |volume_flow_rate: f64, direction| BoundaryKind::VolumeFlowInlet { volume_flow_rate, direction };
+        let mass = |mass_flow_rate: f64| BoundaryKind::MassFlowInlet { mass_flow_rate, direction: None };
+        let (before, own) = ("what the inlet brought before", "the boundary's own last inlet values");
+        give(&mut s, normal(3.00001));
+        assert_eq!(to(&mut s, BoundaryType::VolumeFlowInlet, at(3.00001)), (volume(0.006, None), "0.006 m³/s".into(), before.into()));
+        // and back it has the values it had, to the last digit: they bring as much
+        assert_eq!(to(&mut s, BoundaryType::Inlet, at(3.0)), (normal(3.00001), "3.00001 m/s normal to the boundary".into(), own.into()));
+        assert_eq!(to(&mut s, BoundaryType::MassFlowInlet, at(3.00001)), (mass(6.0), "6 kg/s".into(), before.into()));
+        // another flow since then is another speed
+        give(&mut s, mass(10.0));
+        assert_eq!(to(&mut s, BoundaryType::Inlet, at(5.0)), (normal(5.0), "5 m/s".into(), before.into()));
+        // the way a flow comes in stays
+        give(&mut s, volume(0.004, Some([0.0, 1.0, 0.0])));
+        to(&mut s, BoundaryType::MassFlowInlet, at(2.0));
+        give(&mut s, mass(12.0));
+        assert_eq!(to(&mut s, BoundaryType::VolumeFlowInlet, at(6.0)).0, volume(0.012, Some([0.0, 1.0, 0.0])));
+        // an inlet with a direction, whose flow is not known, gets its own values back
+        let askew = BoundaryKind::inlet(33.0, [1.0, 0.1, 0.0]);
+        give(&mut s, askew.clone());
+        let mut litres = crate::units::Preferred::default();
+        litres.set("volume flow", "L/min").unwrap();
+        let back = crate::units::preferring(litres, || to(&mut s, BoundaryType::VolumeFlowInlet, None));
+        assert_eq!(back, (volume(0.012, Some([0.0, 1.0, 0.0])), "720 L/min".into(), "the boundary's own last volume flow inlet values".into()));
+        assert_eq!(to(&mut s, BoundaryType::Inlet, at(6.0)), (askew, "33 m/s along (1, 0.1, 0)".into(), own.into()));
+        // and the other types have nothing to do with how much came in
+        assert_eq!(to(&mut s, BoundaryType::TotalPressureInlet, at(3.0)).0, BoundaryKind::TotalPressureInlet { total_pressure: 100.0, direction: None, temperature: None });
     }
 
     fn boat() -> Lifeboat {
@@ -9173,6 +9635,51 @@ mod tests {
 mod turbulence_tests {
     use super::templates::wind_tunnel;
     use super::*;
+
+    /// An inlet with a flow rate or a total pressure, and a free stream, come in at a speed that the
+    /// run finds: their turbulence can still be given, and stays.
+    #[test]
+    fn an_inlet_without_a_speed_of_its_own_keeps_the_turbulence_given_to_it() {
+        let mut s = wind_tunnel("p.stl".into(), 1.0, 20.0, material("Air").unwrap());
+        let of = |s: &Setup| s.regions.0[0].boundaries.by_name("Inlet").unwrap().turbulence.clone();
+        let inlet = s.regions.0[0].boundaries.0.iter().position(|b| b.name == "Inlet").unwrap();
+        let wrong = |s: &Setup| s.issues().into_iter().filter(|i| i.rule.starts_with("boundary.turbulence")).count();
+        for kind in [
+            BoundaryKind::MassFlowInlet { mass_flow_rate: 5.0, direction: None },
+            BoundaryKind::VolumeFlowInlet { volume_flow_rate: 5.0, direction: None },
+            BoundaryKind::TotalPressureInlet { total_pressure: 50.0, direction: None, temperature: None },
+            BoundaryKind::free_stream(0.4, [1.0, 0.0, 0.0]),
+        ] {
+            let b = &mut s.regions.0[0].boundaries.0[inlet];
+            (b.kind, b.turbulence) = (kind, None);
+            s.refresh_auto();
+            let t = of(&s).expect("it can have a turbulence of its own");
+            assert_eq!((t.specification, t.intensity.value, t.viscosity_ratio.value, t.length_scale.value), (TurbulenceSpec::ViscosityRatio, 0.01, 10.0, 0.0));
+            assert_eq!(wrong(&s), 0, "a value the run finds is no mistake");
+            // a length scale goes instead of the viscosity ratio, and both stay
+            let given = s.regions.0[0].boundaries.0[inlet].turbulence.as_mut().unwrap();
+            given.intensity.set(0.05);
+            given.length_scale.set(0.02);
+            s.refresh_auto();
+            let t = of(&s).unwrap();
+            assert_eq!((t.specification, t.intensity.value, t.viscosity_ratio.value, t.length_scale.value), (TurbulenceSpec::LengthScale, 0.05, 0.0, 0.02));
+            assert_eq!(wrong(&s), 0);
+            // k = 1.5 (0.05 · 10)² and ω = √k / (C_μ^¼ ℓ) at the 10 m/s the run found
+            let (k, w) = t.k_omega(10.0, 1.5e-5);
+            assert!((k - 0.375).abs() < 1e-12 && (w - 0.375f64.sqrt() / (C_MU.powf(0.25) * 0.02)).abs() < 1e-9);
+            // (a mistake in what it goes by is still told)
+            s.regions.0[0].boundaries.0[inlet].turbulence.as_mut().unwrap().length_scale.set(0.0);
+            assert_eq!(wrong(&s), 1);
+            // handed back, the viscosity ratio counts again
+            s.regions.0[0].boundaries.0[inlet].turbulence.as_mut().unwrap().length_scale.reset_to_auto();
+            s.refresh_auto();
+            assert_eq!((of(&s).unwrap().specification, of(&s).unwrap().viscosity_ratio.value), (TurbulenceSpec::ViscosityRatio, 10.0));
+        }
+        // a velocity inlet again: what the numbers imply is known
+        s.regions.0[0].boundaries.0[inlet].kind = BoundaryKind::inlet(20.0, [1.0, 0.0, 0.0]);
+        s.refresh_auto();
+        assert!(of(&s).unwrap().length_scale.value > 0.0);
+    }
 
     #[test]
     fn inlet_turbulence_is_automatic_and_follows_locks() {

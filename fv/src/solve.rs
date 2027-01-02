@@ -611,6 +611,85 @@ pub fn joined(a: &LduMatrix, alone: &LduMatrix, m: &FvMesh, x: &mut [f64], held:
     info
 }
 
+/// One of the systems [`coupled`] solves together: its matrix, and the mesh that has its addressing.
+pub(crate) type Part<'a> = (&'a LduMatrix, &'a FvMesh);
+
+/// What passes between a row of one part of [`coupled`]'s system and a row of another, u (x_a − x_b): the
+/// two rows, counted through all the parts, and u. What it adds to their diagonals is in the parts' own.
+pub(crate) type Link = (u32, u32, f64);
+
+/// Solve several systems that pass something to each other ([`Link`]) as one; `x` holds the unknowns of the
+/// parts one after the other. The residual is measured against `norm`, and the solve goes on until it is under
+/// `enough` too.
+///
+/// BiCGStab, with the incomplete factorisation of each part: they are swept one after the other, each with what those
+/// before it pass it (a block Gauss–Seidel sweep). Sweeping back again took as many iterations, and more
+/// work in each. In 64 bits also with [`Arith::Mixed`].
+pub(crate) fn coupled(parts: &[Part], links: &[Link], x: &mut [f64], norm: f64, c: &Controls, enough: f64) -> SolveInfo {
+    let mut first = vec![0];
+    for (a, _) in parts {
+        first.push(first[first.len() - 1] + a.diag.len());
+    }
+    let rows = |k: usize| first[k]..first[k + 1];
+    // per part its rows that have a link, the row at the other end, and u
+    let mut ends: Vec<Vec<Link>> = vec![vec![]; parts.len()];
+    for &(a, b, u) in links {
+        for (own, other) in [(a, b), (b, a)] {
+            let k = first.partition_point(|s| *s <= own as usize) - 1;
+            ends[k].push((own, other, u));
+        }
+    }
+    let mul = |v: &[f64], out: &mut [f64]| {
+        for (k, (a, m)) in parts.iter().enumerate() {
+            a.mul(m, &v[rows(k)], &mut out[rows(k)]);
+        }
+        for &(a, b, u) in links {
+            out[a as usize] -= u * v[b as usize];
+            out[b as usize] -= u * v[a as usize];
+        }
+    };
+    let residual = |x: &[f64]| {
+        let mut r = vec![0.0; x.len()];
+        mul(x, &mut r);
+        for (k, (a, _)) in parts.iter().enumerate() {
+            r[rows(k)].iter_mut().zip(&a.source).for_each(|(r, b)| *r = b - *r);
+        }
+        r
+    };
+    let mut r = residual(x);
+    let r0 = l1(&r) / norm;
+    let c = &Controls { tolerance: c.tolerance.max(enough.min(c.rel_tol * r0)), rel_tol: 0.0, ..*c };
+    let mut info = SolveInfo { iterations: 0, initial_residual: r0, final_residual: r0, converged: done(c, r0, r0) };
+    if info.converged || hopeless(r0) {
+        return info;
+    }
+    let factors: Vec<Vec<f64>> = parts.iter().map(|(a, m)| ilu_diag(a, m, m.block_faces())).collect();
+    let mut given = vec![0.0; x.len()];
+    let mut apply = |p: &[f64], y: &mut [f64], v: &mut [f64]| {
+        y.fill(0.0);
+        for k in 0..parts.len() {
+            given[rows(k)].copy_from_slice(&p[rows(k)]);
+            for &(own, other, u) in &ends[k] {
+                given[own as usize] += u * y[other as usize];
+            }
+            let (a, m) = parts[k];
+            ilu_apply(a, m, m.block_faces(), &factors[k], &given[rows(k)], &mut y[rows(k)]);
+        }
+        mul(y, v);
+    };
+    // from the start again where the recurrence breaks down or drifts off
+    for _ in 0..3 {
+        bicgstab_core(x, &mut r, norm, c, &mut info, &mut apply);
+        r = residual(x);
+        info.final_residual = l1(&r) / norm;
+        info.converged = done(c, r0, info.final_residual);
+        if info.converged || hopeless(info.final_residual) || info.iterations >= c.max_iter {
+            break;
+        }
+    }
+    info
+}
+
 /// BiCGStab in 64 bits from `x` with residual `r`, counting on from `info.iterations`.
 fn bicgstab_f64(sys: System, x: &mut [f64], r: &mut [f64], norm: f64, c: &Controls, info: &mut SolveInfo) {
     let (a, m) = (sys.a, sys.m);

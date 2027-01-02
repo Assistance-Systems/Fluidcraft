@@ -1335,7 +1335,8 @@ impl Values {
 pub fn setup_node_mut<'a>(setup: &'a mut Value, node: &str) -> Result<&'a mut Value, String> {
     let mut seg = node.split('/').filter(|s| !s.is_empty());
     let folder = seg.next().ok_or("give a node, e.g. bodies/Lifeboat/launch")?;
-    let key = setup_folder(folder).ok_or_else(|| format!("\"{folder}\" is not a setup folder (materials, geometry, physics, regions, bodies, panels, frames, acoustics)"))?;
+    let key =
+        setup_folder(folder).ok_or_else(|| format!("\"{folder}\" is not a setup folder (materials, geometry, physics, regions, solids, bodies, panels, frames, acoustics)"))?;
     // far-field noise is one object, its sources and receivers lists of named ones
     let cur = if key == "acoustics" {
         setup.get_mut(key).filter(|v| v.is_object()).ok_or("the case has no far-field noise")?
@@ -1355,6 +1356,7 @@ pub fn setup_folder(f: &str) -> Option<&'static str> {
         "geometry" => "parts",
         "physics" => "physics",
         "regions" => "regions",
+        "solids" => "solids",
         "bodies" => "bodies",
         "panels" => "panels",
         "frames" => "frames",
@@ -1474,8 +1476,7 @@ pub fn write_number(v: &mut Value, si: f64) -> Result<bool, String> {
         let changed = v["value"] != n || v["source"]["kind"] != "user" || v["locked"] != true;
         if changed {
             v["value"] = n;
-            v["source"] = json!({"kind": "user"});
-            v["locked"] = json!(true);
+            keep(v);
         }
         return Ok(changed);
     }
@@ -1483,6 +1484,14 @@ pub fn write_number(v: &mut Value, si: f64) -> Result<bool, String> {
     let changed = *v != n;
     *v = n;
     Ok(changed)
+}
+
+/// Make the automatic value `v` yours as it is, and locked. Anything else stays.
+pub fn keep(v: &mut Value) {
+    if is_resolved(v) {
+        v["source"] = json!({"kind": "user"});
+        v["locked"] = json!(true);
+    }
 }
 
 /// The numbers of a node object, as dotted field paths: what a binding can follow.
@@ -1540,6 +1549,21 @@ pub fn field_dim(node: &str, field: &str) -> Option<Dim> {
         ("materials", "specific_heat") => Dim::SPECIFIC_HEAT,
         ("materials", "conductivity") => Dim::CONDUCTIVITY,
         ("materials", "expansion") => Dim::EXPANSION,
+        // a liquid that does not flow as water does, and one that freezes
+        ("materials", "zero_shear" | "infinite_shear" | "plastic_viscosity" | "min_viscosity" | "max_viscosity") => Dim::DYNAMIC_VISCOSITY,
+        ("materials", "yield_stress") => Dim::PRESSURE,
+        ("materials", "time_constant" | "regularisation") => Dim::TIME,
+        ("materials", "liquidus" | "solidus") => Dim::TEMPERATURE,
+        ("materials", "solid_density") => Dim::DENSITY,
+        ("materials", "solid_specific_heat") => Dim::SPECIFIC_HEAT,
+        ("materials", "solid_conductivity") => Dim::CONDUCTIVITY,
+        (_, "latent_heat") => Dim::SPECIFIC_ENERGY,
+        ("solids", "density") => Dim::DENSITY,
+        ("solids", "specific_heat") => Dim::SPECIFIC_HEAT,
+        ("solids", "cell_size") => Dim::LENGTH,
+        // (of a solid, and of the layer on a thin wall)
+        ("solids" | "regions", "conductivity") => Dim::CONDUCTIVITY,
+        ("solids" | "regions", "thickness") => Dim::LENGTH,
         ("tunnel", "speed") => Dim::VELOCITY,
         ("tunnel", "nu") => Dim::KINEMATIC_VISCOSITY,
         ("tunnel", "rho") => Dim::DENSITY,
@@ -1547,8 +1571,12 @@ pub fn field_dim(node: &str, field: &str) -> Option<Dim> {
         ("stopping", "passes" | "steps" | "tolerance") => Dim::NONE,
         (_, "speed" | "velocity" | "initial_velocity") => Dim::VELOCITY,
         (_, "direction" | "mach" | "friction" | "intensity" | "viscosity_ratio") => Dim::NONE,
-        (_, "pressure" | "initial_pressure") => Dim::PRESSURE,
-        (_, "temperature") => Dim::TEMPERATURE,
+        (_, "pressure" | "initial_pressure" | "total_pressure") => Dim::PRESSURE,
+        // an inlet's flow, and what an outlet is to let out
+        (_, "volume_flow_rate") => Dim::VOLUME_FLOW,
+        (_, "mass_flow_rate" | "mass_flow" | "target_mass_flow") => Dim::MASS_FLOW,
+        (_, "temperature" | "initial_temperature" | "reference_temperature" | "saturation_temperature") => Dim::TEMPERATURE,
+        ("physics", "evaporation_coefficient" | "condensation_coefficient") => Dim::FREQUENCY,
         (_, "gravity") => Dim::ACCELERATION,
         (_, "time_step" | "dt") => Dim::TIME,
         (_, "mass") => Dim::MASS,
@@ -1579,18 +1607,38 @@ pub fn field_dim(node: &str, field: &str) -> Option<Dim> {
             | "length_scale"
             | "reference_length",
         ) => Dim::LENGTH,
+        // the wind's profile and the ground under it, a rough wall, and the water that comes in below a level
+        ("regions", "reference_height" | "roughness_length" | "ground" | "height" | "water_level") => Dim::LENGTH,
         // plants in the wind: leaf area per volume of crown, and heat taken per volume
         ("regions", "leaf_area_density") => Dim::PER_LENGTH,
         ("regions", "cooling") => Dim::POWER_DENSITY,
         // cavitation: absolute pressures and the reference speed
         (_, "vapour_pressure" | "reference_pressure") => Dim::PRESSURE,
-        (_, "reference_speed") => Dim::VELOCITY,
+        (_, "reference_speed" | "sound_speed") => Dim::VELOCITY,
         // surface tension: a force per length, N/m
-        ("physics", "coefficient") => Dim::FORCE_PER_LENGTH,
+        ("physics", "coefficient" | "surface_tension") => Dim::FORCE_PER_LENGTH,
+        ("physics", "diameter" | "depth") => Dim::LENGTH,
+        ("physics", "max_time" | "statistics_start" | "min_dt" | "max_dt" | "ramp") => Dim::TIME,
         // far-field noise
         (_, "panel_size") => Dim::LENGTH,
         (_, "speed_of_sound") => Dim::VELOCITY,
         (_, "sample_every") => Dim::NONE,
+        _ => return None,
+    })
+}
+
+/// What a number of `obj` is that the type beside it tells and not its name: the `value` of a wall's `thermal` is a
+/// temperature or a heat flux. Its dimension, and what it is called.
+pub fn by_type(obj: &Value, field: &str) -> Option<(Dim, &'static str)> {
+    let (within, key) = field.rsplit_once('.')?;
+    let ty = within.split('.').try_fold(obj, |v, k| v.get(k))?.get("type")?.as_str()?;
+    Some(match (ty, key) {
+        ("temperature", "value") => (Dim::TEMPERATURE, "temperature"),
+        ("heat_flux", "value") => (Dim::HEAT_FLUX, "heat flux"),
+        ("convection", "htc" | "coefficient") => (Dim::HEAT_TRANSFER_COEFFICIENT, "heat transfer coefficient"),
+        ("convection", "ambient") => (Dim::TEMPERATURE, "ambient temperature"),
+        ("total", "value") => (Dim::POWER, "heat made"),
+        ("per_volume", "value") => (Dim::POWER_DENSITY, "heat made per volume"),
         _ => return None,
     })
 }
@@ -1807,6 +1855,32 @@ mod tests {
         assert_eq!(field_dim("stopping/Physical time", "seconds"), Some(Dim::TIME));
         assert!(fits(val("3 m"), Some(Dim::VELOCITY)).unwrap_err().contains("a length (m)"));
         assert!(fits(val("3"), Some(Dim::VELOCITY)).is_ok(), "a plain number is SI");
+    }
+
+    /// What a number is goes by where it stands, and by the type beside it where its name says nothing.
+    #[test]
+    fn a_number_is_what_its_place_and_type_say() {
+        assert_eq!(field_dim("solids/Chip", "properties.value.conductivity"), Some(Dim::CONDUCTIVITY));
+        assert_eq!(field_dim("regions/Room/Wall", "thin_wall.thickness"), Some(Dim::LENGTH));
+        assert_eq!(field_dim("physics/Air", "energy.initial_temperature"), Some(Dim::TEMPERATURE));
+        assert_eq!(field_dim("regions/Site/Inlet", "wind.roughness_length"), Some(Dim::LENGTH));
+        let solid = json!({"initial_temperature": 293.15, "heat_source": {"type": "total", "value": 20.0},
+            "outside": {"type": "convection", "coefficient": 10.0, "ambient": 293.15}});
+        assert_eq!(field_dim("solids/Chip", "heat_source.value"), None, "its name says nothing");
+        assert_eq!(by_type(&solid, "heat_source.value"), Some((Dim::POWER, "heat made")));
+        assert_eq!(by_type(&solid, "outside.coefficient"), Some((Dim::HEAT_TRANSFER_COEFFICIENT, "heat transfer coefficient")));
+        assert_eq!(by_type(&solid, "outside.ambient"), Some((Dim::TEMPERATURE, "ambient temperature")));
+        assert_eq!((by_type(&solid, "initial_temperature"), by_type(&solid, "outside.type"), by_type(&solid, "nowhere.value")), (None, None, None));
+        let wall = |ty: &str| json!({"thermal": {"type": ty, "value": 320.0}});
+        assert_eq!(by_type(&wall("temperature"), "thermal.value"), Some((Dim::TEMPERATURE, "temperature")));
+        assert_eq!(by_type(&wall("heat_flux"), "thermal.value"), Some((Dim::HEAT_FLUX, "heat flux")));
+        // an automatic value made yours is locked; a plain one stays as it is
+        let mut v = json!({"value": 1.0, "source": {"kind": "auto", "rule": "r", "reason": "w"}, "locked": false});
+        keep(&mut v);
+        assert_eq!(v, json!({"value": 1.0, "source": {"kind": "user"}, "locked": true}));
+        let mut plain = json!(2.0);
+        keep(&mut plain);
+        assert_eq!(plain, json!(2.0));
     }
 
     #[test]

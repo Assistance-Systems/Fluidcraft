@@ -145,6 +145,12 @@ fn a_grounded_body_in_uniform_wind_is_offered_a_wind_profile() {
     f.domain.as_mut().unwrap().z_min = 0.0;
     let i = advise(&f).into_iter().find(|i| i.rule == "bp.boundary.wind_profile").unwrap();
     assert_eq!(i.fix.as_ref().unwrap().command, "boundary.wind");
+    assert!(i.message.contains("right for a car") && i.message.contains("A building"), "{}", i.message);
+    // a road that moves with the air is a car's, and needs none
+    let road = fluidcraft_case::rotation::WallMotion::Slides { velocity: [10.0, 0.0, 0.0] };
+    f.rotation = Some(crate::RotationFacts { moving_walls: vec![("Tunnel".into(), "Road".into(), road)], ..Default::default() });
+    assert!(!rules(&f).contains(&"bp.boundary.wind_profile".to_string()));
+    f.rotation = None;
     f.inlet.as_mut().unwrap().wind = true;
     assert!(!rules(&f).contains(&"bp.boundary.wind_profile".to_string()));
 }
@@ -223,6 +229,24 @@ fn run_checks_residuals_settling_and_y_plus() {
     assert_eq!(verdict(&advise(&f), f.run.as_ref(), &f.study).stage, Stage::Verified);
 }
 
+/// Advice in `°C`, km/h and mm, as who prefers those reads it.
+fn in_everyday_units<R>(f: impl FnOnce() -> R) -> R {
+    let mut p = fluidcraft_case::units::Preferred::default();
+    for (kind, unit) in [("temperature", "°C"), ("speed", "km/h"), ("length", "mm")] {
+        p.set(kind, unit).unwrap();
+    }
+    fluidcraft_case::units::preferring(p, f)
+}
+
+#[test]
+fn advice_speaks_in_the_units_people_prefer() {
+    let mut f = fv(Turbulence::KOmegaSst, 100.0);
+    let spot = fluidcraft_case::solver::EnergySpot { at: [1.02, 0.03, 0.0], speed: 100.0, times: 246.2, cells: 12, gained: None };
+    f.run = Some(RunFacts { finished: true, steady: true, steps: 500, energy_spot: Some(spot), ..Default::default() });
+    let said = in_everyday_units(|| advise(&f).into_iter().find(|i| i.rule == "bp.convergence.energy").unwrap().message);
+    assert!(said.contains("wrong near (1020, 30, 0) mm: it moves at 360 km/h there"), "{said}");
+}
+
 #[test]
 fn a_flow_with_more_energy_than_drives_it_leaves_no_answer_to_use() {
     let mut f = fv(Turbulence::KOmegaSst, 100.0);
@@ -231,7 +255,7 @@ fn a_flow_with_more_energy_than_drives_it_leaves_no_answer_to_use() {
     let told = |f: &Facts| advise(f).into_iter().find(|i| i.rule == "bp.convergence.energy");
     f.run = Some(run.clone());
     let i = told(&f).unwrap();
-    assert!(i.severity == Severity::Warning && i.message.contains("wrong near [1.02, 0.03, 0] m: it moves at 471 m/s there and holds 246 times more energy"), "{}", i.message);
+    assert!(i.severity == Severity::Warning && i.message.contains("wrong near (1.02, 0.03, 0) m: it moves at 471 m/s there and holds 246 times more energy"), "{}", i.message);
     assert!(i.message.contains("(12 cells like it)") && i.hint.as_ref().unwrap().contains("Standard"), "{i:?}");
     assert!(plain_for(&i).unwrap().starts_with("Run at a finer fidelity, or make the cells finer"));
     // a Draft that found no more than a rough answer is not where this case stands
@@ -262,10 +286,17 @@ fn a_draft_that_ends_before_all_has_settled_is_sent_on_to_standard() {
     assert_eq!(convergence(&f), [("bp.convergence.residuals".to_string(), Severity::Warning), ("bp.convergence.settled".to_string(), Severity::Warning)]);
     // a Draft ends when its headline value has roughly settled: that the rest has not is told,
     // but the next step is Standard, not more iterations on the coarse mesh
-    f.run = Some(RunFacts { draft: true, ..run });
+    let drag = Settling { spread: 0.004, drift: 0.004, ..still("Drag coefficient") };
+    f.stopping.watched = vec![drag.report.clone()];
+    f.run = Some(RunFacts { draft: true, settled: vec![drag.clone(), still("Side force")], ..run });
     assert_eq!(convergence(&f), [("bp.convergence.residuals".to_string(), Severity::Info), ("bp.convergence.settled".to_string(), Severity::Info)]);
     let v = verdict(&advise(&f), f.run.as_ref(), &f.study);
     assert_eq!((v.stage, v.next.contains("run at Standard")), (Stage::ReadyToRun, true), "{v:?}");
+    let residuals = |f: &Facts| advise(f).into_iter().find(|i| i.rule == "bp.convergence.residuals").map(|i| i.message);
+    assert!(residuals(&f).unwrap().ends_with("a Draft stops as soon as its answer has roughly settled"));
+    // or when its iterations are up
+    f.run.as_mut().unwrap().settled[0].drift = 0.09;
+    assert!(residuals(&f).unwrap().ends_with("this Draft ended before its answer had settled"));
 }
 
 #[test]
@@ -297,6 +328,15 @@ fn a_small_load_that_hardly_counts_leaves_a_settled_result_valid() {
     assert!(severity == Severity::Info && text.contains("the forces are flat"), "{text}");
     let plainly = |rule: &str| plain_for(all.iter().find(|i| i.rule == rule).unwrap()).unwrap();
     assert!(plainly("bp.convergence.settled").contains("The answer holds") && plainly("bp.convergence.residuals").contains("have come to rest"));
+    // inside a pipe nobody asks for forces
+    let pipe = Facts { passage: Some(fluidcraft_case::regime::Passage { speed: 1.0, nu: 1e-6, diameter: 0.05 }), ..f.clone() };
+    let (_, text) = of(&advise(&pipe), "bp.convergence.residuals").unwrap();
+    assert!(text.contains("but the answer has settled"), "{text}");
+    // nor of a part whose temperature is the answer
+    let warm = Settling { report: "Highest temperature of chip".into(), mean: 330.0, spread: 0.002, drift: 0.001, change: Some(37.0), ..drag.clone() };
+    let hot = Facts { run: Some(RunFacts { settled: vec![warm], ..f.run.clone().unwrap() }), ..f.clone() };
+    let (_, text) = of(&advise(&hot), "bp.convergence.residuals").unwrap();
+    assert!(text.contains("but the answer has settled"), "{text}");
     assert_eq!(verdict(&all, f.run.as_ref(), &f.study).stage, Stage::Valid);
     // swinging as little it says nothing about the flow, and moving by 1.4 % of the drag it counts
     f.run = Some(run(Settling { drift: 0.01, ..side(0.1) }));
@@ -351,12 +391,28 @@ fn an_answer_that_has_settled_stands_although_a_load_beside_it_swings() {
     let i = of(&f, "bp.convergence.residuals").unwrap();
     assert!(i.severity == Severity::Info && i.message.ends_with("but the answer has settled"), "{}", i.message);
     assert_eq!(verdict(&advise(&f), f.run.as_ref(), &f.study).stage, Stage::Valid);
+    // the lift of a drone, a thirtieth of its drag, swings by more than itself
+    f.run = run(warm(0.0034), Settling { of_largest: Some(0.033), ..lift(1.21) });
+    let i = of(&f, "bp.convergence.settled").unwrap();
+    assert!(i.message.starts_with("Lift force keeps swinging by 121 %, 4.0 % of the case's largest load, at the end of the steady run, but"), "{}", i.message);
     // one that sways by less than the flow of an unsteady run does leaves it standing too, but not one that keeps falling
     for (drift, severity, says) in [(0.01, Severity::Info, "Lift force keeps swinging by 4 %"), (0.03, Severity::Warning, "Lift force still moves by 4.0 %")] {
         f.run = run(warm(0.0034), Settling { drift, of_largest: Some(0.6), ..lift(0.04) });
         let i = of(&f, "bp.convergence.settled").unwrap();
         assert!(i.severity == severity && i.message.starts_with(says), "{i:?}");
     }
+    // the drag itself stands beside a temperature too, but not beside a load that the run is made for
+    let swings = Settling { spread: 0.07, drift: 0.01, ..drag.clone() };
+    let two = |of: Settling| Some(RunFacts { finished: true, steady: true, steps: 347, settled: vec![of, swings.clone()], ..Default::default() });
+    f.run = two(warm(0.008));
+    assert!(of(&f, "bp.physics.unsteady_flow").is_none(), "{:?}", advise(&f));
+    let i = of(&f, "bp.convergence.settled").unwrap();
+    assert_eq!(
+        (i.severity, i.message.as_str()),
+        (Severity::Info, "Drag force keeps swinging by 7 % at the end of the steady run, but the answer has settled (Highest temperature of Sink)")
+    );
+    f.run = two(Settling { change: None, ..warm(0.008) });
+    assert!(of(&f, "bp.physics.unsteady_flow").is_some(), "{:?}", advise(&f));
     // a lift about zero swings by a share of the drag itself
     let about_zero = |swings: f64| Settling { scale: Some(("Drag force".into(), 1.4e-3)), of_largest: None, ..lift(swings) };
     f.run = run(warm(0.0034), about_zero(0.12));
@@ -533,6 +589,26 @@ fn settling_and_y_plus_statistics() {
     assert!((y.above - 0.5).abs() < 1e-12);
 }
 
+/// Where the layers of one wall end at another that has none, each has a strip of it with a y+ of thousands: as many as there are
+/// layers, and next to nothing of the wall.
+#[test]
+fn the_wall_y_plus_is_told_by_the_area_of_the_wall() {
+    let range = WallTreatment::AllYPlus.y_plus_range();
+    // nine tenths of the pieces have y+ 2 or 15, the others are strips
+    let wall = |strips: f64| (0..1000).map(move |i| if i % 10 == 0 { (4000.0, strips) } else { (if i % 2 == 0 { 2.0 } else { 15.0 }, 0.04) });
+    let y = YPlus::by_area(wall(0.0002), range).unwrap();
+    assert_eq!((y.min, y.max), (2.0, 15.0));
+    assert!(y.above < 0.001 && y.below == 0.0, "{y:?}");
+    assert_eq!(y.in_words(1), "2.0–15.0 over 98 % of the wall (median 15.0)");
+    let mut f = fv(Turbulence::KOmegaSst, 100.0);
+    f.run = Some(RunFacts { finished: true, wall_y_plus: Some(y), ..Default::default() });
+    let told = |f: &Facts| advise(f).into_iter().find(|i| i.rule == "bp.mesh.wall_y_plus").expect("a line on the wall y+");
+    assert!(told(&f).severity == Severity::Info && told(&f).message.contains("in the range the automatic wall treatment handles"), "{}", told(&f).message);
+    // as large as the others they are a tenth of the wall
+    f.run.as_mut().unwrap().wall_y_plus = YPlus::by_area(wall(0.05), range);
+    assert!(told(&f).severity == Severity::Warning && told(&f).message.contains("12 % of the wall is above y+ 300"), "{}", told(&f).message);
+}
+
 #[test]
 fn long_runs_need_restart_files() {
     use fluidcraft_case::setup::{Time, Turbulence, WallTreatment};
@@ -665,6 +741,8 @@ fn heated(buoyancy: bool, t_hot: f64, speed: f64) -> Facts {
     let mut e = fluidcraft_case::setup::Energy::at(288.15);
     e.buoyancy = buoyancy;
     f.heat = Some(HeatFacts {
+        made_warmer: None,
+        let_in_for_nothing: None,
         physics: "Fluid".into(),
         energy: Some(e),
         g: Some(9.81),
@@ -677,8 +755,40 @@ fn heated(buoyancy: bool, t_hot: f64, speed: f64) -> Facts {
         speed,
         scalars_without_source: vec![],
         scalars: vec![],
+        even: false,
     });
     f
+}
+
+/// Heat that is solved with nothing in the case that is warmer or colder than the rest answers nothing.
+#[test]
+fn heat_with_the_same_temperature_everywhere_is_told() {
+    let mut f = heated(false, 288.15, 5.0);
+    let id = "bp.heat.nothing_warmer";
+    let told = |f: &Facts| advise(f).into_iter().find(|i| i.rule == id);
+    assert!(told(&f).is_none());
+    f.heat.as_mut().unwrap().even = true;
+    let i = told(&f).unwrap();
+    assert!(i.message.contains("stays at the 288.15 K it starts with"), "{}", i.message);
+    let fix = i.fix.unwrap();
+    assert_eq!((fix.label.as_str(), fix.command.as_str(), &fix.params), ("Switch heat off", "energy.set", &serde_json::json!({"physics": "Fluid", "energy": null})));
+    // the lattice carries heat as well
+    f.solver = SolverKind::Lbm;
+    assert!(told(&f).is_some());
+}
+
+/// Where nothing blows, an outlet that lets fluid back in sets up a stream of its own.
+#[test]
+fn outlets_that_let_still_fluid_back_in_are_told() {
+    let mut f = heated(true, 308.15, 0.0);
+    let id = "bp.heat.open_sides";
+    let told = |f: &Facts| advise(f).into_iter().find(|i| i.rule == id);
+    assert!(told(&f).is_none());
+    f.heat.as_mut().unwrap().let_in_for_nothing = Some(("Tunnel".into(), vec!["Outlet".into(), "Tunnel sides".into()]));
+    let i = told(&f).unwrap();
+    assert!(i.severity == Severity::Warning && i.message.starts_with("nothing blows here, and \"Outlet\" and \"Tunnel sides\" let fluid back in for nothing: "), "{}", i.message);
+    let fix = i.fix.unwrap();
+    assert_eq!((fix.label.as_str(), fix.command.as_str(), &fix.params), ("Open the sides to fluid at rest", "case.still_air", &serde_json::json!({"region": "Tunnel"})));
 }
 
 #[test]
@@ -691,8 +801,19 @@ fn heat_rules_speak_where_the_physics_needs_them() {
     let f = heated(false, 308.15, 0.5);
     let i = advise(&f).into_iter().find(|i| i.rule == "bp.heat.buoyancy_off").unwrap();
     assert_eq!(i.fix.as_ref().unwrap().params["energy"]["buoyancy"], true);
+    assert!(i.message.starts_with("the flow is slow, 0.5 m/s, and temperatures 20 K apart set the fluid in motion by themselves: "), "{}", i.message);
     // at 20 m/s it does not
     assert!(!has(&heated(false, 308.15, 20.0), "bp.heat.buoyancy_off"));
+    // so it is for a part that makes heat, whose temperature is an estimate, and where gravity is off too
+    let made = |speed: f64, g: Option<f64>| {
+        let mut f = heated(false, 288.15, speed);
+        let h = f.heat.as_mut().unwrap();
+        (h.t_range, h.made_warmer, h.g, h.length) = (None, Some(30.0), g, 0.1);
+        f
+    };
+    let i = advise(&made(0.05, None)).into_iter().find(|i| i.rule == "bp.heat.buoyancy_off").unwrap();
+    assert!(i.severity == Severity::Warning && i.message.contains("what is about 30 K warmer rises through it by itself"), "{}", i.message);
+    assert!(has(&made(0.5, Some(9.81)), "bp.heat.buoyancy_off") && !has(&made(2.0, None), "bp.heat.buoyancy_off"));
     // natural convection in a 1 m room at 20 K: Ra ≈ 2e9, turbulent; laminar is flagged
     let mut f = heated(true, 308.15, 0.0);
     f.physics.as_mut().unwrap().turbulence = Turbulence::Laminar;
@@ -895,6 +1016,10 @@ fn laminar_compressible_flow_wants_a_viscosity_that_follows_the_temperature() {
     let i = &v[0];
     assert_eq!((i.severity, i.node.0.as_str()), (Severity::Warning, "materials/Air"));
     assert!(i.message.contains("Mach 3.5") && i.message.contains("908 K") && i.message.contains("2.4 times"), "{}", i.message);
+    let said = in_everyday_units(|| {
+        advise(&gas(3.5, Turbulence::Laminar, Some(with.clone()))).into_iter().find(|i| i.rule == "bp.physics.constant_viscosity_compressible").unwrap().message
+    });
+    assert!(said.contains("towards 635 °C, where") && said.contains("as at -10 °C:"), "{said}");
     let fix = i.fix.as_ref().unwrap();
     assert_eq!(fix.command, "material.set");
     assert_eq!(fix.params["material"]["sutherland"]["constant"], 110.4);
@@ -1544,7 +1669,52 @@ fn time_steps_that_all_run_out_of_inner_iterations_are_flagged() {
 }
 
 fn conducting(name: &str, density: f64, k: f64, length: Option<f64>, h: Option<f64>) -> SolidFacts {
-    SolidFacts { name: name.into(), thin_wall: false, density, specific_heat: 900.0, conductivity: k, length, h, coupled: true, unwatched: false }
+    SolidFacts { name: name.into(), thin_wall: false, density, specific_heat: 900.0, conductivity: k, length, h, coupled: true, unwatched: false, across: None, radiating: None }
+}
+
+/// An aluminium block of 20 × 20 × 4 mm that gives 20 W to air at 3 m/s and 20 °C is at 405 °C in its run. A black one radiates
+/// so much that it would be at 290 °C: 46.3 W/(m²·K) of the air and σ (T⁴ − T₀⁴) make its 17 837 W/m² there. The run knows nothing
+/// of that, so the advice says it.
+#[test]
+fn the_heat_a_hot_part_radiates_is_told() {
+    let rule = "bp.cht.radiation_left_out";
+    let told = |f: &Facts| advise(f).into_iter().find(|i| i.rule == rule).map(|i| (i.severity, i.message));
+    let mut f = fv(Turbulence::KOmegaSst, 3.0);
+    f.solids = vec![SolidFacts {
+        radiating: Some(RadiatingSolid { gas: 293.15, flux: 17_837.0, open: 1.0, alone: true, report: Some("Highest temperature of Block".into()) }),
+        ..conducting("Block", 2700.0, 237.0, Some(1.43e-3), Some(48.0))
+    }];
+    // before the run: by the air's 48 W/(m²·K) along a plate
+    let (severity, says) = told(&f).expect("before the run");
+    assert!(severity == Severity::Warning && says.contains("the flow alone would leave solid \"Block\" at about 665 K") && says.contains("at about 559 K"), "{says}");
+    // after it: by what the run found
+    let mut run = RunFacts { finished: true, steady: true, ..Default::default() };
+    run.settled = vec![Settling {
+        report: "Highest temperature of Block".into(),
+        mean: 678.4,
+        spread: 0.001,
+        drift: 0.001,
+        scale: None,
+        of_largest: None,
+        change: Some(385.2),
+        over: None,
+        rest: None,
+    }];
+    f.run = Some(run);
+    let (severity, says) = told(&f).expect("after the run");
+    assert!(severity == Severity::Warning && says.contains("the run has solid \"Block\" at 678 K") && says.contains("at about 564 K"), "{says}");
+    let says = in_everyday_units(|| told(&f)).unwrap().1;
+    assert!(says.contains("at 405 °C") && says.contains("at about 291 °C"), "{says}");
+    // half the surface sees only the rest of the part: it loses less
+    f.solids[0].radiating.as_mut().unwrap().open = 0.5;
+    assert!(told(&f).unwrap().1.contains("at about 602 K"), "{:?}", told(&f));
+    // a fast stream takes the heat before the part gets hot enough to radiate
+    f.run.as_mut().unwrap().settled[0].mean = 325.0;
+    assert_eq!(told(&f), None);
+    // one of several parts: nobody knows how hot it gets before the run
+    f.solids[0].radiating.as_mut().unwrap().alone = false;
+    f.run = None;
+    assert_eq!(told(&f), None);
 }
 
 #[test]
@@ -1557,7 +1727,7 @@ fn conducting_solids_get_biot_wall_law_time_and_unit_advice() {
     let biot = v.iter().find(|i| i.rule == "bp.cht.biot").unwrap();
     assert_eq!(biot.severity, Severity::Info);
     assert_eq!(biot.node.to_string(), "solids/Block");
-    assert!(biot.message.contains("2.50e-3") && biot.message.contains("8.10 min"), "{}", biot.message);
+    assert!(biot.message.contains("about 0.0025") && biot.message.contains("8.1 min"), "{}", biot.message);
     // steady, all y+, no run: nothing else about the solid
     assert!(v.iter().filter(|i| i.rule.starts_with("bp.cht.")).count() == 1, "{v:?}");
     // a poor conductor (k = 0.2, PVC-like) has Bi = 2.5: no lumped hint
@@ -1800,7 +1970,7 @@ fn multiphase_rules_follow_the_cells_across_a_layer_and_the_densities() {
     let i = advise(&layered(0.1, Some(0.05))).into_iter().find(|i| i.rule == "bp.multiphase.interface_resolution").unwrap();
     assert_eq!(i.severity, Severity::Warning);
     let i = advise(&layered(0.1, None)).into_iter().find(|i| i.rule == "bp.multiphase.interface_resolution").unwrap();
-    assert!(i.severity == Severity::Info && i.message.contains("2.00e-2 m or finer"), "{}", i.message);
+    assert!(i.severity == Severity::Info && i.message.contains("0.02 m or finer"), "{}", i.message);
     // mercury under water under air: 11 241 times as dense as the air
     let mut heavy = layered(0.3, Some(0.05));
     heavy.multiphase.as_mut().unwrap().fluids = vec![("Mercury".into(), 13534.0), ("Water".into(), 998.2), ("Air".into(), 1.204)];
@@ -2469,7 +2639,7 @@ fn courant_number_a_run_reached_and_a_failure_it_probably_caused() {
     assert!(mine(&run(None, co(0.8, 0.5))).is_none());
     // a run above 1: where, the share of cells, halved step and Courant limit
     let i = mine(&run(None, co(3.2, 2.0))).unwrap();
-    assert!(i.message.contains("reached 3.2 near [1.5, 0.25, -0.1] m") && i.message.contains("0 % of the cells above 1"), "{}", i.message);
+    assert!(i.message.contains("reached 3.2 near (1.5, 0.25, -0.1) m") && i.message.contains("0 % of the cells above 1"), "{}", i.message);
     let fix = i.fix.as_ref().unwrap();
     assert_eq!(fix.command, "value.set");
     assert_eq!(fix.params["value"]["max_dt"], 0.005);
@@ -2482,7 +2652,7 @@ fn courant_number_a_run_reached_and_a_failure_it_probably_caused() {
     c.max_interface = Some(0.9);
     c.interface_at = Some([0.0, 0.0, 0.1]);
     let i = mine(&run(None, c.clone())).unwrap();
-    assert!(i.message.contains("free surface reached 0.9 near [0, 0, 0.1] m"), "{}", i.message);
+    assert!(i.message.contains("free surface reached 0.9 near (0, 0, 0.1) m"), "{}", i.message);
     c.alpha_substeps = Some(2);
     assert!(mine(&run(None, c)).is_none());
     // a failed run with a high Courant number: named as the likely cause; with a low one, left alone
@@ -2785,22 +2955,42 @@ fn one_surface_part_with_a_force_report_is_offered_a_split_and_many_surfaces_a_b
     use crate::LoadPartFacts;
     let mut f = fv(Turbulence::KOmegaSst, 1e6);
     // no load report: nothing to say
-    f.load_parts = Some(LoadPartFacts { parts: vec![("Car".into(), 1, "Car".into())], total_only: vec![], loads: 0 });
+    f.load_parts = Some(LoadPartFacts { parts: vec![("Car".into(), 1, "Car".into())], ..Default::default() });
     assert!(!rules(&f).iter().any(|r| r.starts_with("bp.reports.")));
     // a report on a part that is one surface: split it, with a fix that runs
-    f.load_parts = Some(LoadPartFacts { parts: vec![("Car".into(), 1, "Car".into())], total_only: vec!["Drag".into()], loads: 1 });
-    let found = crate::rules::all(&f);
-    let i = found.iter().find(|i| i.rule == "bp.reports.split_parts").expect("split rule");
-    assert_eq!(i.severity, Severity::Info);
-    assert_eq!(i.fix.as_ref().unwrap().command, "part.surface.split");
-    assert!(!found.iter().any(|i| i.rule == "bp.reports.per_surface"));
+    let one = |apart: usize| LoadPartFacts { parts: vec![("Car".into(), 1, "Car".into())], apart, total_only: vec!["Drag".into()], loads: 1 };
+    let split = |f: &Facts| crate::rules::all(f).into_iter().find(|i| i.rule == "bp.reports.split_parts").expect("split rule");
+    // by angle where it hangs together, or is so many pieces that its triangles are not joined
+    for apart in [1, 5000] {
+        f.load_parts = Some(one(apart));
+        let i = split(&f);
+        assert_eq!(i.severity, Severity::Info);
+        assert_eq!(i.fix.as_ref().map(|x| (x.command.as_str(), x.params["by"].clone())), Some(("part.surface.split", "angle".into())), "{apart}");
+    }
+    assert!(!crate::rules::all(&f).iter().any(|i| i.rule == "bp.reports.per_surface"));
+    // three houses in one file, or a car's wheels beside its body: apart
+    f.load_parts = Some(one(3));
+    let i = split(&f);
+    assert!(i.message.contains("one surface made of 3 separate pieces"), "{}", i.message);
+    assert_eq!(i.fix.as_ref().unwrap().params["by"], "apart");
     // several surfaces and a total-only report: point at Per surface
-    f.load_parts = Some(LoadPartFacts { parts: vec![("Car".into(), 5, "Body_1".into())], total_only: vec!["Drag".into()], loads: 1 });
+    let five = |total_only: Vec<String>| LoadPartFacts { parts: vec![("Car".into(), 5, "Body_1".into())], apart: 0, total_only, loads: 1 };
+    f.load_parts = Some(five(vec!["Drag".into()]));
     let found = crate::rules::all(&f);
-    assert!(found.iter().any(|i| i.rule == "bp.reports.per_surface"));
+    let i = found.iter().find(|i| i.rule == "bp.reports.per_surface").expect("breakdown rule");
+    assert_eq!(i.fix.as_ref().map(|x| (x.command.as_str(), x.params["path"].clone())), Some(("object.patch", "/per_surface".into())));
     assert!(!found.iter().any(|i| i.rule == "bp.reports.split_parts"));
+    // the lattice solver gives no breakdown: a report for each surface
+    f.solver = SolverKind::Lbm;
+    let found = crate::rules::all(&f);
+    let i = found.iter().find(|i| i.rule == "bp.reports.per_surface").expect("breakdown rule");
+    assert!(i.fix.is_none() && i.message.contains("a report of its own"), "{i:?}");
+    // and nothing where one of the surfaces has its own
+    f.load_parts = Some(LoadPartFacts { loads: 2, ..five(vec!["Drag".into()]) });
+    assert!(!rules(&f).iter().any(|r| r.starts_with("bp.reports.")));
+    f.solver = SolverKind::Fv;
     // already per surface: quiet
-    f.load_parts = Some(LoadPartFacts { parts: vec![("Car".into(), 5, "Body_1".into())], total_only: vec![], loads: 1 });
+    f.load_parts = Some(five(vec![]));
     assert!(!rules(&f).iter().any(|r| r.starts_with("bp.reports.")));
 }
 

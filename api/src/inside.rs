@@ -4,12 +4,14 @@
 //! ([`before`], [`after`]): lids on the openings of the parts, the finite-volume solver, and the
 //! reports that fit. `region.inside` lists the openings the flow goes through.
 
-use crate::commands::{bad, cmd, keep_stl_part, ApiError, CommandSpec, NoParams};
+use crate::changes::with_unit;
+use crate::commands::{bad, cmd, keep_stl_part, within, ApiError, CommandSpec, NoParams};
 use crate::session::Session;
 use fluidcraft::case::{Case, Edit, MeshKind, PolySource, RansModel, SolverMethod, TimeScheme};
 use fluidcraft::inside::{Inside, Role};
 use fluidcraft::surfaceops::SurfaceOp;
-use fluidcraft_case::setup::{BoundaryKind, Region, SetupEdit};
+use fluidcraft_case::issue::NodePath;
+use fluidcraft_case::setup::{BoundaryKind, Change, Region, SetupEdit};
 use fluidcraft_fv::auto_mesh::inside::{Bound, Fluid, Side};
 use serde_json::{json, Value};
 use std::path::Path;
@@ -18,7 +20,7 @@ pub fn commands() -> Vec<CommandSpec> {
     vec![cmd(
         "region.inside",
         true,
-        "The fluid inside the case's parts, when its region's domain says it is there (region.set, domain {\"fluid\": \"inside\"}): the openings the flow comes in and goes out through, each with its boundary, its middle (m), the normal out of the fluid, its area (m²) and its hydraulic diameter (m), and the fluid's volume, its wall area and its mean hydraulic diameter 4 V / A.",
+        "The fluid inside the case's parts, when its region's domain says it is there (region.set, domain {\"fluid\": \"inside\"}): the openings the flow comes in and goes out through, each with its boundary, its middle (m), the normal out of the fluid, its area (m²) and its hydraulic diameter (m); what each inlet brings, as a mean speed, a volume and a mass a second; and the fluid's volume, its wall area and its mean hydraulic diameter 4 V / A.",
         |s, _: NoParams| Ok(describe(&s.case).into()),
     )]
 }
@@ -92,8 +94,11 @@ fn fastest(case: &Case, region: &Region, made: &Inside) -> Option<(f64, f64)> {
         fluidcraft_case::setup::Phases::Single { material } | fluidcraft_case::setup::Phases::FreeSurface { liquid: material, .. } => case.setup.material(material),
     }).map_or(1.0, |m| m.density);
     let openings: Vec<usize> = (0..made.pieces.len()).filter(|&k| bound_of(region, made, k) == Bound::Opening).collect();
-    let mut inlets: Vec<(f64, f64)> = vec![];
+    // the speed and the width of each, those that a pressure drives apart with their area
+    let mut through: Vec<(f64, f64)> = vec![];
+    let mut driven: Vec<(f64, f64, f64)> = vec![];
     let (mut flow, mut out) = (0.0, (0.0, 0.0));
+    let leaves_at = region.boundaries.iter().filter_map(|b| if let BoundaryKind::Outlet { pressure } = b.kind { Some(pressure) } else { None }).reduce(f64::min).unwrap_or(0.0);
     for b in region.boundaries.iter() {
         // the area and the rim of the openings the boundary has
         let of_it = openings.iter().map(|&k| &made.pieces[k]).filter(|p| region.boundary_for(&p.name).is_some_and(|x| x.name == b.name));
@@ -102,11 +107,13 @@ fn fastest(case: &Case, region: &Region, made: &Inside) -> Option<(f64, f64)> {
             continue;
         }
         let speed = match b.kind {
-            BoundaryKind::Inlet { speed, .. } => speed,
+            BoundaryKind::Inlet { speed, .. } => b.mass_flow.map_or(speed, |m| m / density / area),
             BoundaryKind::MassFlowInlet { mass_flow_rate, .. } => mass_flow_rate / density / area,
             BoundaryKind::VolumeFlowInlet { volume_flow_rate, .. } => volume_flow_rate / area,
-            // Bernoulli, with all of it as speed
-            BoundaryKind::TotalPressureInlet { total_pressure, .. } => (2.0 * total_pressure.max(0.0) / density).sqrt(),
+            BoundaryKind::TotalPressureInlet { total_pressure, .. } => {
+                driven.push((fluidcraft_case::regime::speed_of_a_drop(total_pressure - leaves_at, density), 4.0 * area / rim, area));
+                continue;
+            }
             BoundaryKind::Outlet { .. } | BoundaryKind::Outflow { .. } => {
                 out = (out.0 + area, out.1 + rim);
                 continue;
@@ -114,12 +121,17 @@ fn fastest(case: &Case, region: &Region, made: &Inside) -> Option<(f64, f64)> {
             _ => continue,
         };
         flow += speed.abs() * area;
-        inlets.push((speed.abs(), 4.0 * area / rim));
+        through.push((speed.abs(), 4.0 * area / rim));
     }
+    // a pressure gives its speed where the way is narrowest, and no more than that flows through the wider openings
+    let (most, at_most): (f64, f64) = (driven.iter().map(|d| d.0 * d.2).sum(), driven.iter().fold(0.0, |v, d| v.max(d.0)));
+    let share = if out.0 > 0.0 && most > at_most * out.0 { at_most * out.0 / most } else { 1.0 };
+    through.extend(driven.iter().map(|d| (share * d.0, d.1)));
+    flow += share * most;
     if out.0 > 0.0 {
-        inlets.push((flow / out.0, 4.0 * out.0 / out.1));
+        through.push((flow / out.0, 4.0 * out.0 / out.1));
     }
-    inlets.into_iter().filter(|f| f.0 > 0.0).max_by(|a, b| a.0.total_cmp(&b.0))
+    through.into_iter().filter(|f| f.0 > 0.0).max_by(|a, b| a.0.total_cmp(&b.0))
 }
 
 /// The surfaces around the material of the parts that conduct heat, by name, when the fluid is
@@ -154,15 +166,61 @@ pub fn describe(case: &Case) -> Value {
         })
         .collect();
     let passages = region.map(|r| passages(case, r, &made));
+    let inlets: Vec<Value> = region
+        .into_iter()
+        .flat_map(|r| r.boundaries.iter())
+        .filter_map(|b| {
+            let f = case.inflow(b)?;
+            Some(json!({"boundary": b.name, "speed_m_s": f.speed, "volume_flow_m3_s": f.volume, "mass_flow_kg_s": f.mass, "area_m2": f.area}))
+        })
+        .collect();
     json!({
         "inside": true,
         "openings": openings,
+        "inlets": inlets,
         "volumes": made.volumes.len(),
         "bodies": made.bodies(),
         "volume_m3": made.volume,
         "wall_area_m2": passages.map(|p| p.walls),
         "hydraulic_diameter_m": passages.map(|p| p.diameter),
     })
+}
+
+/// The kind of inlet that brings the flow a ready-made start asks for (its `flow` or `mass_flow`), as `boundary.set` takes
+/// it; None where it asks for a speed.
+pub(crate) fn flow_asked_for(i: &fluidcraft::model::InternalFlow) -> Result<Option<Value>, ApiError> {
+    within("flow", i.flow, 1e-12, 1e6)?;
+    within("mass_flow", i.mass_flow, 1e-12, 1e9)?;
+    Ok(match (i.speed, i.flow, i.mass_flow) {
+        (_, None, None) => None,
+        (None, Some(q), None) => Some(json!({"type": "volume_flow_inlet", "volume_flow_rate": q})),
+        (None, None, Some(m)) => Some(json!({"type": "mass_flow_inlet", "mass_flow_rate": m})),
+        _ => return Err(bad("give one of speed, flow and mass_flow: each of them says how much comes in")),
+    })
+}
+
+/// Have the inlet of a new case be of `kind` ([`flow_asked_for`]). A note where it cannot, and else on the speed that the
+/// flow comes to, which says whether it was meant for so narrow a pipe.
+pub(crate) fn bring(s: &mut Session, kind: Value) -> Option<String> {
+    let Some((region, name)) = s.case.tunnel_inlet().map(|(r, b)| (r.to_string(), b.to_string())) else {
+        return Some("no inlet has the flow you gave: the part has no opening that it could come in through".into());
+    };
+    if let Err(e) = crate::commands::run_inside(s, "boundary.set", json!({"region": region, "name": name, "kind": kind})) {
+        return Some(format!("inlet \"{name}\" does not have the flow you gave: {}", e.message));
+    }
+    let (_, f) = s.case.speed_by_flow()?;
+    Some(format!("the flow comes in at {} on average, through {}", with_unit(f.speed, "m/s"), with_unit(f.area, "m²")))
+}
+
+/// Where the fluid comes in and where it goes out, in words.
+fn in_and_out(case: &Case) -> Option<String> {
+    let (made, region) = (case.inside()?.ok()?, case.setup.regions.get(0)?);
+    let ways = |of: fn(&BoundaryKind) -> bool| -> Option<String> {
+        let names: Vec<String> = made.openings().into_iter().filter(|o| region.boundary_for(&o.name).is_some_and(|b| of(&b.kind))).map(|o| o.name).collect();
+        (!names.is_empty()).then(|| crate::meshstudy::and(&names))
+    };
+    let (from, to) = (ways(BoundaryKind::lets_flow_in)?, ways(|k| matches!(k, BoundaryKind::Outlet { .. } | BoundaryKind::Outflow { .. }))?);
+    Some(format!("the fluid comes in through {from} and leaves through {to}"))
 }
 
 /// Before `e` changes the setup: when it moves the fluid of the case's region inside the parts, what
@@ -218,19 +276,42 @@ fn enter(s: &mut Session) -> Result<Vec<String>, ApiError> {
     Ok(told)
 }
 
-/// After the fluid moved: the setup follows, with the reports that fit where it is now, and `out`
-/// says what was done (`told`) and what the fluid is.
-pub(crate) fn after(s: &mut Session, mut told: Vec<String>, out: &mut Value) {
+/// The opening `surface` has another type now: a boundary of its alone that is still called "Inlet" or "Outlet" and is neither
+/// of the kind gets a name that fits, that of the other where it is free and else the opening's. Returns its node and what
+/// was done.
+pub(crate) fn named_as_it_is(case: &mut Case, region: &str, surface: &str) -> Option<(NodePath, Change)> {
+    use fluidcraft::model::{INLET, OUTLET};
+    let r = case.setup.regions.get(0).filter(|r| r.name == region && r.domain.is_inside())?;
+    let b = r.boundaries.iter().find(|b| b.surfaces.as_slice() == [surface])?;
+    let (comes_in, goes_out) = (b.kind.lets_flow_in(), matches!(b.kind, BoundaryKind::Outlet { .. } | BoundaryKind::Outflow { .. }));
+    if !(b.name == INLET && !comes_in || b.name == OUTLET && !goes_out) {
+        return None;
+    }
+    let free = |n: &&str| r.boundaries.find(n).is_none();
+    let label = fluidcraft_case::setup::surface_label(surface);
+    let other = [(comes_in, INLET), (goes_out, OUTLET)].into_iter().find(|x| x.0).map(|x| x.1);
+    let (was, new) = (b.name.clone(), other.filter(free).or(Some(label.as_str()).filter(free))?.to_string());
+    let node = crate::setupedit::rename_in_case(case, fluidcraft_case::setup::SetupKind::Boundary, &was, Some(region), &new).ok()?;
+    let word = crate::nodeactions::boundary_type(case.setup.regions.by_name(region)?.boundaries.by_name(&new)?).word.to_lowercase();
+    Some((node, Change { field: "Name".into(), value: new, reason: format!("\"{was}\" is {} now", a(&word)) }))
+}
+
+/// "an outlet", "a wall".
+fn a(word: &str) -> String {
+    format!("{} {word}", if word.starts_with(['a', 'e', 'i', 'o', 'u']) { "an" } else { "a" })
+}
+
+/// After the fluid moved: the setup follows, with the reports that fit where it is now, and `out` says what the fluid is.
+/// Returns what was done, which begins with `told`.
+pub(crate) fn after(s: &mut Session, mut told: Vec<String>, out: &mut Value) -> Vec<String> {
     s.case.sync_setup_parts();
-    told.extend(s.case.fit_reports());
     if s.case.fluid_inside() {
         let ways = |f: fn(&BoundaryKind) -> bool| s.case.setup.regions.get(0).is_some_and(|r| r.boundaries.iter().any(|b| f(&b.kind)));
-        if !ways(|k| matches!(k, BoundaryKind::Inlet { .. })) && !ways(|k| matches!(k, BoundaryKind::Outlet { .. })) {
+        if !ways(BoundaryKind::lets_flow_in) && !ways(|k| matches!(k, BoundaryKind::Outlet { .. })) {
             told.push("no surface of the parts is an opening: all of them are walls".into());
         }
+        told.extend(in_and_out(&s.case));
         out["inside"] = describe(&s.case);
     }
-    if !told.is_empty() {
-        out["notes"] = json!(told);
-    }
+    told
 }

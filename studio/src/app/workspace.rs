@@ -347,7 +347,7 @@ impl Studio {
 
     fn capture_view(&self) -> CaseView {
         let (folds, fold_mode) = crate::folds::with(|f| (f.open.clone(), f.mode));
-        CaseView { tabs: self.tab_keys(), active: self.active, selected: self.selected.path(), folds, fold_mode, layout: self.layout.clone() }
+        CaseView { tabs: self.tab_keys(), active: self.active, selected: self.selected.path(), folds, fold_mode, layout: self.layout.clone(), runs: self.runs.columns.clone() }
     }
 
     /// Keep the open tabs, selection, folders and layout of the case now (not yet written).
@@ -364,6 +364,7 @@ impl Studio {
         self.nav.clear();
         self.link_sync.reset();
         let kept = self.session.case_path.as_deref().and_then(|p| self.view_states.get(p)).cloned();
+        self.runs = crate::runs::RunsTab::of(kept.as_ref().and_then(|v| v.runs.clone()));
         let Some(v) = kept else {
             crate::folds::with(|f| f.restore(Default::default(), None));
             self.layout = Default::default();

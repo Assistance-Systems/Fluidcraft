@@ -71,6 +71,7 @@ use crate::tunnel::{TunnelFaces, TunnelOpts, U_LAT, WIND_PEAK_LAT};
 use fluidcraft_case::fire::with_products;
 use fluidcraft_case::setup::{Boundary, BoundaryKind, Continuum, InletGiven, Material, ThermalBc, ZoneShape};
 use fluidcraft_case::species::{self as mix, DensityModel, GasProperties, Species};
+use fluidcraft_case::units::In;
 use fluidcraft_case::zones::{PhysicsZone, ZoneModel};
 use rayon::prelude::*;
 use std::f64::consts::TAU;
@@ -288,7 +289,7 @@ impl<'a> Air<'a> {
             air.nu = nu * rho / air.rho;
         }
         if !(air.rho > 0.0 && air.rho.is_finite() && air.nu > 0.0 && air.nu.is_finite()) {
-            return Err(format!("the density of the fluid is {} kg/m³ at {reference} K: check its density model, the reference pressure and the reference temperature", air.rho));
+            return Err(format!("the density of the fluid is {} at {}: check its density model, the reference pressure and the reference temperature", In(air.rho, "kg/m³"), In(reference, "K")));
         }
         if c.energy.is_some() {
             let name = m.map_or("of the tunnel", |m| m.name.as_str());

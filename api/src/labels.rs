@@ -42,7 +42,7 @@ pub fn change(before: &Case, after: &Case) -> String {
 
 /// Bookkeeping fields of the case file that follow other settings: not what a person changed.
 fn hidden(path: &str) -> bool {
-    ["template_inputs", "inlet_synced", "answer_synced", "directions_synced"].iter().any(|k| path.starts_with(k)) || path == "fluidcraft_case"
+    ["template_inputs", "inlet_synced", "answer_synced", "reports_synced", "directions_synced"].iter().any(|k| path.starts_with(k)) || path == "fluidcraft_case"
 }
 
 // ------------------------------------------------------------------------------- commands
@@ -211,6 +211,13 @@ pub(crate) fn field_words(field: &str) -> String {
         })
         .collect();
     parts.join(" ")
+}
+
+/// What number `field` of `node` is called where its type says so and its name does not
+/// ([`Case::number_by_type`](fluidcraft::case::Case::number_by_type)): "heat flux", "temperature at the outside".
+pub(crate) fn words_by_type(case: &fluidcraft::case::Case, node: &str, field: &str) -> Option<String> {
+    let (_, words) = case.number_by_type(node, field)?;
+    Some(if field.starts_with("outside.") { format!("{words} at the outside") } else { words.to_string() })
 }
 
 /// The last name of a tree path: "regions/Tunnel/Inlet" → "Inlet".
@@ -432,8 +439,14 @@ fn known(id: &str, p: &Value, out: Option<&Value>) -> Option<String> {
         "boundary.split" => format!("split boundary {} by surface", quoted(s(p, "name")?)),
         "boundary.type" => {
             let t = fluidcraft_case::setup::BoundaryType::from_id(s(p, "type")?)?;
-            format!("make boundary {} a{} {}", quoted(s(p, "name")?), if matches!(t.words().chars().next(), Some('a' | 'e' | 'i' | 'o' | 'u')) { "n" } else { "" }, t.words())
+            // one surface of the boundary, or all of it
+            let what = match p.get("surface").and_then(Value::as_str) {
+                Some(one) => format!("surface {}", quoted(&fluidcraft_case::setup::surface_label(one))),
+                None => format!("boundary {}", quoted(s(p, "name")?)),
+            };
+            format!("make {what} a{} {}", if matches!(t.words().chars().next(), Some('a' | 'e' | 'i' | 'o' | 'u')) { "n" } else { "" }, t.words())
         }
+        "region.open" => format!("open all sides of region {}", quoted(s(p, "region")?)),
         "boundary.merge" => {
             let names: Vec<String> = p.get("names")?.as_array()?.iter().filter_map(Value::as_str).map(quoted).collect();
             format!("combine boundaries {}", names.join(", "))

@@ -4,6 +4,7 @@
 //! against momentum theory. The solver checks the mesh it gets when it builds a disk.
 
 use crate::{DiskFacts, Facts, SolverKind};
+use fluidcraft_case::units::In;
 use fluidcraft_case::zones::{CELLS_ALONG_RADIUS, CELLS_THROUGH_THICKNESS, FEW_CELLS};
 use fluidcraft_case::{Issue, NodePath};
 use std::f64::consts::PI;
@@ -32,10 +33,11 @@ fn cells(d: &DiskFacts, node: &NodePath, what: &str, v: &mut Vec<Issue>) {
     let n = PI * (d.radius * d.radius - d.hub * d.hub) * d.thickness / h.powi(3);
     let want = (d.radius / CELLS_ALONG_RADIUS).min(d.thickness / CELLS_THROUGH_THICKNESS);
     let text = if n < FEW_CELLS as f64 {
-        format!("{what} gets only about {n:.0} cells of {h:.3} m from mesh \"{mesh}\": its force sits in a handful of cells")
+        format!("{what} gets only about {n:.0} cells of {h:.3} from mesh \"{mesh}\": its force sits in a handful of cells", h = In(*h, "m"))
     } else if radial < CELLS_ALONG_RADIUS || axial < CELLS_THROUGH_THICKNESS {
         format!(
-            "{what} gets cells of {h:.3} m from mesh \"{mesh}\": about {radial:.0} along its radius (at least {CELLS_ALONG_RADIUS:.0}, ITTC) and {axial:.1} through its thickness (at least {CELLS_THROUGH_THICKNESS:.0})"
+            "{what} gets cells of {h:.3} from mesh \"{mesh}\": about {radial:.0} along its radius (at least {CELLS_ALONG_RADIUS:.0}, ITTC) and {axial:.1} through its thickness (at least {CELLS_THROUGH_THICKNESS:.0})",
+            h = In(*h, "m")
         )
     } else {
         return;
@@ -43,7 +45,7 @@ fn cells(d: &DiskFacts, node: &NodePath, what: &str, v: &mut Vec<Issue>) {
     v.push(
         Issue::warning(node.clone(), text)
             .rule("bp.disk.cells")
-            .hint(format!("give mesh \"{mesh}\" a refinement zone around the disk (a cylinder a little larger than it) with cells of at most {want:.3} m")),
+            .hint(format!("give mesh \"{mesh}\" a refinement zone around the disk (a cylinder a little larger than it) with cells of at most {want:.3}", want = In(want, "m"))),
     );
 }
 
@@ -54,7 +56,7 @@ fn lattice_cells(d: &DiskFacts, node: &NodePath, what: &str, v: &mut Vec<Issue>)
     let radial = d.radius / h;
     if radial < CELLS_ALONG_RADIUS {
         v.push(
-            Issue::warning(node.clone(), format!("{what} gets cells of {h:.3} m from the lattice: about {radial:.0} along its radius (at least {CELLS_ALONG_RADIUS:.0}, ITTC)"))
+            Issue::warning(node.clone(), format!("{what} gets cells of {h:.3} from the lattice: about {radial:.0} along its radius (at least {CELLS_ALONG_RADIUS:.0}, ITTC)", h = In(*h, "m")))
                 .rule("bp.disk.cells")
                 .hint("Take more cells across the part, or bring the disk into the refinement boxes around it (grid refinement, with a longer wake where the disk stands behind the part)."),
         );
@@ -69,7 +71,7 @@ fn advance_ratio(d: &DiskFacts, node: &NodePath, what: &str, v: &mut Vec<Issue>)
         return;
     }
     let j0 = d.speed / (d.rps * 2.0 * d.radius);
-    let at = format!("{what} turns at {:.0} rpm: at the free-stream speed of {:.3} m/s its advance ratio is J = {j0:.3}", 60.0 * d.rps, d.speed);
+    let at = format!("{what} turns at {:.0} rpm: at the free-stream speed of {:.3} its advance ratio is J = {j0:.3}", 60.0 * d.rps, In(d.speed, "m/s"));
     if j0 < lo {
         v.push(
             Issue::warning(
@@ -104,7 +106,7 @@ fn momentum_theory(d: &DiskFacts, node: &NodePath, what: &str, v: &mut Vec<Issue
         v.push(
             Issue::warning(
                 node.clone(),
-                format!("{what} takes {:.4} N out of a flow of {:.3} m/s: C_T = {ct:.2}, beyond the 1 momentum theory allows a braking disk (its far wake would flow backwards)", -t, d.speed),
+                format!("{what} takes {:.4} out of a flow of {:.3}: C_T = {ct:.2}, beyond the 1 momentum theory allows a braking disk (its far wake would flow backwards)", In(-t, "N"), In(d.speed, "m/s")),
             )
             .rule("bp.disk.momentum_theory")
             .hint("check the thrust's sign and size: a disk that pushes the flow along has a positive thrust; a braking disk this heavily loaded is in the turbulent wake state, which a steady disk does not capture"),

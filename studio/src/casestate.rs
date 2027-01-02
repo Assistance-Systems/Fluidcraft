@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! What Studio remembers of a case between sessions: its open tabs, the active tab, the
-//! selected node, the open folders and the layout of the work area. Kept per case file in Studio's
+//! selected node, the open folders, the layout of the work area and the columns of its runs. Kept per case file in Studio's
 //! storage (not in the case file, so the case stays clean and is no unsaved change). Reopening the
 //! case brings it back and skips objects that no longer exist.
 
@@ -27,6 +27,8 @@ pub struct CaseView {
     pub folds: BTreeMap<String, bool>,
     pub fold_mode: Option<bool>,
     pub layout: Layout,
+    /// The reports that have a column in the Runs tab, where the user picked them.
+    pub runs: Option<Vec<String>>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -106,7 +108,7 @@ mod tests {
         layout.link_cameras = true;
         let mut folds = BTreeMap::new();
         folds.insert("\"regions\"".to_string(), false);
-        CaseView { tabs: vec!["scenes/A".into(), "plots/B".into()], active: 1, selected: sel.into(), folds, fold_mode: Some(true), layout }
+        CaseView { tabs: vec!["scenes/A".into(), "plots/B".into()], active: 1, selected: sel.into(), folds, fold_mode: Some(true), layout, runs: Some(vec!["Drag force".into()]) }
     }
 
     #[test]

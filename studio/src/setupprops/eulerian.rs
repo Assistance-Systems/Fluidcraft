@@ -21,7 +21,7 @@ use fluidcraft_case::multiphase::StartRegion;
 use fluidcraft_case::resolved::Resolved;
 use fluidcraft_case::setup::{Boundary, BoundaryKind, Continuum, Phases, Setup};
 use fluidcraft_case::species::{library_gas, LIBRARY};
-use fluidcraft_case::units::Dim;
+use fluidcraft_case::units::{written, Dim};
 use serde_json::{json, Value};
 
 /// N/m.
@@ -527,7 +527,7 @@ impl Panel<'_> {
             if pair.gravity > 0.0 && pair.rho_d != pair.rho_c {
                 let way = if pair.rho_d < pair.rho_c { "rises" } else { "settles" };
                 let u = pair.terminal();
-                let mut t = format!("{way} at {} m/s (Reynolds number {}", short(u), short(pair.reynolds(u)));
+                let mut t = format!("{way} at {} (Reynolds number {}", written(u, "m/s", short), short(pair.reynolds(u)));
                 if pair.fluid {
                     t.push_str(&format!(", Eötvös number {}", short(pair.eotvos())));
                 }
@@ -535,7 +535,11 @@ impl Panel<'_> {
                 text(ui, "   One alone in still fluid", t);
             }
             if let (Some(dr), LiftModel::Tomiyama) = (pair.lift_reversal_diameter(), it.lift.value) {
-                text(ui, "   Lift turns over at", format!("{} mm (with upflow smaller bubbles drift towards the walls, larger ones towards the middle)", short(dr * 1e3)));
+                text(
+                    ui,
+                    "   Lift turns over at",
+                    format!("{} (with upflow smaller bubbles drift towards the walls, larger ones towards the middle)", written(dr * 1e3, "mm", short)),
+                );
             }
         }
     }

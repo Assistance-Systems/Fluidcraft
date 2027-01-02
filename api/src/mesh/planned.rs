@@ -13,9 +13,9 @@
 
 use fluidcraft_fv::auto_mesh::inside::Within;
 use fluidcraft_fv::auto_mesh::{cells_per_cube, MeshPlan};
-use fluidcraft_mesh::octree::OctreeSpec;
+use fluidcraft_mesh::search::SurfaceIndex;
 use fluidcraft_mesh::V3;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 
 /// Wall faces of the finished mesh for each surface cell's face that the parts' surface has room
 /// for, about. Measured 0.81 on a car, whose wheels stand partly in its body, 0.92 on a ball and a
@@ -123,19 +123,21 @@ struct Strips {
     /// The corner of the fluid box, and the largest cells.
     min: V3,
     root: V3,
-    /// Of the cells of each size, from the largest, those that are halved.
-    halved: Vec<HashSet<Cell>>,
+    /// Of the cells of each size, from the largest, those that are halved, in order.
+    halved: Vec<Vec<Cell>>,
 }
 
-/// The most pieces of the triangles that are looked at to find their cells, a second or two of work.
-const PIECES: f64 = 2e6;
+/// The most points on the triangles that are looked at to find their cells, some tenths of a second of work.
+const POINTS: f64 = 2e6;
 /// The points on a part's surface that tell how much of it lies in those cells.
 const PROBES: f64 = 1e5;
+/// The cells of a size that tell how many of them lie in the fluid.
+const PICKED: usize = 2000;
 
 impl Strips {
-    /// Of the parts of `p`, whose triangles in `local` ask for finer cells. None where none do, or
-    /// where so many cells lie on them that their own area tells the number.
-    fn of(p: &MeshPlan, grid: &OctreeSpec, local: &[Vec<(f64, Vec<usize>)>], buffer: f64) -> Option<Strips> {
+    /// Of the parts of `p`, whose triangles in `local` ask for finer cells than the largest, `root`. None where
+    /// none do, or where so many cells lie on them that their own area tells the number.
+    fn of(p: &MeshPlan, root: V3, local: &[Vec<(f64, Vec<usize>)>], buffer: f64) -> Option<Strips> {
         let base = p.base_size.value.max(1e-12);
         let mut asks: BTreeMap<i32, Vec<[V3; 3]>> = BTreeMap::new();
         for ((_, tris), finer) in p.parts.iter().zip(local) {
@@ -144,37 +146,35 @@ impl Strips {
             }
         }
         let longest = |t: &[V3; 3]| (0..3).map(|k| apart(t[k], t[(k + 1) % 3])).fold(0.0, f64::max);
-        let pieces: f64 = asks.iter().map(|(k, tris)| (base / 2f64.powi(*k), tris)).flat_map(|(h, tris)| tris.iter().map(move |t| 2.0 * area(t) / (h * h) + longest(t) / h)).sum();
+        let points: f64 = asks.iter().map(|(k, tris)| (base / 2f64.powi(*k), tris)).flat_map(|(h, tris)| tris.iter().map(move |t| 2.0 * area(t) / (h * h) + longest(t) / h)).sum();
         let top = *asks.keys().next_back()?;
-        if pieces >= PIECES {
+        if points >= POINTS {
             return None;
         }
-        let root = grid.cell_size(2.0 * base);
         let count = [0, 1, 2].map(|a| ((p.max[a] - p.min[a]) / root[a]).round() as i32);
-        let mut s = Strips { min: p.min, root, halved: vec![HashSet::new(); top.max(0) as usize] };
+        let mut s = Strips { min: p.min, root, halved: vec![vec![]; top.max(0) as usize] };
         for (n, tris) in asks.into_iter().filter(|(n, _)| *n > 0) {
             // the cells of twice the size that hold a piece of the triangles
-            let mut held: HashSet<Cell> = HashSet::new();
-            let mut pieces = tris;
-            while let Some(t) = pieces.pop() {
-                let k = (0..3).max_by(|&i, &j| apart(t[i], t[(i + 1) % 3]).total_cmp(&apart(t[j], t[(j + 1) % 3]))).unwrap_or(0);
-                let (a, b, c) = (t[k], t[(k + 1) % 3], t[(k + 2) % 3]);
-                if apart(a, b) > base / 2f64.powi(n) {
-                    let mid = [0, 1, 2].map(|i| 0.5 * (a[i] + b[i]));
-                    pieces.extend([[a, mid, c], [mid, b, c]]);
-                } else {
-                    held.insert(s.cell(n - 1, [0, 1, 2].map(|i| (a[i] + b[i] + c[i]) / 3.0)));
-                }
+            let mut held: Vec<Cell> = vec![];
+            for t in &tris {
+                over(t, base / 2f64.powi(n), |x| {
+                    let cell = s.cell(n - 1, x);
+                    if held.last() != Some(&cell) {
+                        held.push(cell);
+                    }
+                });
             }
             for k in (0..n).rev() {
+                held.sort_unstable();
+                held.dedup();
                 // the coarser ones are halved some way off as well
                 let far = (buffer * (1.0 - 0.5f64.powi(n - 1 - k))).round() as i32;
                 let most = count.map(|c| c << k);
-                s.halved[k as usize].extend((0..3).fold(held.clone(), |cells, a| {
-                    let beside = |c: Cell| (-far..=far).map(move |d| [0, 1, 2].map(|b| if a == b { c[b] + d } else { c[b] }));
-                    cells.into_iter().flat_map(beside).filter(|c| (0..most[a]).contains(&c[a])).collect()
-                }));
-                held = held.into_iter().map(|c| c.map(|x| x >> 1)).collect();
+                let mut near = grown(held.clone(), far);
+                near.retain(|c| (0..3).all(|a| (0..most[a]).contains(&c[a])));
+                let halved = &mut s.halved[k as usize];
+                *halved = both(halved, near.into_iter());
+                held.iter_mut().for_each(|c| *c = c.map(|x| x >> 1));
             }
         }
         Some(s)
@@ -195,6 +195,17 @@ impl Strips {
         Some(Region { lo, hi, fill: v / volume([0, 1, 2].map(|a| hi[a] - lo[a])).max(f64::MIN_POSITIVE), volume: v })
     }
 
+    /// How much of what `fluid` holds has the base size halved `k` times or more for them, m³.
+    fn wet(&self, k: i32, fluid: impl Fn(V3) -> bool) -> f64 {
+        let Some(cells) = self.halved.get(k as usize - 1).filter(|c| !c.is_empty()) else { return 0.0 };
+        let size = self.root.map(|r| r / 2f64.powi(k - 1));
+        // some of them all over: they lie in rows, so no even step
+        let some = cells.len().min(PICKED);
+        let pick = |i: usize| if some == cells.len() { i } else { ((i as f64 * 0.618_033_988_749_895).fract() * cells.len() as f64) as usize };
+        let wet = (0..some).filter(|&i| fluid([0, 1, 2].map(|a| self.min[a] + size[a] * (f64::from(cells[pick(i)][a]) + 0.5)))).count();
+        volume(size) * cells.len() as f64 * wet as f64 / some as f64
+    }
+
     /// How much of a part's surface gets cells of which size: the base size halved so many times, or
     /// 0 for the part's own, which has it halved `own` times.
     fn walls(&self, tris: &[[V3; 3]], own: i32) -> Vec<(i32, f64)> {
@@ -209,12 +220,63 @@ impl Strips {
                 let (u, v) = ((probes as f64 * 0.754_877_666_246_693).fract(), (probes as f64 * 0.569_840_290_998_053_3).fract());
                 let (u, v) = if u + v > 1.0 { (1.0 - u, 1.0 - v) } else { (u, v) };
                 let x = [0, 1, 2].map(|a| t[0][a] + u * (t[1][a] - t[0][a]) + v * (t[2][a] - t[0][a]));
-                let k = (own..self.halved.len() as i32).rev().find(|&k| self.halved[k as usize].contains(&self.cell(k, x)));
+                let k = (own..self.halved.len() as i32).rev().find(|&k| self.halved[k as usize].binary_search(&self.cell(k, x)).is_ok());
                 on[k.map_or(0, |k| k as usize + 1)] += 1;
             }
         }
         on.into_iter().enumerate().filter(|(_, n)| *n > 0).map(|(k, n)| (k as i32, n as f64 / probes as f64)).collect()
     }
+}
+
+/// Points all over the triangle `t`, at most `step` apart, for `at`: on lines across its longest side. So a sliver, such as those
+/// along a tube, has no more of them than it is long.
+fn over(t: &[V3; 3], step: f64, mut at: impl FnMut(V3)) {
+    let side = |k: usize| apart(t[k], t[(k + 1) % 3]);
+    let k = (0..3).max_by(|&i, &j| side(i).total_cmp(&side(j))).unwrap_or(0);
+    let (a, b, c) = (t[k], t[(k + 1) % 3], t[(k + 2) % 3]);
+    let long = side(k);
+    let between = |p: V3, q: V3, s: f64| [0, 1, 2].map(|i| p[i] + s * (q[i] - p[i]));
+    // how far along that side the corner opposite stands
+    let foot = (0..3).map(|i| (c[i] - a[i]) * (b[i] - a[i])).sum::<f64>() / (long * long).max(f64::MIN_POSITIVE);
+    let lines = (long / step).ceil().max(1.0) as usize;
+    for i in 0..lines {
+        let s = (i as f64 + 0.5) / lines as f64;
+        let end = if s < foot { between(a, c, s / foot) } else { between(b, c, (1.0 - s) / (1.0 - foot).max(f64::MIN_POSITIVE)) };
+        let from = between(a, b, s);
+        let points = (apart(from, end) / step).ceil().max(1.0) as usize;
+        (0..points).for_each(|j| at(between(from, end, (j as f64 + 0.5) / points as f64)));
+    }
+}
+
+/// The cells of `a` and of `b`, each once, in order as both of them are.
+fn both(a: &[Cell], b: impl Iterator<Item = Cell>) -> Vec<Cell> {
+    let mut all = Vec::with_capacity(a.len() + b.size_hint().0);
+    let mut b = b.peekable();
+    for c in a {
+        while let Some(before) = b.next_if(|x| x < c) {
+            all.push(before);
+        }
+        b.next_if_eq(c);
+        all.push(*c);
+    }
+    all.extend(b);
+    all
+}
+
+/// `cells`, which are in order, and all that are at most `far` of them away along X, Y and Z.
+fn grown(mut cells: Vec<Cell>, far: i32) -> Vec<Cell> {
+    for a in 0..3 {
+        let moved = |by: i32| move |c: &Cell| [0, 1, 2].map(|b| if a == b { c[b] + by } else { c[b] });
+        // rows of 1, 2, 4 and so on for each; a step along an axis leaves them in order
+        let (mut long, whole) = (1, 2 * far + 1);
+        while long < whole {
+            let more = long.min(whole - long);
+            cells = both(&cells, cells.iter().map(moved(more)));
+            long += more;
+        }
+        cells = cells.iter().map(moved(-far)).collect();
+    }
+    cells
 }
 
 fn apart(a: V3, b: V3) -> f64 {
@@ -255,39 +317,58 @@ impl Patch {
     }
 }
 
-/// [`estimate_cells`] of a mesh inside the parts, whose fluid is `w`. The finer cells of its narrow
-/// passages are counted, since they are most of a mesh that has any.
+/// [`estimate_cells`] of a mesh inside the parts, whose fluid is `w`. Its small openings and narrow passages have most of the
+/// cells: the finer ones they ask for reach past them, and over the walls beside them.
 fn inside(p: &MeshPlan, w: &Within) -> usize {
     let base = p.base_size.value.max(1e-12);
-    let cell = volume(w.cell(p.min, p.max, base)).max(f64::MIN_POSITIVE);
+    let root = w.cell(p.min, p.max, base);
     let buffer = fluidcraft_fv::sea_mesh::buffer_layers(p.growth.value) as f64;
-    // the area that asks for each size, by how often the base size is halved
-    let mut asks: Vec<(i32, f64)> = vec![];
-    let (mut walls, mut prisms) = (0.0, 0.0);
-    let local = p.local_refinement();
-    for (i, (_, tris)) in p.parts.iter().enumerate().filter(|(i, _)| w.bounds_the_fluid(*i)) {
-        let own = p.surfaces.get(i);
-        let finer: Vec<(i32, f64)> = local.get(i).into_iter().flatten().map(|(size, t)| (halvings(base, *size), t.iter().map(|&k| area(&tris[k])).sum())).collect();
-        let all: f64 = tris.iter().map(area).sum();
-        let rest = (all - finer.iter().map(|f| f.1).sum::<f64>()).max(0.0);
-        let of_it = finer.into_iter().chain([(halvings(base, own.map_or(p.surface_size.value, |o| o.size)), rest)]);
-        for (k, area) in of_it {
-            if own.is_none_or(|o| o.layers) {
-                prisms += WALL_FACES * area / (base / 2f64.powi(k)).powi(2) * p.prism_layers.value as f64;
-            }
-            asks.push((k, area));
-        }
-        walls += all;
+    let own = |i: usize| halvings(base, p.surfaces.get(i).map_or(p.surface_size.value, |o| o.size));
+    let sides = || p.parts.iter().enumerate().filter(|(i, _)| w.bounds_the_fluid(*i));
+    // the triangles that ask for finer cells than the base size, those of a small opening too
+    let mut asks = p.local_refinement();
+    for (i, (_, tris)) in sides().filter(|(i, _)| own(*i) > 0) {
+        let mut rest = vec![true; tris.len()];
+        asks[i].iter().flat_map(|(_, which)| which).for_each(|&t| rest[t] = false);
+        asks[i].push((base / 2f64.powi(own(i)), (0..tris.len()).filter(|&t| rest[t]).collect()));
     }
+    let strips = Strips::of(p, root, &asks, buffer);
+    // how much of a side asks for each size itself: all there is to go by where strips would be too many
+    let asked = |i: usize, tris: &[[V3; 3]]| -> Vec<(i32, f64)> {
+        let finer: Vec<(i32, f64)> = asks[i].iter().map(|(size, which)| (halvings(base, *size), which.iter().map(|&t| area(&tris[t])).sum())).collect();
+        let rest = tris.iter().map(area).sum::<f64>() - finer.iter().map(|f| f.1).sum::<f64>();
+        finer.into_iter().chain([(own(i), rest.max(0.0))]).collect()
+    };
+    let mut prisms = 0.0;
+    for (i, (_, tris)) in sides().filter(|(i, _)| p.surfaces.get(*i).is_none_or(|o| o.layers)) {
+        let side = Patch::of(tris.iter());
+        let walls = match &strips {
+            Some(s) => s.walls(tris, own(i)).into_iter().map(|(k, share)| (k.max(own(i)), share * side.area)).collect(),
+            None => asked(i, tris),
+        };
+        let faces = |(k, area): (i32, f64)| WALL_FACES * area * side.faces(root.map(|r| r / 2f64.powi(k)));
+        prisms += p.prism_layers.value as f64 * walls.into_iter().map(faces).sum::<f64>();
+    }
+    let closed = |sides: &[usize]| {
+        let tris = sides.iter().filter_map(|&i| p.parts.get(i)).flat_map(|(_, tris)| tris.iter().copied()).collect();
+        // (its sides are known to close it: rays along the plane do)
+        SurfaceIndex::from_triangles(tris, Some([0.0, 0.0, 1.0]))
+    };
+    let (volumes, solids): (Vec<_>, Vec<_>) = (w.volumes.iter().map(|v| closed(v)).collect(), w.standing().iter().map(|s| closed(s)).collect());
+    let fluid = |x: V3| volumes.iter().any(|v| v.inside(x)) && !solids.iter().any(|s| s.inside(x));
     // of the fluid what lies within `d` of `area` of its walls, in a round passage as wide as the mean
-    let wide = 4.0 * w.volume / walls.max(f64::MIN_POSITIVE);
+    let near: Vec<(i32, f64)> = if strips.is_some() { vec![] } else { sides().flat_map(|(i, (_, tris))| asked(i, tris)).collect() };
+    let wide = 4.0 * w.volume / sides().flat_map(|(_, (_, tris))| tris).map(area).sum::<f64>().max(f64::MIN_POSITIVE);
     let along = |area: f64, d: f64| area * (d.min(0.5 * wide) - d.min(0.5 * wide).powi(2) / wide);
     let zones: Vec<(i32, f64)> = p.all_zones().map(|z| (halvings(base, z.size), z.volume())).collect();
+    let cell = volume(root).max(f64::MIN_POSITIVE);
+    let finest = near.iter().chain(&zones).map(|a| a.0).fold(strips.as_ref().map_or(0, |s| s.halved.len() as i32), i32::max);
     let (mut cells, mut finer) = (0.0, 0.0);
-    for k in (1..=asks.iter().chain(&zones).map(|a| a.0).max().unwrap_or(0)).rev() {
-        let near = asks.iter().filter(|a| a.0 >= k).map(|&(n, area)| along(area, reach(base / 2f64.powi(n), n - k, buffer)));
-        let in_zones = zones.iter().filter(|z| z.0 >= k).map(|z| z.1);
-        let all = near.chain(in_zones).sum::<f64>().clamp(finer, w.volume.max(finer));
+    for k in (1..=finest).rev() {
+        let by_strips = strips.as_ref().map_or(0.0, |s| s.wet(k, fluid));
+        let by_walls: f64 = near.iter().filter(|a| a.0 >= k).map(|&(n, area)| along(area, reach(base / 2f64.powi(n), n - k, buffer))).sum();
+        let in_zones: f64 = zones.iter().filter(|z| z.0 >= k).map(|z| z.1).sum();
+        let all = (by_strips + by_walls + in_zones).clamp(finer, w.volume.max(finer));
         cells += (all - finer) / cell * 8f64.powi(k);
         finer = all;
     }
@@ -308,7 +389,7 @@ pub fn estimate_cells(p: &MeshPlan) -> usize {
     let longer = if own_wall { fluidcraft_mesh::advancing::longer(p.min, p.max, base) } else { 1.0 };
     // each part's surface has its own cell size, less what curves or lies close to another and gets finer cells
     let local = p.local_refinement();
-    let strips = if own_wall { None } else { Strips::of(p, &grid, &local, buffer) };
+    let strips = if own_wall { None } else { Strips::of(p, grid.cell_size(2.0 * base), &local, buffer) };
     let mut sources: Vec<Source> = vec![];
     let mut prisms = 0.0;
     for (i, ((_, tris), finer)) in p.parts.iter().zip(&local).enumerate() {
@@ -386,6 +467,7 @@ pub fn estimate_cells(p: &MeshPlan) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::BTreeSet;
 
     #[test]
     fn regions_that_overlap_count_once_and_one_more_never_makes_less() {
@@ -401,6 +483,43 @@ mod tests {
         assert!(together(&three) >= together(&three[..2]) && together(&three) < 8.0);
         // one with nothing of it in the box adds nothing
         assert_eq!(together(&[region([0.0; 3], [2.0; 3], 1.0), region([5.0; 3], [4.0; 3], 1.0)]), 8.0);
+    }
+
+    #[test]
+    fn points_lie_all_over_a_triangle_and_no_closer_than_asked_for() {
+        let blunt = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.3, 0.8, 0.0]];
+        // a sliver along a tube, 6 m long and 12 mm wide, whichever corner it begins with
+        let sliver = [[0.0, 0.0, 0.0], [0.0, 0.012, 0.0], [0.0, 0.0, 6.0]];
+        let turned = |t: [V3; 3], by: usize| [0, 1, 2].map(|k| t[(k + by) % 3]);
+        for (t, step, most) in [(blunt, 0.05, 220), (sliver, 0.01, 1000), (turned(sliver, 1), 0.01, 1000), (turned(sliver, 2), 0.01, 1000), (blunt, 3.0, 1)] {
+            let mut points = vec![];
+            over(&t, step, |x| points.push(x));
+            assert!(!points.is_empty() && points.len() <= most, "{} points", points.len());
+            // any point of it has one of them close by
+            for i in 0..=20 {
+                for j in 0..=20 - i {
+                    let x = [0, 1, 2].map(|a| t[0][a] + (t[1][a] - t[0][a]) * i as f64 / 20.0 + (t[2][a] - t[0][a]) * j as f64 / 20.0);
+                    assert!(points.iter().any(|p| apart(*p, x) <= step), "{x:?} of {t:?}");
+                }
+            }
+        }
+        // a triangle without an area
+        let mut points = vec![];
+        over(&[[1.0; 3]; 3], 0.1, |x| points.push(x));
+        assert_eq!(points, [[1.0; 3]]);
+    }
+
+    #[test]
+    fn cells_grow_by_a_box_of_cells() {
+        let cells: Vec<Cell> = (0..60).map(|i| [i * 7 % 11 - 3, i * 5 % 13, i * 3 % 17]).collect::<BTreeSet<_>>().into_iter().collect();
+        for far in [0, 1, 2, 5, 6] {
+            let box_of = |c: &Cell| {
+                let c = *c;
+                (-far..=far).flat_map(move |x| (-far..=far).flat_map(move |y| (-far..=far).map(move |z| [c[0] + x, c[1] + y, c[2] + z])))
+            };
+            let each: BTreeSet<Cell> = cells.iter().flat_map(box_of).collect();
+            assert_eq!(grown(cells.clone(), far), each.into_iter().collect::<Vec<_>>(), "{far}");
+        }
     }
 
     #[test]

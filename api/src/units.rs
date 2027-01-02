@@ -18,8 +18,8 @@ pub struct UnitsSet {
     /// A preset to take as it is: "SI", "SI (mm, km/h, °C, kN)" or "US (ft, kn, °F, lbf, psi)".
     #[serde(default)]
     pub preset: Option<String>,
-    /// The kind of quantity to change: length, speed, area, mass, temperature, force, pressure
-    /// or angle. With `unit`.
+    /// The kind of quantity to change: length, speed, area, mass, temperature, force, pressure,
+    /// volume flow, mass flow or angle. With `unit`.
     #[serde(default)]
     pub quantity: Option<String>,
     /// The unit to show `quantity` in ("km/h", "°C", "ft"), or "default" to show each field as it

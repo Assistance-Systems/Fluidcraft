@@ -1210,7 +1210,7 @@ pub fn tree(ui: &mut egui::Ui, case: &Case, st: &mut TreeState) -> Vec<Command> 
             }
             if let Some(r) = leaf(ui, NodeId::Solver, t, cx.st, &mut cx.out) {
                 let (st, o) = (state(cx.st), &mut cx.out);
-                r.on_hover_text(case.solver.method.describe()).context_menu(|ui| crate::nodeactions::menu(ui, case, &NodeId::Solver, st, o, &mut crate::nodeactions::none));
+                r.on_hover_text(case.solver_in_words()).context_menu(|ui| crate::nodeactions::menu(ui, case, &NodeId::Solver, st, o, &mut crate::nodeactions::none));
             }
             // its children follow the models the run uses: time stepping and flow, the turbulence
             // with a RANS model, the energy with heat

@@ -18,6 +18,7 @@
 use crate::{Facts, SolverKind};
 use fluidcraft_case::regime::SHOCKS_FROM_MACH;
 use fluidcraft_case::setup::{BoundaryKind, Energy, Phases, Setup};
+use fluidcraft_case::units::In;
 use fluidcraft_case::{Issue, NodePath};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -73,9 +74,9 @@ pub(crate) fn rules(f: &Facts, v: &mut Vec<Issue>) {
         Issue::warning(
             NodePath::new(&["physics", &g.physics]),
             format!(
-                "the flow is at Mach {m:.2} ({:.0} m/s in the gas at {:.0} K): shock waves can form from about Mach {SHOCKS_FROM_MACH}, and the pressure-based solver does not capture them. Its ideal gas runs flow up to about Mach 0.8 where it stays free of shock waves (a duct, a flat plate, a slender body); where a body gets a pocket of supersonic flow the solver smears the pressure there or fails to settle",
-                s.speed.abs(),
-                g.temperature
+                "the flow is at Mach {m:.2} ({:.0} in the gas at {:.0}): shock waves can form from about Mach {SHOCKS_FROM_MACH}, and the pressure-based solver does not capture them. Its ideal gas runs flow up to about Mach 0.8 where it stays free of shock waves (a duct, a flat plate, a slender body); where a body gets a pocket of supersonic flow the solver smears the pressure there or fails to settle",
+                In(s.speed.abs(), "m/s"),
+                In(g.temperature, "K")
             ),
         )
         .rule("bp.physics.shock_waves")

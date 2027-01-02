@@ -311,6 +311,27 @@ fn a_plan_says_what_the_runs_take() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A value whose mesh does not fit in the computer's memory was found out when the study had come to it, after the runs
+/// before it.
+#[test]
+fn a_value_that_does_not_fit_in_the_memory_is_told_before_the_study() {
+    let dir = tmp("memory");
+    let stl = dir.join("plate.stl");
+    write_box(&stl, [0.1, 1.0, 1.0]);
+    let mut s = session(&dir);
+    set_up(&mut s, &stl);
+    let p = json!({"parameters": [{"key": "meshes/Auto/base_size", "values": [1.0, 0.004]}]});
+    let plan = ok(&mut s, "study.plan", p.clone());
+    let (large, small) = (&plan["variants"][0], &plan["variants"][1]);
+    assert!(large["cannot_run"].is_null() && large["warning"].is_null(), "{large}");
+    let why = small["cannot_run"].as_str().unwrap_or_else(|| panic!("{small}"));
+    assert!(why.starts_with("too little memory to run ") && why.contains("it takes about"), "{why}");
+    assert_eq!((&plan["invalid"], &plan["to_run"]), (&json!(1), &json!(1)));
+    let e = refused(&mut s, "study.start", p);
+    assert!(e.contains("cannot run: too little memory to run"), "{e}");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 /// The variants are runs of the case like any other: they stand among them with what the study gave
 /// them, none is made twice, the case takes the set-up of one, and the study is there again when the
 /// case is opened later.
@@ -389,10 +410,10 @@ fn a_study_makes_ordinary_runs_of_the_case() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// A run that is there already is taken for a variant only when its values were worked out as the case works them out now:
-/// after a point that a report reads at was moved, the runs of a study are made again.
+/// The values of a run that is there already are taken for a variant only when they were worked out as the case works them out
+/// now: after a point that a report reads at was moved, they are read again from what the run saved.
 #[test]
-fn values_from_before_a_point_was_moved_are_not_taken() {
+fn values_from_before_a_point_was_moved_are_read_again() {
     let dir = tmp("moved-point");
     let stl = dir.join("plate.stl");
     write_box(&stl, [0.4, 2.0, 2.0]);
@@ -420,15 +441,94 @@ fn values_from_before_a_point_was_moved_are_not_taken() {
     assert_eq!(checked(&mut later), true);
     // from in front of the plate to behind it, where the air is slow
     move_to(&mut s, 0.6);
-    assert_eq!(already(&mut s), [None, None]);
+    assert_eq!(already(&mut s), [Some(1), Some(2)]);
     // (the drag of the run is what it was: the case still has that answer)
     assert_eq!(fluidcraft_api::runs::as_now(&s).map(|r| r.run), Some(1));
     let after = runs_and_speeds(&study(&mut s, turns()));
-    assert_eq!(after.iter().map(|r| r.0).collect::<Vec<_>>(), [3, 4]);
+    assert_eq!(after.iter().map(|r| r.0).collect::<Vec<_>>(), [1, 2]);
     assert!(after[0].1 < 0.7 * before[0].1, "{before:?}, then {after:?}");
-    // back where it was, the first runs have its values
+    // back where it was, they have the values they had
     move_to(&mut s, -4.0);
-    assert_eq!(already(&mut s), [Some(1), Some(2)]);
+    assert_eq!((runs_and_speeds(&study(&mut s, turns())), runs(&mut s).len()), (before, 2));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A report that is added when the study is done gets its values from what the runs saved, and none of them is made again: the
+/// values are those of a study that had the report from its start. So does one that was changed since. Means over some time are
+/// not in the flow that a run ended with.
+#[test]
+fn a_report_added_after_a_study_is_read_from_its_runs() {
+    let dir = tmp("added");
+    let (stl, file) = (dir.join("plate.stl"), dir.join("plate.fluidcraft.toml"));
+    write_box(&stl, [0.4, 2.0, 2.0]);
+    let speeds = || json!({"parameters": [{"key": "speed", "values": [1, 2]}], "name": "Speeds"});
+    let add = |s: &mut Session| {
+        for r in [
+            json!({"name": "Friction", "type": "force", "direction": [1.0, 0.0, 0.0], "part": "shear"}),
+            json!({"name": "Loss", "type": "pressure_drop", "from": ["Inlet"], "to": ["Outlet"]}),
+            json!({"name": "Speed there", "type": "probe", "at": [0.7, 0.3, 0.1], "quantity": "speed"}),
+            json!({"name": "Loss of 1 m/s", "type": "expression", "expression": "${Loss} / 0.5"}),
+        ] {
+            ok(s, "report.add", json!({ "report": r }));
+        }
+    };
+    let names = ["Drag force", "Friction", "Loss", "Speed there", "Loss of 1 m/s"];
+    let values = |st: &Value| -> Vec<[f64; 5]> {
+        let of = |o: &Value| names.map(|n| o["goals"][n].as_f64().unwrap_or_else(|| panic!("no {n}: {o}")));
+        st["outcomes"].as_array().unwrap().iter().map(of).collect()
+    };
+    let numbers = |s: &mut Session| runs(s).iter().map(|r| r.0).collect::<Vec<_>>();
+    let alike = |a: &[[f64; 5]], b: &[[f64; 5]]| a.iter().flatten().zip(b.iter().flatten()).all(|(x, y)| (x - y).abs() <= 2e-5 * y.abs());
+
+    // what a study gives that had them from its start
+    let mut whole = session(&dir.join("whole"));
+    set_up(&mut whole, &stl);
+    add(&mut whole);
+    let with_them = study(&mut whole, speeds());
+    let from_the_start = values(&with_them);
+
+    let mut s = session(&dir);
+    set_up(&mut s, &stl);
+    ok(&mut s, "case.save", json!({ "path": file }));
+    assert_eq!(study(&mut s, speeds())["reports_since"], Value::Null);
+    // another day, in the case opened again
+    let mut t = session(&dir);
+    ok(&mut t, "case.open", json!({ "path": file }));
+    add(&mut t);
+    let st = ok(&mut t, "study.status", json!({}));
+    assert_eq!(st["reports_since"], json!({"added": names[1..], "changed": [], "runs_to_make": 0}));
+    // (what gives its runs more time is said first)
+    let next = st["next"].as_str().unwrap();
+    assert!(next.contains("\"Maximum steps\" ended at 5 iterations") && next.ends_with("and \"Loss of 1 m/s\" too, from the runs there are"), "{next}");
+    let plan = ok(&mut t, "study.plan", speeds());
+    assert_eq!((&plan["to_run"], &plan["variants"][0]["already_run"], &plan["variants"][1]["already_run"]), (&json!(0), &json!(1), &json!(2)), "{plan}");
+    let st = study(&mut t, speeds());
+    assert!(alike(&values(&st), &from_the_start), "{:?}, and with them from the start {from_the_start:?}", values(&st));
+    assert_eq!((numbers(&mut t), &st["reports_since"], &st["outcomes"][1]["from_before"]), (vec![1, 2], &Value::Null, &json!(true)));
+    // (five iterations tell nothing yet, of these as of the others)
+    let not_final = |st: &Value| st["outcomes"][0]["still_changing"].clone();
+    assert_eq!(not_final(&st), not_final(&with_them));
+    assert!(not_final(&st).as_array().unwrap().contains(&json!("Friction")), "{st}");
+
+    // a point that was moved since is told, and read where it is now: here, and in the case opened again
+    ok(&mut t, "object.patch", json!({"kind": "report", "name": "Speed there", "path": "/at/0", "value": -3.0}));
+    let now = ok(&mut t, "study.status", json!({}));
+    assert_eq!((&now["changed_since"], &now["reports_since"]), (&json!([]), &json!({"added": [], "changed": ["Speed there"], "runs_to_make": 0})));
+    assert!(now["next"].as_str().unwrap().ends_with("gives the values of \"Speed there\" as it is now, from the runs there are"), "{now}");
+    let again = study(&mut t, speeds());
+    let moved = values(&again);
+    assert!(moved[0][3] > 1.3 * from_the_start[0][3] && moved[0][2] == values(&st)[0][2], "{moved:?}, {from_the_start:?}");
+    ok(&mut t, "case.save", json!({}));
+    let mut u = session(&dir);
+    ok(&mut u, "case.open", json!({ "path": file }));
+    let st = ok(&mut u, "study.status", json!({}));
+    assert_eq!((&again["reports_since"], &st["reports_since"], values(&st), numbers(&mut u)), (&Value::Null, &Value::Null, moved, vec![1, 2]));
+
+    // a mean over the iterations is not in what a run saved at its end
+    ok(&mut u, "report.add", json!({"report": {"name": "Mean loss", "type": "statistic", "of": "Loss", "statistic": "mean"}}));
+    let st = ok(&mut u, "study.status", json!({}));
+    assert_eq!(st["reports_since"], json!({"added": ["Mean loss"], "changed": [], "runs_to_make": 2}));
+    assert_eq!(ok(&mut u, "study.plan", speeds())["to_run"], 2);
     let _ = std::fs::remove_dir_all(&dir);
 }
 

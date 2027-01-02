@@ -8,7 +8,7 @@ use crate::importdialog::Row;
 use crate::setupprops::{parse_in, show_in};
 use eframe::egui::{self, RichText};
 use fluidcraft::parts::{file_has_unit, LengthUnit};
-use fluidcraft_case::units::{self, parse_unit, Dim};
+use fluidcraft_case::units::{self, parse_unit, range, Dim, In};
 use serde_json::{json, Value};
 use std::path::Path;
 
@@ -46,6 +46,11 @@ pub struct Input {
     /// The largest size of an STL file that a guess takes to be in metres, when the template has one
     /// of its own (a building is larger than most parts).
     pub metres_up_to: Option<f64>,
+    /// The inputs that a number in its box may be for instead, by the unit typed with it: (name, the
+    /// template's unit). A pipe's flow where its speed goes.
+    pub or: Vec<(String, String)>,
+    /// What says so beside the box.
+    pub or_words: String,
 }
 
 impl Input {
@@ -92,6 +97,8 @@ pub fn forms(list: &Value) -> Vec<Form> {
                     empty: i["empty"].as_str().map(str::to_string),
                     files: i["files"].as_array().into_iter().flatten().map(s).collect(),
                     metres_up_to: i["metres_up_to"].as_f64(),
+                    or: i["or"].as_array().into_iter().flatten().map(|o| (s(&o["name"]), s(&o["unit"]))).collect(),
+                    or_words: s(&i["or_words"]),
                 })
                 .collect(),
         })
@@ -135,12 +142,22 @@ fn entry(i: &Input) -> Entry {
     }
 }
 
+/// The number typed in the box of `i`, in SI units, and the input it is for: `i` itself, or the one of [`Input::or`] whose
+/// unit it has.
+fn number<'a>(i: &'a Input, typed: &str) -> Result<(&'a str, f64), String> {
+    parse_in(typed, &i.unit, unit_dim(&i.unit)).map(|v| (i.name.as_str(), v)).or_else(|e| {
+        let of = |(name, unit): &'a (String, String)| parse_in(typed, unit, unit_dim(unit)).ok().map(|v| (name.as_str(), v));
+        i.or.iter().find_map(of).ok_or(e)
+    })
+}
+
 /// The template's inputs as `template.apply` takes them (values in SI units), or what is
 /// missing or wrong.
 fn inputs(form: &Form, entries: &[Entry]) -> Result<Value, String> {
     let mut j = json!({ "template": form.id });
     for (i, e) in form.inputs.iter().zip(entries) {
         let dim = unit_dim(&i.unit);
+        let mut name = i.name.as_str();
         let v = match e {
             // (a number left as it came is the default itself, not the digits that are shown)
             Entry::Text(_) | Entry::Three(_) if ["number", "vector"].contains(&i.kind.as_str()) && !i.default.is_null() && *e == entry(i) => i.default.clone(),
@@ -151,7 +168,11 @@ fn inputs(form: &Form, entries: &[Entry]) -> Result<Value, String> {
                 continue;
             }
             Entry::Text(t) => match i.kind.as_str() {
-                "number" => json!(parse_in(t, &i.unit, dim).map_err(|e| format!("{}: {e}", i.label))?),
+                "number" => {
+                    let (of, v) = number(i, t).map_err(|e| format!("{}: {e}", i.label))?;
+                    name = of;
+                    json!(v)
+                }
                 "file" => {
                     let p = Path::new(t.trim());
                     if !p.is_file() {
@@ -173,7 +194,7 @@ fn inputs(form: &Form, entries: &[Entry]) -> Result<Value, String> {
         };
         // a choice of "nothing" (units guessed from the part's size) is left out
         if !v.is_null() {
-            j[i.name.as_str()] = v;
+            j[name] = v;
         }
     }
     Ok(j)
@@ -232,7 +253,7 @@ fn of_map(file: &Path) -> Result<String, String> {
     let r = fluidcraft::buildings::read(file, &Default::default())?.report;
     let [w, d] = [0, 1].map(|a| r.max_m[a] - r.min_m[a]);
     let n = if r.buildings == 1 { "1 building".to_string() } else { format!("{} buildings", r.buildings) };
-    Ok(format!("{n} on {w:.0} × {d:.0} m, the tallest {:.0} m", r.tallest_m))
+    Ok(format!("{n} on {}, the tallest {:.0}", range(w, "×", d, "m", |x| format!("{x:.0}")), In(r.tallest_m, "m")))
 }
 
 /// The New case dialog.
@@ -433,11 +454,15 @@ impl NewCaseDialog {
                                 *t = p.display().to_string();
                             }
                         }
-                        let bad = i.kind == "number" && !t.trim().is_empty() && parse_in(t, &i.unit, unit_dim(&i.unit)).is_err();
+                        let bad = i.kind == "number" && !t.trim().is_empty() && number(i, t).is_err();
                         if bad {
-                            ui.colored_label(crate::preflight::ERR, "?").on_hover_text(format!("type a number in {}", i.unit));
+                            let or = if i.or_words.is_empty() { String::new() } else { format!(", {}", i.or_words) };
+                            ui.colored_label(crate::preflight::ERR, "?").on_hover_text(format!("type a number in {}{or}", i.unit));
                         }
                         ui.weak(&i.unit);
+                        if !i.or_words.is_empty() {
+                            ui.weak(&i.or_words);
+                        }
                     }
                     Entry::Three(v) => {
                         ui.spacing_mut().item_spacing.x = 3.0;
@@ -583,6 +608,43 @@ mod tests {
         let mut d = NewCaseDialog::new(forms.clone());
         d.open_at(None);
         assert_eq!(d.create(), Ok(Create::Empty));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// What a pump gives is a flow. It goes in the box of the speed, and its unit says which of them it is.
+    #[test]
+    fn a_flow_goes_where_the_speed_in_a_pipe_is_typed() {
+        let forms = list();
+        let k = forms.iter().position(|f| f.id == "internal_flow").unwrap();
+        let at = forms[k].inputs.iter().position(|i| i.name == "speed").unwrap();
+        let i = &forms[k].inputs[at];
+        assert!(i.or_words.contains("L/min") && i.or_words.contains("kg/s"), "{i:?}");
+        for (typed, name, si) in [
+            ("3", "speed", 3.0),
+            ("3.6 km/h", "speed", 1.0),
+            ("120 L/min", "flow", 0.002),
+            ("7.2 m³/h", "flow", 0.002),
+            ("2 kg/s", "mass_flow", 2.0),
+            ("7.2 t/h", "mass_flow", 2.0),
+        ] {
+            let (of, v) = number(i, typed).unwrap();
+            assert!(of == name && (v / si - 1.0).abs() < 1e-9, "{typed}: {of} {v}");
+        }
+        // what is none of them is refused as in every box, and another box takes its own unit only
+        assert!(number(i, "3 kg").is_err() && number(i, "fast").is_err());
+        let tunnel = forms.iter().find(|f| f.id == "wind_tunnel").unwrap();
+        assert!(number(tunnel.inputs.iter().find(|i| i.name == "speed").unwrap(), "120 L/min").is_err());
+        // the case is made with the flow, and its speed is left out
+        let dir = std::env::temp_dir().join(format!("fluidcraft-newcase-flow-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut d = NewCaseDialog::new(forms.clone());
+        d.open_at(Some(k));
+        for (_, e) in forms[k].inputs.iter().zip(d.entries.iter_mut()).filter(|(i, _)| i.kind == "file") {
+            *e = Entry::Text(box_stl(&dir).display().to_string());
+        }
+        d.entries[at] = Entry::Text("120 L/min".into());
+        let Ok(Create::Template(j)) = d.create() else { panic!("{:?}", d.create()) };
+        assert!((j["flow"].as_f64().unwrap() - 0.002).abs() < 1e-12 && j.get("speed").is_none(), "{j}");
         std::fs::remove_dir_all(&dir).ok();
     }
 

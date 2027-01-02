@@ -10,12 +10,14 @@ use crate::run::{Progress, RunSpec};
 use crate::session::Session;
 use crate::surface_reports::Slot;
 use fluidcraft::case::{Case, Logic, ObjectList, ReferenceValues, Report, ReportContext, ReportKind, RunKind, StopCriterion, StopKind};
+use fluidcraft::reports::SurfaceStat;
 use fluidcraft::tunnel::Sample;
 pub use fluidcraft_advisor::Trend;
 use fluidcraft_advisor::{Ended, Settling};
 use fluidcraft_case::setup::HeatSource;
 use fluidcraft_case::solver::EnergySpot;
 use fluidcraft_case::thermal::ThermalBc;
+use fluidcraft_case::units::written;
 use serde::Serialize;
 
 /// Where values that need no run come from.
@@ -258,11 +260,16 @@ pub fn table(s: &Session) -> Vec<Row> {
 /// The table of the session's case from a stored run `st` (its reports as they are now), "run 3"
 /// the source of its values.
 pub fn stored_rows(s: &Session, st: &crate::report::StoredRun) -> Vec<Row> {
-    let ctx = context_for(&s.case.reports, st.ctx, s.report_context());
-    let reports = s.case.as_run(&st.case).reports_with_parameters();
+    rows_for(&s.case, s.report_context(), st)
+}
+
+/// [`stored_rows`] for the reports of `case`. `now` has the values of those that need no run, where the run has not kept them.
+pub(crate) fn rows_for(case: &Case, now: Option<ReportContext>, st: &crate::report::StoredRun) -> Vec<Row> {
+    let ctx = context_for(&case.reports, st.ctx, now);
+    let reports = case.as_run(&st.case).reports_with_parameters();
     let mut v = rows(&reports, &st.samples, ctx.as_ref(), &format!("run {}", st.manifest.run), End::of_stored(&st.case, &st.manifest));
     if let Some(last) = st.samples.last().filter(|_| v.iter().any(|r| r.latest.is_none())) {
-        let (slots, lacking) = (crate::surface_reports::slots(&reports), st.lacking(&s.case));
+        let (slots, lacking) = (crate::surface_reports::slots(&reports), st.lacking(case));
         for (row, slot) in v.iter_mut().zip(&slots).filter(|(row, _)| row.latest.is_none()) {
             let Some(slot) = slot.filter(|x| x.held(last).is_none()) else { continue };
             row.pending = Some(if lacking.as_ref().is_some_and(|(l, _)| l.has(slot)) { FROM_SOLUTION } else { ANOTHER_RUN });
@@ -473,7 +480,11 @@ pub fn in_words(r: &Row, going: bool) -> String {
     match r.trend {
         _ if going => "So far: the run is not at its end yet.".into(),
         Some(_) if swings && r.mean_over.is_some() => format!("Its mean over {} moved by {moves} over {over}.", r.mean_over.as_deref().unwrap_or_default()),
-        Some(Trend::Settled) => format!("Settled: it moved by {moves} over {over}."),
+        Some(Trend::Settled) => match &r.about_zero_beside {
+            // (a share of the load it is judged beside, of which it is next to nothing itself)
+            Some(load) => format!("Settled, about zero: over {over} it moved by {moves} of \"{load}\"."),
+            None => format!("Settled: it moved by {moves} over {over}."),
+        },
         Some(_) if about_zero(r).is_some() => format!("About zero: over {over} it moved by {moves} of \"{}\".", about_zero(r).unwrap_or_default()),
         Some(Trend::Swings) => format!("It swings by {moves} and does not settle on one value: this is its mean."),
         Some(Trend::Changing) if r.rest.is_some() => format!("Not settled: it stands still, but {} over {over}.", r.rest.as_deref().unwrap_or_default()),
@@ -495,13 +506,17 @@ pub struct Found {
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Answer {
     /// What the flow is asked for ([`Case::flow_report`]), then the force behind it: the drag
-    /// coefficient and the drag force. Then how warm the solids are, or first of all when one of them
+    /// coefficient and the drag force; or how warm the fluid inside the parts leaves, beside the
+    /// pressure it loses. Then how warm the solids are, or first of all when one of them
     /// makes heat ([`Case::solid_temperatures`]): the first of these is [`Case::headline_report`].
     /// Of a fire in still air what is measured in the flow, in place of the forces.
     pub values: Vec<Found>,
     /// How far the solid that makes heat is over the flow that comes in ([`Over`]).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub over: Option<String>,
+    /// How the flow divides between the openings it leaves through ([`divided`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub divided: Option<String>,
     /// Where the first of them stands at the end of the run; none when the flow is wrong.
     pub trend: Option<Trend>,
     /// The same in a sentence, or that the flow is wrong.
@@ -553,6 +568,7 @@ pub fn answer(case: &Case, rows: &[Row], going: bool, wrong: Option<&EnergySpot>
             names.extend(case.reports.iter().find(same).map(|r| r.name.as_str()));
         }
     }
+    names.extend(case.outlet_temperature().map(|r| r.name.as_str()));
     let warm = case.solid_temperatures();
     let hot: Vec<&str> = warm.iter().filter(|w| w.1).chain(warm.iter().filter(|w| !w.1)).take(TEMPERATURES).map(|w| w.0.name.as_str()).collect();
     names.retain(|n| !hot.contains(n));
@@ -568,7 +584,45 @@ pub fn answer(case: &Case, rows: &[Row], going: bool, wrong: Option<&EnergySpot>
         Some(e) => (None, format!("Do not use this answer: {}.", wrong_in_words(e, false))),
         None => (first.trend, in_words(first, going)),
     };
-    Some(Answer { trend, in_words, wrong: wrong.is_some(), over: over(case, first).map(|o| o.in_words(false)), values: found.map(|f| f.1).collect() })
+    let divided = divided(case, rows).map(|d| divided_in_words(&d, false));
+    Some(Answer { trend, in_words, wrong: wrong.is_some(), over: over(case, first).map(|o| o.in_words(false)), divided, values: found.map(|f| f.1).collect() })
+}
+
+/// How the flow inside the parts divides between the openings it leaves through, where there are several and each has a
+/// report of how much goes through it: their names, each with its share. None where one of them draws fluid in.
+pub fn divided(case: &Case, rows: &[Row]) -> Option<Vec<(String, f64)>> {
+    let outlets = case.fluid_inside().then(|| case.outlets()).filter(|o| o.len() > 1)?;
+    let of_all = |stat: SurfaceStat| {
+        let through = |o: &String| {
+            let of = |r: &&Report| matches!(&r.kind, ReportKind::Surface { statistic, parts, .. } if *statistic == stat && parts.as_slice() == std::slice::from_ref(o));
+            let r = case.reports.iter().find(of)?;
+            let row = rows.iter().find(|x| x.name == r.name)?;
+            let v = if row.trend == Some(Trend::Swings) { row.mean } else { row.latest }?;
+            Some((fluidcraft::model::short_name(o).to_string(), fluidcraft::case::shown_as(&case.reports, r).si(v)))
+        };
+        outlets.iter().map(through).collect::<Option<Vec<_>>>()
+    };
+    let flows = of_all(SurfaceStat::VolumeFlow).or_else(|| of_all(SurfaceStat::MassFlow))?;
+    let all: f64 = flows.iter().map(|f| f.1).sum();
+    (all > 0.0 && flows.iter().all(|f| f.1 >= 0.0)).then(|| flows.into_iter().map(|(name, v)| (name, v / all)).collect())
+}
+
+/// [`divided`] in words: "28 % leaves through Opening 2, 26 % through Opening 3 and 46 % through Opening 4"; of many only
+/// the least and the most. In Norwegian with `nb`.
+pub fn divided_in_words(shares: &[(String, f64)], nb: bool) -> String {
+    const EACH: usize = 6;
+    let percent = |x: f64| format!("{:.0} %", 100.0 * x);
+    let by = |a: &&(String, f64), b: &&(String, f64)| a.1.total_cmp(&b.1);
+    if let (true, Some(least), Some(most)) = (shares.len() > EACH, shares.iter().min_by(by), shares.iter().max_by(by)) {
+        let (least, most, n) = (format!("{} ({})", percent(least.1), least.0), format!("{} ({})", percent(most.1), most.0), shares.len());
+        return if nb { format!("{least} til {most} går ut gjennom hver av de {n} åpningene") } else { format!("{least} to {most} leaves through each of the {n} openings") };
+    }
+    let (leaves, through, and) = if nb { ("går ut gjennom", "gjennom", "og") } else { ("leaves through", "through", "and") };
+    let each: Vec<String> = shares.iter().enumerate().map(|(i, (name, x))| format!("{} {} {name}", percent(*x), if i == 0 { leaves } else { through })).collect();
+    match each.split_last() {
+        Some((last, rest)) if !rest.is_empty() => format!("{} {and} {last}", rest.join(", ")),
+        _ => each.concat(),
+    }
 }
 
 /// How far the solid that makes heat is over the flow that comes in, as a heat sink's data sheet gives
@@ -619,11 +673,11 @@ pub const HEADINGS: [&str; 10] = ["Report", "Latest", "Mean", "Minimum", "Maximu
 /// A coefficient's reference values in words: "A = 0.785 m² (frontal area along X), U = 10 m/s
 /// (inlet), ρ = 1.2 kg/m³ (fluid)".
 pub fn reference_words(r: &ReferenceValues) -> String {
-    let mut s = format!("A = {} m² ({})", number(r.area), r.area_from);
+    let mut s = format!("A = {} ({})", written(r.area, "m²", number), r.area_from);
     if let (Some(l), Some(from)) = (r.length, &r.length_from) {
-        s += &format!(", L = {} m ({from})", number(l));
+        s += &format!(", L = {} ({from})", written(l, "m", number));
     }
-    s += &format!(", U = {} m/s ({}), ρ = {} kg/m³ ({})", number(r.speed), r.speed_from, number(r.density), r.density_from);
+    s += &format!(", U = {} ({}), ρ = {} kg/m³ ({})", written(r.speed, "m/s", number), r.speed_from, number(r.density), r.density_from);
     s
 }
 
@@ -895,6 +949,10 @@ mod tests {
         assert_eq!((trend_words(&beside(0.013)), on_its_way(&beside(0.013))), ("about zero".into(), false));
         assert_eq!(in_words(&beside(0.013), false), "About zero: over the last fifth of the run it moved by 1.3 % of \"Drag force\".");
         assert_eq!((trend_words(&beside(0.3)), on_its_way(&beside(0.3))), ("still changing".into(), true));
+        // (0.1 % of the drag can be several times what it is itself)
+        let still = Row { trend: Some(Trend::Settled), ..beside(0.001) };
+        assert_eq!(in_words(&still, false), "Settled, about zero: over the last fifth of the run it moved by 0.1 % of \"Drag force\".");
+        assert_eq!((trend_words(&still), on_its_way(&still)), ("settled".into(), false));
     }
 
     /// The lift of a ball is 0 to read, not the -5.315e-7 N that the arithmetic leaves of it, and the values
@@ -969,6 +1027,18 @@ mod tests {
     #[test]
     fn half_a_swing_has_two_digits() {
         assert_eq!([0.0517, 1.26, 12.6, 126.0, 0.00996, 6.2e-4, 3e-7, 0.0].map(|v| two_digits(v).0), ["0.052", "1.3", "13", "130", "0.010", "0.00062", "3.0e-7", "0.0e0"]);
+    }
+
+    #[test]
+    fn how_the_flow_divides_is_told_in_words() {
+        let of = |shares: &[f64]| shares.iter().enumerate().map(|(k, x)| (format!("Opening {}", k + 2), *x)).collect::<Vec<_>>();
+        let three = of(&[0.284, 0.256, 0.46]);
+        assert_eq!(divided_in_words(&three, false), "28 % leaves through Opening 2, 26 % through Opening 3 and 46 % through Opening 4");
+        assert_eq!(divided_in_words(&three, true), "28 % går ut gjennom Opening 2, 26 % gjennom Opening 3 og 46 % gjennom Opening 4");
+        assert_eq!(divided_in_words(&of(&[1.0, 0.0]), false), "100 % leaves through Opening 2 and 0 % through Opening 3");
+        // of many the two that differ most
+        let many = of(&[0.2, 0.1, 0.12, 0.13, 0.14, 0.15, 0.16]);
+        assert_eq!(divided_in_words(&many, false), "10 % (Opening 3) to 20 % (Opening 2) leaves through each of the 7 openings");
     }
 
     #[test]

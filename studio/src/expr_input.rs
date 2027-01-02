@@ -43,8 +43,8 @@ struct Bound {
 pub struct Fx {
     node: String,
     bound: Vec<Bound>,
-    /// The node's numbers a binding can follow.
-    numbers: Vec<String>,
+    /// The node's numbers a binding can follow, and what kind each is.
+    numbers: Vec<(String, Option<Dim>)>,
     values: Values,
     /// The numbers of the node that have a table in time, and whether they can follow one now.
     tables: Vec<(String, Result<(), String>)>,
@@ -62,13 +62,18 @@ impl Fx {
             .collect();
         let tables = ["speed", "thermal.value"].into_iter().filter_map(|f| crate::given::support(case, node, f).map(|s| (f.to_string(), s.can))).collect();
         let functions = crate::given::function_fields(case, node).into_iter().map(|f| (crate::given::function_support(case, node, &f), crate::given::follows_function(case, node, &f), f)).map(|(can, now, f)| (f, can, now)).collect();
-        Fx { node: node.trim_matches('/').to_string(), bound, numbers: case.node_numbers(node), values, tables, functions }
+        Fx { node: node.trim_matches('/').to_string(), bound, numbers: case.node_quantities(node), values, tables, functions }
     }
 
     /// These numbers too can follow an expression, though the node does not have them yet (an
     /// automatic size of a mesh, which `value.bind` sets first).
     pub fn also(mut self, fields: impl IntoIterator<Item = String>) -> Fx {
-        self.numbers.extend(fields);
+        let node = &self.node;
+        let kind = |f: String| {
+            let dim = params::field_dim(node, &f);
+            (f, dim)
+        };
+        self.numbers.extend(fields.into_iter().map(kind));
         self
     }
 
@@ -98,7 +103,7 @@ impl Fx {
 
     /// Can number `field` follow an expression?
     pub fn can_bind(&self, field: &str) -> bool {
-        self.numbers.iter().any(|f| f == field) || self.bound(field).is_some()
+        self.numbers.iter().any(|(f, _)| f == field) || self.bound(field).is_some()
     }
 
     pub fn is_bound(&self, field: &str) -> bool {
@@ -167,7 +172,7 @@ impl Fx {
     pub fn expression_in(&self, ui: &mut egui::Ui, field: &str, unit: Option<&str>, out: &mut Vec<Command>) {
         let id = self.id(field);
         let bound = self.bound(field);
-        let want = params::field_dim(&self.node, field);
+        let want = self.numbers.iter().find(|(f, _)| f == field).map_or_else(|| params::field_dim(&self.node, field), |(_, d)| *d);
         let saved = ui.data(|d| d.get_temp::<Draft>(id));
         let mut d = saved.clone().unwrap_or_else(|| Draft { text: bound.map(|b| b.expression.clone()).unwrap_or_default(), focus: false });
         let check = |text: &str| match text.trim() {
@@ -657,6 +662,31 @@ mod tests {
         assert!(["X", "Y", "Z"].iter().all(|a| t.iter().any(|x| x == a)), "a line for each component: {t:?}");
         let t = panel(SetupNode::Physics("Water and air".into()));
         assert!(t.iter().any(|x| x == "${dt}") && t.iter().any(|x| x == "= 0.002 s"), "{t:?}");
+    }
+
+    /// The panel of a solid shows the expressions that its heat and what it is made of follow, each in its own unit, though
+    /// only the type beside the heat says that it is in watts.
+    #[test]
+    fn a_solids_panel_shows_what_its_heat_follows() {
+        let mut s = fluidcraft_api::Session::default();
+        let mut run = |id: &str, p: serde_json::Value| fluidcraft_api::execute(&mut s, id, p.clone()).unwrap_or_else(|e| panic!("{id} {p}: {}", e.message));
+        run("template.apply", json!({"inputs": {"template": "wind_tunnel", "speed": 3.0}}));
+        run("parts.add", json!({"name": "Chip", "source": {"type": "box", "size": [0.04, 0.04, 0.01]}}));
+        let chip = json!({"name": "Chip", "shape": {"type": "part", "part": "Chip"}, "material": "Copper", "heat_source": {"type": "total", "value": 5.0}});
+        run("solid.add", json!({ "solid": chip }));
+        run("parameter.add", json!({"name": "Q", "value": "0.02 kW"}));
+        run("value.bind", json!({"node": "solids/Chip", "field": "heat_source.value", "expression": "${Q}"}));
+        run("value.bind", json!({"node": "solids/Chip", "field": "properties.value.conductivity", "expression": "2 * 150 W/(m·K)"}));
+        let c = &s.case;
+        let t = painted(|ui| {
+            let asked = crate::setupprops::show(ui, c, None, &crate::setuptree::SetupNode::Solid("Chip".into()));
+            assert!(asked.commands.is_empty() && asked.errors.is_empty(), "drawing asked for nothing");
+        });
+        for shown in ["${Q}", "= 20 W", "2 * 150 W/(m·K)", "= 300 W/(m·K)"] {
+            assert!(t.iter().any(|x| x == shown), "no {shown}: {t:?}");
+        }
+        let fx = Fx::of(c, "solids/Chip");
+        assert!(["properties.value.density", "properties.value.specific_heat"].iter().all(|f| fx.can_bind(f)));
     }
 
     /// The wind tunnel's inlet panel, which Studio shows once the tunnel's boundaries are its

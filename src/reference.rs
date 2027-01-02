@@ -168,6 +168,8 @@ pub struct PartGeometry {
     openings: Mutex<Vec<(String, (f64, V3))>>,
     /// What the surfaces close, once it has been asked for.
     closed: OnceLock<Option<Closed>>,
+    /// How many pieces they are in, once it has been asked for.
+    apart: OnceLock<usize>,
 }
 
 /// A projected area worked out: direction, surface patterns, area (None: no surface matched).
@@ -186,6 +188,7 @@ impl PartGeometry {
             reaches: Mutex::new(vec![]),
             openings: Mutex::new(vec![]),
             closed: OnceLock::new(),
+            apart: OnceLock::new(),
         }
     }
 
@@ -194,6 +197,11 @@ impl PartGeometry {
     pub fn thin(&self) -> Option<Closed> {
         let length = (0..3).map(|a| self.hi[a] - self.lo[a]).fold(0.0, f64::max);
         *self.closed.get_or_init(|| Closed::thinner_than(&[&self.tris], 0.1 * length))
+    }
+
+    /// How many pieces its triangles are in that share no edge with one another.
+    pub fn pieces_apart(&self) -> usize {
+        *self.apart.get_or_init(|| crate::surfaceops::pieces_apart(&self.tris))
     }
 
     /// Projected area along `normal` of the surfaces `patterns` match (`*` for any run of

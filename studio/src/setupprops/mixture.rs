@@ -14,7 +14,7 @@ use fluidcraft_case::mixture::{Dispersed, DispersedBc, FractionStart, Injection,
 use fluidcraft_case::multiphase::StartRegion;
 use fluidcraft_case::setup::{Boundary, BoundaryKind, Continuum, Phases, Setup, Turbulence, ZoneShape};
 use fluidcraft_case::species::{library_gas, LIBRARY};
-use fluidcraft_case::units::Dim;
+use fluidcraft_case::units::{written, Dim};
 use serde_json::{json, Value};
 
 /// kg/s.
@@ -358,7 +358,7 @@ impl Panel<'_> {
         if let Ok(sl) = m.slip(self.s, c) {
             if sl.gravity > 0.0 && sl.rho_d != sl.rho_c {
                 let way = if sl.rho_d < sl.rho_c { "rises" } else { "settles" };
-                let mut t = format!("{way} at {} m/s (particle Reynolds number {})", short(sl.terminal(sl.gravity)), short(sl.reynolds(sl.gravity)));
+                let mut t = format!("{way} at {} (particle Reynolds number {})", written(sl.terminal(sl.gravity), "m/s", short), short(sl.reynolds(sl.gravity)));
                 if sl.fluid && m.drag == SlipLaw::IshiiZuber {
                     t.push_str(&format!(", Eötvös number {}", short(sl.eotvos(sl.gravity))));
                 }

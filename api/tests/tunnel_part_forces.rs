@@ -171,8 +171,8 @@ fn the_whole_part_leaves_out_the_tunnels_own_no_slip_floor() {
     assert!(cell.contains(&format!("<b>{} N</b>", fluidcraft_api::report_table::number(lift))), "{cell}");
     assert!(html.contains("<td class=\"under\">Drag by surface: Front/Surface"), "{html}");
     // the page knows how many cells the run had, and that it counted iterations
-    let cells = stored.manifest.summary.split("; ").find_map(|x| x.strip_suffix(" cells")).expect("the run says its cells").to_string();
-    assert!(html.contains(&format!("<th>Cells</th><td>{cells}</td>")) && html.contains("<th>Iterations</th><td>20</td>"), "{html}");
+    let cells: usize = stored.manifest.summary.split("; ").find_map(|x| x.strip_suffix(" cells")).expect("the run says its cells").parse().unwrap();
+    assert!(html.contains(&format!("<th>Cells</th><td>{}</td>", fluidcraft_report::html::count(cells))) && html.contains("<th>Iterations</th><td>20</td>"), "{html}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

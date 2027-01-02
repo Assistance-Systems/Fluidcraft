@@ -414,8 +414,10 @@ const COLOR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 /// Texels per colour-scale row of the lookup texture.
 pub const LUT_SIZE: usize = 256;
-/// How far lines are pulled towards the eye, in normalised depth, so edges on a surface show.
-const LINE_BIAS: f32 = 2e-4;
+/// How far lines are pulled towards the eye, as a share of their distance from it, so edges on a surface show and
+/// those behind it do not. (A pull of the same size everywhere in the depth buffer grows with the square of the
+/// distance: with the eye near a small part in a long tunnel it was a third of the way.)
+const LINE_BIAS: f32 = 1.2e-4;
 /// Light every surface gets; the headlight adds the rest times |normal · view|, so a face square
 /// to the view shows its colour-bar colour. The same as `fluidcraft-post`'s CPU pictures
 /// (`raster::AMBIENT`), so the two look alike.
@@ -455,7 +457,8 @@ struct ViewUniform {
     view: M4,
     /// Half the picture size in pixels, (unused, unused).
     half_px: [f32; 4],
-    /// 1 for a parallel projection, line depth bias, nearest w kept for lines, pixels per point.
+    /// 1 for a parallel projection, what lines are pulled towards the eye by (clip space), nearest w kept for lines,
+    /// pixels per point.
     params: [f32; 4],
 }
 
@@ -619,7 +622,7 @@ struct ViewU {
     view: mat4x4<f32>,
     // half the size in pixels; the scene's ambient light share and highlight strength
     half_px: vec4<f32>,
-    // 1 = parallel projection, line depth bias, nearest w kept for lines, pixels per point
+    // 1 = parallel projection, what lines are pulled by, nearest w kept for lines, pixels per point
     params: vec4<f32>,
 };
 
@@ -774,7 +777,9 @@ fn vs_line(@builtin(vertex_index) vi: u32, s: SegIn) -> LineOut {
         across = hw;
     }
     let off = (side * across + dir * along) / view.half_px.xy * c.w;
-    o.clip = vec4<f32>(c.xy + off, c.z - view.params.y * c.w, c.w);
+    // towards the eye, and at least by what a 32-bit depth tells apart (some of its steps at 1)
+    let pull = max(view.params.y, 5e-7 * c.w);
+    o.clip = vec4<f32>(c.xy + off, c.z - pull, c.w);
     o.value = a;
     return o;
 }
@@ -1231,8 +1236,11 @@ fn view_binding(gpu: &Gpu, device: &wgpu::Device) -> (wgpu::Buffer, wgpu::BindGr
 /// The camera uniforms for a view `size_pt` points (`px` pixels) of positions relative to `origin`.
 fn view_uniform(cam: &Camera, origin: V3, light: [f32; 2], size_pt: [f32; 2], px: [u32; 2], ppp: f32) -> ViewUniform {
     let m = cam.matrices(size_pt[0], size_pt[1], origin);
-    let (ortho, wmin) = if cam.perspective { (0.0, 0.999 * m.near) } else { (1.0, 1e-6) };
-    ViewUniform { view_proj: m.view_proj, view: m.view, half_px: [0.5 * px[0] as f32, 0.5 * px[1] as f32, light[0], light[1]], params: [ortho, LINE_BIAS, wmin, ppp] }
+    // a share of the distance is one number for all lines before the division by w: what a perspective keeps in its
+    // depth is near / distance, and a parallel projection has the eye as far off as a perspective one would be
+    let deep = m.far - m.near;
+    let (ortho, wmin, share) = if cam.perspective { (0.0, 0.999 * m.near, m.near * m.far / deep) } else { (1.0, 1e-6, cam.dist / deep) };
+    ViewUniform { view_proj: m.view_proj, view: m.view, half_px: [0.5 * px[0] as f32, 0.5 * px[1] as f32, light[0], light[1]], params: [ortho, LINE_BIAS * share, wmin, ppp] }
 }
 
 fn wgpu_color(c: Color32) -> wgpu::Color {
@@ -1493,6 +1501,8 @@ enum Pending {
     View,
     /// Fit everything in, keeping the direction.
     Fit,
+    /// Fit what a view starts at in, keeping the direction: the body, when that is tiny in the drawing.
+    Start,
     /// Frame the solid, keeping the tunnel in the camera's depth range.
     Part,
     /// Choose a direction and frame just the solid.
@@ -1722,7 +1732,7 @@ impl Render3d {
     pub fn replace_part(&mut self) {
         self.saved_view = None;
         self.fitted = None;
-        self.pending = Pending::Fit;
+        self.pending = Pending::Start;
     }
 
     /// Look from `v` (a preset fits everything in, or the body when that is tiny), from the next
@@ -1741,6 +1751,13 @@ impl Render3d {
     pub fn fit(&mut self) {
         if self.pending == Pending::None {
             self.pending = Pending::Fit;
+        }
+    }
+
+    /// Fit in what a view starts at, keeping the direction: everything, or the body when that is tiny.
+    pub fn start(&mut self) {
+        if self.pending == Pending::None {
+            self.pending = Pending::Start;
         }
     }
 
@@ -1775,6 +1792,12 @@ impl Render3d {
             }
             Pending::Fit => {
                 c.fit(lo, hi, size[0], free);
+                true
+            }
+            Pending::Start => {
+                let (a, b) = self.focus.unwrap_or((lo, hi));
+                c.fit(a, b, size[0], free);
+                c.enclose(lo, hi);
                 true
             }
             Pending::Part | Pending::PartView => {
@@ -2003,6 +2026,7 @@ impl Render3d {
                 Pending::Part | Pending::PartView => Some((self.camera, Pending::Part)),
                 Pending::View if preset_direction(&self.view).is_none() => None,
                 Pending::View if self.focus.is_some() => Some((self.camera, Pending::View)),
+                Pending::Start => Some((self.camera, Pending::Start)),
                 Pending::View | Pending::Fit => Some((self.camera, Pending::Fit)),
                 Pending::None => None,
             };
@@ -2206,8 +2230,8 @@ impl Render3d {
             for a in texts.into_iter().rev() {
                 let at = pos2(rect.left() + a.x.clamp(0.0, 1.0) * rect.width(), rect.top() + a.y.clamp(0.0, 1.0) * rect.height());
                 let words = fluidcraft_post::live::expand(&a.text, d.live.as_ref());
-                let g = ctx.fonts_mut(|f| f.layout_no_wrap(words, FontId::proportional(a.size.clamp(6.0, 96.0)), col.text));
                 let round = vec2(6.0, 2.0);
+                let g = note(ctx, words, a.size.clamp(6.0, 96.0), rect.width() - 2.0 * round.x, col.text);
                 let said = Align2::CENTER_CENTER.anchor_size(at, g.size() + 2.0 * round);
                 let mut place = said;
                 while let Some(t) = taken.iter().find(|t| t.intersects(place)) {
@@ -2220,13 +2244,40 @@ impl Render3d {
                     place = said;
                 }
                 panel_behind(&mut out, place, col);
-                out.push(Shape::galley(place.min + round, g, col.text));
+                out.push(Shape::galley(place.min + round - g.rect.min.to_vec2(), g, col.text));
             }
         }
         if show_axes {
             axes(ctx, &mut out, rect, cam);
         }
         out
+    }
+}
+
+/// A line of text of a scene in a view with `room` points for it: as it is, up to a third smaller
+/// where that makes it fit, else broken into lines of about the same length, as in a picture.
+fn note(ctx: &egui::Context, words: String, size: f32, room: f32, color: Color32) -> Arc<egui::Galley> {
+    let set = |size: f32, width: f32| {
+        let mut job = egui::text::LayoutJob::simple(words.clone(), FontId::proportional(size), color, width);
+        job.halign = egui::Align::Center;
+        ctx.fonts_mut(|f| f.layout_job(job))
+    };
+    let whole = set(size, f32::INFINITY);
+    let over = whole.size().x / room.max(1.0);
+    if over <= 1.0 {
+        return whole;
+    }
+    // (in steps of half a point: a view that is made narrower goes through few sizes of letters)
+    let smaller = (2.0 * size / over).floor() / 2.0;
+    if 3.0 * smaller >= 2.0 * size {
+        return set(smaller, f32::INFINITY);
+    }
+    let lines = set(size, room);
+    let even = set(size, 1.1 * whole.size().x / lines.rows.len() as f32);
+    if even.rows.len() == lines.rows.len() {
+        even
+    } else {
+        lines
     }
 }
 
@@ -2662,6 +2713,10 @@ mod tests {
         r.fit();
         r.update_camera(false);
         assert_eq!(r.camera.target, [0., 0., 0.005]);
+        // and a part that takes the place of another starts there too
+        r.start();
+        r.update_camera(false);
+        assert_eq!((r.camera.target, r.fitted), (start.target, Some((r.camera, Pending::Start))));
         r.pending = Pending::Part;
         r.update_camera(false);
         assert_eq!(r.camera.target, start.target);
@@ -3254,6 +3309,45 @@ mod tests {
         assert_eq!(shown.pixels[5 * (w as usize + 20) + 5], Color32::BLACK, "nothing drawn outside the rectangle");
     }
 
+    /// A line on a plate shows, and one behind it does not, also with the eye near a plate that is tiny beside the rest: a
+    /// part in its wind tunnel.
+    #[test]
+    fn a_line_behind_a_surface_does_not_shine_through() {
+        let Some((h, _turn)) = headless() else { return };
+        let gpu = Gpu::new(&h.device, &h.adapter, wgpu::TextureFormat::Rgba8UnormSrgb);
+        let line = |x: f32, z: f32, color: [f32; 4]| {
+            Primitive::Lines(LineSet { positions: vec![[x, -20.0, z], [x, 20.0, z]], strips: vec![0, 2], values: vec![], scale: None, color, width: 3.0 })
+        };
+        // a red plate 1 m wide, with a green line on it, a blue one 3 cm behind and a white one 10 cm behind
+        let (green, blue, white) = ([0.0, 1.0, 0.0, 1.0], [0.0, 0.0, 1.0, 1.0], [1.0; 4]);
+        let mut d = Drawing {
+            primitives: vec![quad([-0.5, 0.5], [-0.5, 0.5], 0.0, vec![], None, [1.0, 0.0, 0.0, 1.0]), line(-0.25, 0.0, green), line(0.0, -0.03, blue), line(0.25, -0.1, white)],
+            ..Default::default()
+        };
+        d.fit_bounds();
+        let scene = GpuScene::new(&gpu, &h.device, &h.queue, &d);
+        let shows = scene.apply(&h.queue, &[]);
+        let (lo, hi) = d.bounds.unwrap();
+        let (w, hgt) = (400u32, 300u32);
+        for perspective in [true, false] {
+            for (what, half) in [("near", 0.6), ("far", 12.0)] {
+                let mut cam = Camera { perspective, ..Camera::default() };
+                cam.look(&View::Top, [-half, -half, 0.0], [half, half, 0.0], w as f32, hgt as f32);
+                cam.enclose(lo, hi);
+                let img = render_picture(&gpu, &h.device, &h.queue, &[(&scene, &shows)], &cam, [w, hgt], 1.0, Color32::BLACK, None).expect("picture");
+                save(&img, &format!("plate-{what}-{perspective}"));
+                let at = |x: f32| pixel(&img, &cam, [x, 0.0, 0.0]);
+                assert!(close(at(-0.25), [0, 255, 0], 3), "{what}, perspective {perspective}: the line on the plate {:?}", at(-0.25));
+                // (its neighbours are a tenth of a metre off: more than the green line's half width, but for the far view)
+                if what == "near" {
+                    for x in [-0.05, 0.0, 0.05, 0.25] {
+                        assert!(close(at(x), [255, 0, 0], 4), "perspective {perspective}: the plate at {x} {:?}", at(x));
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn an_overlay_tints_the_surface_it_lies_on() {
         let Some((h, _turn)) = headless() else { return };
@@ -3345,12 +3439,38 @@ mod tests {
         assert!(place("Time 2 s").bottom() < place("The wake").top(), "{:?} above {:?}", place("Time 2 s"), place("The wake"));
         assert!(place("Time 2 s").top() > 190.0, "no further than it takes: {:?}", place("Time 2 s"));
         // a line that is clear of it stays where it says
-        assert!((place("At the top").center() - pos2(200.0, 15.0)).length() < 1.0);
+        assert!((place("At the top").center() - pos2(200.0, 15.0)).length() < 1.0, "{:?}", place("At the top"));
         // and each reads over the scene, whatever is behind it: a panel under it, drawn first
         for words in ["Time 2 s", "The wake", "At the top"] {
             let written = shapes.iter().position(|s| matches!(s, Shape::Text(t) if t.galley.text() == words)).unwrap();
             assert!(matches!(&shapes[written - 1], Shape::Rect(b) if b.rect.contains_rect(place(words))), "{words}: {:?}", shapes[written - 1]);
         }
+    }
+
+    /// The text of a scene stays inside a narrow view, and can be read there.
+    #[test]
+    fn a_long_line_of_text_is_broken_in_two_in_a_narrow_view() {
+        let ctx = egui::Context::default();
+        let words = "10 W from the chip: through the paste into the heat sink, and into the air";
+        let mut seen = vec![];
+        let out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let of = |room: f32| {
+                let g = note(ui.ctx(), words.to_string(), 16.0, room, Color32::BLACK);
+                (g.size(), g.rows.len(), g.job.sections[0].format.font_id.size)
+            };
+            let (whole, ..) = of(f32::INFINITY);
+            seen = [2.0, 0.8, 0.6, 0.3].map(|part| (part * whole.x, of(part * whole.x))).to_vec();
+        });
+        out.drop_without_applying_deltas();
+        for (room, (size, ..)) in &seen {
+            assert!(size.x <= *room, "{size:?} in {room}");
+        }
+        let [wide, less, half, narrow] = [0, 1, 2, 3].map(|i| seen[i].1);
+        assert_eq!((wide.1, wide.2), (1, 16.0));
+        assert!(less.1 == 1 && (11.0..16.0).contains(&less.2), "a little smaller: {less:?}");
+        assert_eq!((half.1, half.2), (2, 16.0));
+        assert!(half.0.x < 0.56 * wide.0.x, "two lines of about the same length: {half:?} of {wide:?}");
+        assert!(narrow.1 > 2 && narrow.2 == 16.0, "{narrow:?}");
     }
 
     #[test]

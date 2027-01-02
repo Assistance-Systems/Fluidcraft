@@ -220,7 +220,7 @@ pub fn fit(m: &mut PolyMesh, r: &mut LayerReport, spec: &LayerSpec) -> Result<()
         }
     }
     let mut min_share = 1.0_f64;
-    let mut thin_faces = 0;
+    let mut thin_widths = vec![];
     let mut reduced = std::collections::BTreeSet::new();
     for (&id, &(p, k)) in &assigned {
         if k + 1 != spec.layers {
@@ -264,7 +264,9 @@ pub fn fit(m: &mut PolyMesh, r: &mut LayerReport, spec: &LayerSpec) -> Result<()
             };
             f = top;
         }
-        thin_faces += usize::from(distance < 0.5 * r.thickness);
+        if distance < 0.5 * r.thickness {
+            thin_widths.push(norm(m.face_areas()[cap.wall]).sqrt());
+        }
     }
     for c in 0..trial.n_cells() {
         if trial
@@ -297,7 +299,8 @@ pub fn fit(m: &mut PolyMesh, r: &mut LayerReport, spec: &LayerSpec) -> Result<()
     r.handoff = Some(handoff);
     r.min_share = min_share;
     r.thinned_points = reduced.len();
-    r.thin_faces = thin_faces;
+    r.thin_faces = thin_widths.len();
+    r.thin_widths = thin_widths;
     *m = trial;
     Ok(())
 }

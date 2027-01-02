@@ -6,6 +6,7 @@
 use crate::rules::blockage_text;
 use crate::{Facts, SolverKind};
 use fluidcraft_case::setup::Time;
+use fluidcraft_case::units::{written, In};
 use fluidcraft_case::{Issue, NodePath};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -88,10 +89,10 @@ pub(crate) fn rules(f: &Facts, v: &mut Vec<Issue>) {
     let names = ["in front of the buildings", "behind them", "beside them", "above them"];
     let little: Vec<String> = (0..4)
         .filter(|i| s.room[*i] < (ROOM[*i] - 0.01) * s.tall)
-        .map(|i| format!("{} m {} (at least {} m)", short(s.room[i]), names[i], short(ROOM[i] * s.tall)))
+        .map(|i| format!("{} {} (at least {})", written(s.room[i], "m", short), names[i], written(ROOM[i] * s.tall, "m", short)))
         .collect();
     if !little.is_empty() {
-        let text = format!("the tunnel is small for buildings {} m high: {}", short(s.tall), little.join(", "));
+        let text = format!("the tunnel is small for buildings {} high: {}", written(s.tall, "m", short), little.join(", "));
         v.push(prepare(Issue::warning(region.clone(), text).rule("bp.wind_comfort.room")));
     } else if s.blockage > 0.032 {
         let i = if s.blockage > 0.05 { Issue::warning(region.clone(), blockage_text(s.blockage)) } else { Issue::info(region.clone(), blockage_text(s.blockage)) };
@@ -110,7 +111,12 @@ pub(crate) fn rules(f: &Facts, v: &mut Vec<Issue>) {
     }
     if let Some(c) = s.cell.filter(|c| *c > 0.5 * s.height) {
         let mesh = mesh.map_or(region, |m| NodePath::new(&["meshes", m]));
-        let cells = format!("the cells are {} m where people walk, so the wind {} m up is taken from the {} cell above the ground", short(c), s.height, if c > s.height { "first" } else { "second" });
+        let cells = format!(
+            "the cells are {} where people walk, so the wind {} up is taken from the {} cell above the ground",
+            written(c, "m", short),
+            In(s.height, "m"),
+            if c > s.height { "first" } else { "second" }
+        );
         let i = if c > s.height { Issue::warning(mesh, cells) } else { Issue::info(mesh, cells) }.rule("bp.wind_comfort.cells");
         v.push(match s.draft {
             true => i.fix("Set the fidelity to Standard", "case.level", json!({"level": "standard"})),

@@ -245,7 +245,7 @@ pub struct Studio {
     /// Scroll the tree to the selected node (after an edit made or moved it).
     reveal: bool,
     /// The node whose menu a right-click in a 3D view opened.
-    view_menu: Option<NodeId>,
+    view_menu: Option<(NodeId, Option<String>)>,
     /// The surfaces a list of a panel (a boundary's, a report's) has the mouse over this frame:
     /// the 3D views highlight them instead of what is selected.
     panel_hover: Option<crate::pick::Highlight>,
@@ -953,6 +953,7 @@ impl Studio {
         self.mesh_checks = Default::default();
         self.mesh_status = Default::default();
         self.answers = Default::default();
+        self.runs = Default::default();
         self.study.reset();
         self.mesh_job = None;
         self.wind_comfort.another_case();
@@ -6157,12 +6158,17 @@ impl Studio {
             }
         }
         if g.resp.secondary_clicked() {
-            self.view_menu = owner.clone();
+            self.view_menu = owner.clone().map(|n| (n, g.hover.as_ref().and_then(crate::pick::surface)));
         }
         let mut out = vec![];
         let st = crate::nodeactions::state(self.running(), self.part.is_some());
         g.resp.context_menu(|ui| match &self.view_menu {
-            Some(n) if n.exists(case) => crate::nodeactions::menu(ui, case, n, st, &mut out, &mut crate::nodeactions::none),
+            Some((n, surface)) if n.exists(case) => {
+                if let Some(s) = surface {
+                    crate::nodeactions::surface_first(ui, case, n, s, st, &mut out);
+                }
+                crate::nodeactions::menu(ui, case, n, st, &mut out, &mut crate::nodeactions::none)
+            }
             _ => ui.close(),
         });
         let ctx = ui.ctx().clone();
@@ -6275,6 +6281,11 @@ impl Studio {
                 }
                 self.info(format!("{}: {} → {}{}", l.criterion.name, l.was, l.to, crate::undo::hint(&self.session)));
                 self.start_study(again);
+            }
+            Some(Ask::Again) => {
+                if let Some(again) = self.session.study.as_ref().map(|h| h.progress(|p| p.spec.given())) {
+                    self.start_study(again);
+                }
             }
             // (without waiting for the run to end, as study.stop does)
             Some(Ask::Stop) => {
@@ -8765,7 +8776,7 @@ fn headline(msg: &str) -> String {
 fn pending_hint(p: &str) -> &'static str {
     use fluidcraft_api::report_table::{ANOTHER_RUN, FROM_SOLUTION, NEXT_RUN};
     match p {
-        ANOTHER_RUN => "Added or changed after the run, and the case has been opened again since: the fields the run saved give values at points, in cells and on derived parts, but not on the faces of a surface",
+        ANOTHER_RUN => "Added or changed after the run, which has not kept what it takes: a run of an earlier version of FluidCraft kept nothing of what was on the faces of a boundary, and a lattice Boltzmann run has only the forces it was asked for",
         NEXT_RUN => "The running solver cannot take this report as it goes (a force on named surfaces in a lattice Boltzmann run that started without any): it gets values in the next run (Solution > Start over), or when a run resumes from a restart file",
         FROM_SOLUTION => "Added or changed after the run: it gets its value from the flow the run ended with, in a moment",
         _ => "Added or changed since the run started: the run samples it from its next sample on, and its curves in the plots start there",

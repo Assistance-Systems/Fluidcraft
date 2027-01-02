@@ -14,6 +14,7 @@ use crate::sim::Sim;
 use crate::solver::{Collision, Face, Obstacle, Setup, Solver};
 use crate::stl;
 use fluidcraft_case::setup::WallTreatment;
+use fluidcraft_case::units::In;
 use fluidcraft_case::wind::WindProfile;
 use fluidcraft_mesh::memory::{self, Fit, Left};
 use rayon::prelude::*;
@@ -1330,7 +1331,7 @@ impl TunnelCase {
             None => match (o.carries.stirred(&faces, dx_fine), o.init.mode) {
                 (Some((speed, goes)), _) => {
                     solver.set_equilibrium(|p| (1.0, goes(p).map(|v| v * to_lattice)));
-                    format!("initialised with still air that stirs at {speed:.2} m/s, so that what rises in it does not stay alike on all sides")
+                    format!("initialised with still air that stirs at {:.2}, so that what rises in it does not stay alike on all sides", In(speed, "m/s"))
                 }
                 (None, mode) => {
                     let from = match mode {

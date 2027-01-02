@@ -98,7 +98,7 @@ pub struct ScalarSpec {
     /// Starting value everywhere.
     pub initial: f64,
     /// Conditions by patch name. Inlets without one get `initial`, everything else zero
-    /// gradient.
+    /// gradient. A value at a total-pressure inlet is that of what comes in there.
     pub bcs: Vec<(String, ScalarBc)>,
     /// Volumetric source (per unit volume and time, kinematic) as a function of position.
     pub source: Option<Arc<dyn Fn(V3) -> f64 + Send + Sync>>,
@@ -291,6 +291,7 @@ impl Simple {
         let mut flux_in = vec![None; m.mesh.patches().len()];
         let mut flux_at: Option<Vec<f64>> = None;
         let mut robin = vec![None; m.mesh.patches().len()];
+        let mut backflow = vec![None; m.mesh.patches().len()];
         for (k, patch) in m.mesh.patches().iter().enumerate() {
             if field.bcs[k] == Bc::Empty {
                 continue;
@@ -303,7 +304,10 @@ impl Simple {
             };
             match bc {
                 ScalarBc::Value(v) => {
-                    field.bcs[k] = Bc::Fixed;
+                    // through an opening that goes both ways it is that of what comes in, and what leaves takes its own along
+                    // (held on the face, it let the fluid out without what it carries, which then piled up in the last cells)
+                    backflow[k] = self.goes_both_ways(k).then_some(v);
+                    field.bcs[k] = if backflow[k].is_some() { Bc::ZeroGradient } else { Bc::Fixed };
                     for f in patch.faces() {
                         field.boundary[f - ni] = v;
                     }
@@ -339,7 +343,6 @@ impl Simple {
                 ScalarBc::ZeroGradient => field.bcs[k] = Bc::ZeroGradient,
             }
         }
-        let backflow = vec![None; m.mesh.patches().len()];
         self.scalars.push(Transported {
             spec,
             field,
@@ -664,6 +667,10 @@ impl Simple {
             let g = grad::least_squares(m, &s.field);
             let gl = grad::cell_limited(m, &s.field, &g);
             let mut a = ops::transport_bounded(m, flux, &gamma, &s.field, &g, &gl, self.transient.is_none());
+            let mut solids = if self.solids.as_ref().is_some_and(|c| c.scalar == i) { self.solids.take() } else { None };
+            if let Some(c) = solids.as_mut() {
+                c.join(&mut a, m, &gamma, &s.field, &g);
+            }
             let scheme = |t: &crate::simple::Transient| if s.first_order_time { ops::TimeScheme::Euler } else { t.scheme };
             if let Some(t) = &self.transient {
                 match &self.motion {
@@ -728,10 +735,14 @@ impl Simple {
             }
             let ctl = self.linear.scalar;
             // a melting and solidifying fluid iterates its latent heat with the temperature
-            let info = match self.phase_change.as_deref_mut().filter(|p| p.scalar == i) {
-                Some(p) => p.solve(&a, m, &s.field, self.transient.as_ref(), &mut x, &ctl),
-                None => solve::bicgstab(&a, m, &mut x, &ctl),
+            let info = match (self.phase_change.as_deref_mut().filter(|p| p.scalar == i), solids.as_mut()) {
+                (Some(p), _) => p.solve(&a, m, &s.field, self.transient.as_ref(), &mut x, &ctl),
+                (None, Some(c)) => c.solve_joined(&mut a, m, &mut x, &ctl, self.buoyancy.is_some() || self.density.is_some()),
+                (None, None) => solve::bicgstab(&a, m, &mut x, &ctl),
             };
+            if solids.is_some() {
+                self.solids = solids;
+            }
             let s = &mut self.scalars[i];
             if let Some((lo, hi)) = s.spec.bounds {
                 x.iter_mut().for_each(|v| *v = v.max(lo).min(hi));

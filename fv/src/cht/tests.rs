@@ -23,9 +23,12 @@ const SHARED: &str = "Block/surface";
 /// Fluid at rest in 0 < x < `l` with `n` cells, held at `hot` K on its xmin side; its xmax
 /// side is the wall it shares with a solid (or a thin wall), the rest adiabatic walls.
 fn fluid(l: f64, n: [usize; 3], hot: f64, start: f64) -> Simple {
-    let mut b = BlockMesh::new(n, [0.0; 3], [l, WIDTH, DEPTH])
-        .side(0, "hot", PatchKind::Wall)
-        .side(1, SHARED, PatchKind::Wall);
+    of_block(BlockMesh::new(n, [0.0; 3], [l, WIDTH, DEPTH]), hot, start)
+}
+
+/// [`fluid`] on the block `b`.
+fn of_block(b: BlockMesh, hot: f64, start: f64) -> Simple {
+    let mut b = b.side(0, "hot", PatchKind::Wall).side(1, SHARED, PatchKind::Wall);
     for k in 2..6 {
         b = b.side(k, "sides", PatchKind::Wall);
     }
@@ -85,6 +88,18 @@ fn solid(
 fn iterate(flow: &mut Simple, cht: &mut Cht, n: usize) {
     for _ in 0..n {
         flow.iterate();
+        cht.solve_solids(flow);
+        cht.to_fluid(flow);
+    }
+}
+
+/// The same as a run does it, with the solids in one system with the fluid's temperature.
+fn iterate_joined(flow: &mut Simple, cht: &mut Cht, n: usize) {
+    for _ in 0..n {
+        assert!(cht.joins(flow));
+        flow.solids = Some(Box::new(std::mem::replace(cht, Cht::new(1.0, 0))));
+        flow.iterate();
+        *cht = *flow.solids.take().unwrap();
         cht.solve_solids(flow);
         cht.to_fluid(flow);
     }
@@ -279,6 +294,118 @@ fn a_transient_solid_heats_up_as_the_coupled_fluid_supplies_it() {
         (gained - crossed).abs() < 1e-8 * gained,
         "{gained} against {crossed}"
     );
+}
+
+// ---- the solids in one system with the fluid's temperature ----
+
+/// 0.1 m of fluid (k = 1) held at 300 K, its cells 200 times thinner at the other side, where a slab of 0.05 m (k = 10)
+/// makes 1000 W/m² that can go nowhere else: the surface they share comes to 400 K and the back of the slab to 402.5 K.
+fn a_slab_behind_thin_cells() -> (Simple, Cht) {
+    let (lf, ls) = (0.1, 0.05);
+    let b = BlockMesh::new([20, 4, 3], [0.0; 3], [lf, WIDTH, DEPTH]).grading([1.0 / 200.0, 1.0, 1.0]);
+    let mut flow = of_block(b, 300.0, 300.0);
+    let mut cht = Cht::new(RHO_CP, 0);
+    cht.add_solid(&mut flow, solid(lf, ls, [6, 5, 7], 10.0, 2e4, SolidBc::Adiabatic, 300.0), &[SHARED.into()]).unwrap();
+    cht.start(&mut flow);
+    (flow, cht)
+}
+
+/// Solved in turns the slab rises by what drives its heat through the first half cell, 0.13 K in an iteration here, and
+/// has hundreds of them to go. In one system with the fluid it is there at once.
+#[test]
+fn thin_cells_at_a_wall_do_not_hold_the_solid_back() {
+    let hottest = |joined: bool, n: usize| {
+        let (mut flow, mut cht) = a_slab_behind_thin_cells();
+        if joined {
+            iterate_joined(&mut flow, &mut cht, n)
+        } else {
+            iterate(&mut flow, &mut cht, n)
+        }
+        cht.solids[0].t.cells.iter().copied().fold(0.0, f64::max)
+    };
+    let (turns, one) = (hottest(false, 20), hottest(true, 2));
+    assert!(turns < 320.0, "{turns} K after 20 iterations in turns");
+    assert!((one - 402.5).abs() < 1.0, "{one} K after two in one system");
+    let settled = hottest(true, 12);
+    assert!((settled - 402.5).abs() < 1e-6, "{settled} K after 12");
+}
+
+/// Where the temperature moves the flow the solids go a twentieth of the way in an iteration, and it is the way to the right
+/// temperature. (Here nothing pulls on the fluid, so it stays at rest.)
+#[test]
+fn solids_go_a_share_of_the_way_where_the_temperature_moves_the_flow() {
+    let (mut flow, mut cht) = a_slab_behind_thin_cells();
+    flow.buoyancy = Some(crate::scalar::Buoyancy { gravity: [0.0; 3], terms: vec![] });
+    let hottest = |cht: &Cht| cht.solids[0].t.cells.iter().copied().fold(0.0, f64::max);
+    let mut left = 102.5;
+    for n in [1, 9, 10, 30, 50] {
+        iterate_joined(&mut flow, &mut cht, n);
+        left *= 0.95f64.powi(n as i32);
+        assert!((402.5 - hottest(&cht) - left).abs() < 0.2, "{} K short after {n} more, {left} by hand", 402.5 - hottest(&cht));
+    }
+    // a fluid that goes on changing leaves much more to solve than the heat of the solids, and does not hold them short
+    for k in 0..300 {
+        for (c, t) in flow.scalars[0].field.cells.iter_mut().enumerate() {
+            *t += 5.0 * (((c + k) % 7) as f64 - 3.0);
+        }
+        iterate_joined(&mut flow, &mut cht, 1);
+    }
+    assert!((hottest(&cht) - 402.5).abs() < 0.02, "{} K", hottest(&cht));
+}
+
+/// What the two ways come to is the same to round-off: on faces that do not match, through solids that touch, with the
+/// outside's conditions and a joint, and through a thin wall.
+#[test]
+fn one_system_gives_what_the_turns_settle_at() {
+    let (lf, la, lb) = (0.1, 0.05, 0.03);
+    let pair = || {
+        let mut flow = fluid(lf, [10, 3, 2], 400.0, 300.0);
+        let mut first = solid(lf, la, [7, 2, 3], 5.0, 1e4, INSULATED, 300.0);
+        first.open(&["Block/back".into()]);
+        let mut bcs = along().to_vec();
+        bcs.push(("xmax", SolidBc::Convection { h: 50.0, ambient: 290.0 }));
+        let second = block("Second", ([lf + la, 0.0, 0.0], [lf + la + lb, WIDTH, DEPTH]), [5, 4, 5], 2.0, 0.0, &bcs, 300.0);
+        let mut cht = Cht::new(RHO_CP, 0);
+        cht.add_solid(&mut flow, first, &[SHARED.into()]).unwrap();
+        cht.add_solid(&mut flow, second, &[]).unwrap();
+        cht.connect(&flow, &|_, _| 0.01).unwrap();
+        cht.start(&mut flow);
+        (flow, cht)
+    };
+    let wall = || {
+        let mut flow = fluid(lf, [10, 2, 2], 400.0, 300.0);
+        let mut cht = Cht::new(RHO_CP, 0);
+        cht.add_thin_wall(&mut flow, "Wall", &[SHARED.into()], 0.005, 50.0, 3.6e6, 3e5, SolidBc::Convection { h: 20.0, ambient: 280.0 }, 300.0).unwrap();
+        cht.start(&mut flow);
+        (flow, cht)
+    };
+    let moving = || {
+        let (mut flow, cht) = wall();
+        // (nothing pulls on the fluid, so it stays at rest)
+        flow.buoyancy = Some(crate::scalar::Buoyancy { gravity: [0.0; 3], terms: vec![] });
+        (flow, cht)
+    };
+    let of = |(mut flow, mut cht): (Simple, Cht), joined: bool, n: usize| {
+        if joined {
+            iterate_joined(&mut flow, &mut cht, n)
+        } else {
+            iterate(&mut flow, &mut cht, n)
+        }
+        let inside = cht.solids.iter().flat_map(|s| s.t.cells.clone()).chain(cht.thin_walls.iter().flat_map(|w| w.t.clone()));
+        [flow.scalars[0].field.cells.clone(), wall_temperatures(&flow), inside.collect()].concat()
+    };
+    let walls = of(wall(), false, 400);
+    let all = [
+        ("two solids", of(pair(), false, 600), of(pair(), true, 15)),
+        ("a thin wall", walls.clone(), of(wall(), true, 15)),
+        ("a thin wall whose heat moves the flow", walls, of(moving(), true, 15)),
+    ];
+    for (what, turns, one) in all {
+        assert!(!turns.is_empty() && turns.len() == one.len());
+        for (a, b) in turns.iter().zip(&one) {
+            assert!((a - b).abs() < 1e-6, "{what}: {a} K in turns, {b} K in one system");
+        }
+    }
 }
 
 // ---- solids that touch each other ----
@@ -513,6 +640,22 @@ fn two_bodies_brought_together_meet_at_the_temperature_of_their_effusivities() {
     let content = |k: usize| cht.solids[k].rho_cp * cht.solids[k].mean_temperature() * l * 1e-4;
     let (lost, gained) = (rho_cp * 400.0 * l * 1e-4 - content(0), content(1) - rho_cp * 300.0 * l * 1e-4);
     assert!((lost / crossed - 1.0).abs() < 1e-6 && (gained / crossed - 1.0).abs() < 1e-6, "{lost} J, {gained} J, {crossed} J");
+}
+
+/// A part that stands on a floor has the ends of the floor's prism layers on its foot, a dozen thin faces under each of the
+/// others. The cells inside it go by the faces that most of its surface has, and not by those.
+#[test]
+fn the_cells_of_a_solid_go_by_most_of_its_surface() {
+    let mut side = BlockMesh { grading: [1.0, 1.0, 200.0], ..BlockMesh::new([6, 1, 16], [0.0; 3], [0.03, 0.01, 0.01]) };
+    side.sides[2] = ("Chip/front".into(), side.sides[2].1);
+    let m = side.build().unwrap();
+    let size = case::face_size(&m, "Chip").unwrap();
+    assert!((3.0e-3..3.5e-3).contains(&size), "{size}");
+    // (one by one half of them are no wider than this)
+    let mut all: Vec<f64> = m.patch("Chip/front").unwrap().faces().map(|f| norm(m.face_areas()[f]).sqrt()).collect();
+    all.sort_by(f64::total_cmp);
+    assert!(all[all.len() / 2] < 1.3e-3, "{all:?}");
+    assert_eq!(case::face_size(&m, "Board"), None);
 }
 
 /// A plate with one fin, thinner than the cells that would do for the plate: the mesh for the heat inside has the fin,

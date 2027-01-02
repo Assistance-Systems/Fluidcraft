@@ -250,6 +250,7 @@ impl Model {
                 "bp.heat.boussinesq",
                 "bp.heat.buoyancy_off",
                 "bp.heat.scalar_source",
+                "bp.heat.nothing_warmer",
                 "radiation.settings",
                 "radiation.s2s_participating",
                 "radiation.density_based",
@@ -1332,7 +1333,7 @@ fn pair_text(p: &fluidcraft_case::periodic::PeriodicPair) -> String {
     let how = if p.is_rotational() { "rotational" } else { "translational" };
     match p.drive {
         Some(FlowDrive::PressureDrop { per_metre }) => format!("{}  ({how}, drop {} Pa/m)", p.name, crate::setupprops::show_in(per_metre, "")),
-        Some(d) => format!("{}  ({how}, holds {} {})", p.name, crate::setupprops::show_in(d.value().0, ""), d.value().1),
+        Some(d) => format!("{}  ({how}, holds {})", p.name, crate::quantity::told(d.value().0, d.value().1)),
         None => format!("{}  ({how})", p.name),
     }
 }

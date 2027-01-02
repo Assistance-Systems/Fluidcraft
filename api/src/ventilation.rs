@@ -9,6 +9,7 @@
 use crate::commands::{cmd, ApiError, CommandSpec, NoParams, Output};
 use crate::session::Session;
 use fluidcraft_case::comfort::{self, range, ComfortInput};
+use fluidcraft_case::units::{self, In};
 use fluidcraft_case::ventilation::{Comfort, OccupiedZone, Ventilation, ACTIVITIES, CLOTHING};
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -269,18 +270,13 @@ fn evaluate(_: &mut Session, p: Conditions) -> Result<Output, ApiError> {
     let mut draught = vec![];
     if !(range::DRAUGHT_TEMPERATURE.0..=range::DRAUGHT_TEMPERATURE.1).contains(&p.air_temperature) {
         draught.push(format!(
-            "air temperature {} °C is outside {} to {} °C",
-            p.air_temperature,
-            range::DRAUGHT_TEMPERATURE.0,
-            range::DRAUGHT_TEMPERATURE.1
+            "air temperature {} is outside {}",
+            In(p.air_temperature, "°C"),
+            units::range(range::DRAUGHT_TEMPERATURE.0, "to", range::DRAUGHT_TEMPERATURE.1, "°C", |x| x.to_string())
         ));
     }
     if p.air_speed >= range::DRAUGHT_SPEED {
-        draught.push(format!(
-            "air speed {} m/s is not below {} m/s",
-            p.air_speed,
-            range::DRAUGHT_SPEED
-        ));
+        draught.push(format!("air speed {} is not below {}", In(p.air_speed, "m/s"), In(range::DRAUGHT_SPEED, "m/s")));
     }
     if !(range::DRAUGHT_TURBULENCE.0..=range::DRAUGHT_TURBULENCE.1)
         .contains(&p.turbulence_intensity)

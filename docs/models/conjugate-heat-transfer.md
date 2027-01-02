@@ -21,6 +21,9 @@ resistance of the joint between them.
 It runs with the pressure-based finite-volume solver, steady or transient, with the energy
 equation switched on (*Physics > Heat and scalars*).
 
+[Tutorial 4](../tutorials/04-heat-sink.md) does it step by step with a chip and its heat sink, from the first run
+to how much air it takes.
+
 ## Two kinds of solid
 
 * **The inside of a part.** The part must be closed. FluidCraft meshes its inside for
@@ -34,8 +37,10 @@ equation switched on (*Physics > Heat and scalars*).
 
 Each solid has a material, a heat source (none, W/m³ or a total in W), a starting temperature
 (the physics' unless given) and, for a part, a conduction cell size (automatic unless given).
+A [parameter study](../user-guide.md#a-parameter-study) can vary its heat and its conductivity, and
+they can follow parameters of the case.
 
-The automatic size is twice the fluid's cells on the part and at most a quarter of its thinnest
+The automatic size is twice the fluid's cells on most of the part and at most a quarter of its thinnest
 side. Where the part itself is thinner than that, its cells are made less across it, so that a fin
 of a heat sink or a bent sheet keeps two layers of them, or one where two would be too many (a solid
 has room for about 400 000 cells). With a size of your own that is too large for its thin places
@@ -169,6 +174,48 @@ solver (`solid.density_based`, fix: the pressure-based solver) or with the Euler
 model (`solid.eulerian`, fix: switch the model off). Each is an error, so the check reports it
 before the run starts and not as a run that stops.
 
+## Where nothing blows
+
+A part in still air is cooled by the air that its own warmth sets in motion. The start *Cooling a hot
+part* sets that up when its speed is 0. In a case of your own:
+
+1. Switch **Heat** and **Buoyancy (warm fluid rises)** on in the physics' panel. Buoyancy brings gravity
+   with it, along −Z, where the physics has none.
+2. Right-click the region and pick **Let the air stand still**, and then **On the ground** or **With air
+   on all sides** (`case.still_air`, with `ground` true or false). Air comes in from rest through the
+   sides, which have a total pressure of 0 Pa, and through the floor when the part hangs in the air. What
+   rises leaves through the top, an outlet that lets nothing back in. Walls and symmetry planes stay. An
+   automatic domain gets as much room to each side, and twice that over the part.
+
+The air gets laminar or turbulent by its Rayleigh number: below 10⁹ over the height of what is warm the
+run is laminar, above it k-ω SST (`physics.turbulence.rising`). The mesh is finer above the part, where
+the plume is, and not behind it.
+
+**Outlets on all sides would not do.** Air that comes back in through an outlet does so at the outlet's
+own pressure: it gets its speed for nothing, a stream through the box grows by itself and blows the heat
+away. `bp.heat.open_sides` tells it, with a button that opens the box as above. An aluminium plate of 150 ×
+150 × 10 mm, on edge in air at 20 °C, with 10 W (steady, laminar, Draft):
+
+| Free room round and under the plate, and over it, in heights of the plate | Outlets on all sides | In from rest, out at the top |
+|---|---|---|
+| 1, 2 | | 56.7 °C |
+| 2, 4 | 24 °C, and falling | 56.7 °C |
+| 3, 6 (the start's own) | 51.0 °C | 57.3 °C |
+| 6, 12 | 49.8 °C | |
+
+Churchill and Chu's correlation for a vertical plate gives 56 to 57 °C. At Standard it is 56.6 °C. Other parts in
+such a box, each at Draft in fluid at 20 °C, against the same authors' correlations:
+
+| Part | How much warmer it gets | By hand |
+|---|---|---|
+| The plate in water, 100 W (it swings by 0.3 K) | 6.3 K | 6.1 K, vertical plate, laminar |
+| A pipe that lies, 48 mm across and 1 m long, 50 W (it swings by 1.5 K) | 49.5 K | 48.5 K, horizontal cylinder |
+| A heater 1.8 m high, 1 m wide and 0.1 m deep, 1 kW, turbulent | 43.2 K | 47.2 K, vertical plate at any Rayleigh number |
+
+A part in still air gives off much of its heat by radiation, which a run does not take from a solid yet
+(see [Limitations](#limitations)): painted black, the same plate would be at about 37 °C. The advice
+`bp.cht.radiation_left_out` says so for your part.
+
 ## What is solved
 
 In each solid, transient heat conduction with a uniform heat source q''' (W/m³):
@@ -228,15 +275,27 @@ the cells of the one and of the other, and solved together. A steady run whose s
 that cannot get out, through the fluid, a surface or the outside of any of them, is refused
 before it starts.
 
-**The coupling.** In every outer iteration the fluid is solved first, with the interface
+**The coupling.** A steady run solves the fluid's temperature and the solids' as one system in
+every outer iteration: the heat balances of the fluid's cells and of the solids', with the pairs
+of faces as the links between them. Where the temperature moves the flow (buoyancy, the density of a
+gas that expands) the solids go a twentieth of the way to their temperature in an iteration, so that the
+flow has time to follow.
+
+In a run in time they take turns. In every outer iteration the fluid is solved first, with the interface
 temperatures on its walls; then each solid, with the fluid as its convective surroundings
 (the conductance U and the fluid's wall cell temperature, implicit in the solid's own
 temperature); then each fluid face's wall temperature is set from the heat its pairs carry.
 Both sides see the other through a Robin (mixed) condition with the physical conductance, the
 stable choice of the partitioned schemes analysed by Giles (1997) and Verstraete & Scholl
 (2016); a pure heat-flux or temperature hand-over can diverge when the two sides' conductances
-differ. Every pair's heat leaves one side and enters the other as the same number, so the
+differ. In both ways every pair's heat leaves one side and enters the other as the same number, so the
 heat balance closes to round-off once the iteration has converged.
+
+Turns find the same answer in a steady run, but slowly. With the fluid's wall cells held, a solid only rises
+to what drives its heat through the first half cells, so a turn goes the share h/U of the way, with h the heat
+transfer coefficient of the whole boundary layer. A chip under a heat sink came e times closer to its
+temperature in some 40 iterations. The processor in a box of electronics, whose wall layers are squeezed
+thin in the corners, took 540, so a Draft of 500 iterations ended about two thirds of the way.
 
 **Thin walls.** Each wall face has a temperature in the middle of the wall's thickness t,
 linked to the fluid through 1/(1/h_fluid + t/(2k)) and to its outside condition through the
@@ -265,13 +324,14 @@ other half of the wall, with the heat it stores (ρ c_p t per m²) and makes (q'
 
 ## Best-practice advice
 
-The advisor checks six things about solids:
+The advisor checks these things about solids:
 
 * `bp.cht.perfect_contact`: two solids that lie against each other with no contact given pass
   heat as if they were one piece. Fine for a solder joint; a dry or bolted joint, or one with
   paste, is warmer on the side the heat comes from (Çengel, §3-2; Incropera & DeWitt, §3.1.4).
 * `bp.cht.biot`: a solid with a Biot number Bi = h L / k below 0.1 stays within a few per
-  cent of one temperature (h from the flow over the body, L its volume over its surface):
+  cent of one temperature (h from the flow over the body, or from the air that its warmth sets in
+  motion, whichever is more; L its volume over its surface):
   its conduction mesh is worth keeping only for the pattern inside it (Incropera & DeWitt,
   §5.1–5.2).
 * `bp.cht.interface_wall_law`: wall functions at a fluid–solid interface give the heat from
@@ -283,6 +343,12 @@ The advisor checks six things about solids:
   Verstraete & Scholl 2016).
 * `bp.cht.temperature_report`: a solid makes heat, and no report says how hot it gets. The fix
   adds one.
+* `bp.cht.radiation_left_out`: a solid that makes heat in a gas also radiates, and a run does not
+  take that heat from it (see [Limitations](#limitations)). The advice says how hot the part would
+  be with a black surface: the temperature T where h (T − T₀) + φ σ (T⁴ − T₀⁴) is the heat it gives
+  off per area, with h from the run, or before it from the flow, T₀ the gas's temperature and φ the
+  share of the surface that sees past the part, at most the box round it (Incropera & DeWitt,
+  §1.2.3 and Table A.11).
 * `bp.cht.material_values`: densities, specific heats or conductivities outside the range of
   real solids, most likely in another unit (Incropera & DeWitt, Appendix A).
 
@@ -299,7 +365,10 @@ The advisor checks six things about solids:
 * With thermal radiation on (*Physics > Heat and scalars > Radiation*), the surfaces a solid
   shares with the fluid radiate at the interface temperature, but the radiative heat they
   absorb or give off is not passed on into the solid yet: only the heat conducted from the
-  fluid crosses the interface. Heat does not radiate inside a solid.
+  fluid crosses the interface. Heat does not radiate inside a solid. So a part that makes heat
+  comes out too hot, by more the hotter it is and the slower the gas: an aluminium block of 20 ×
+  20 × 4 mm with 20 W in air at 3 m/s is at 405 °C in its run, and would be at about 290 °C if it
+  were painted black. `bp.cht.radiation_left_out` says so.
 * A thin wall conducts through its thickness, not along it.
 * In a transient run the solids take the fluid's time step; they can take far longer than the
   flow to settle (see `bp.cht.time_scales`).

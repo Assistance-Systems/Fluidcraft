@@ -11,7 +11,7 @@ use crate::tree::Command;
 use eframe::egui;
 use fluidcraft_case::fire::{fuel_preset, Fire, FireShape, Fuel, Growth, HrrCurve, FUELS};
 use fluidcraft_case::setup::{BoundaryKind, Continuum, Setup};
-use fluidcraft_case::units::Dim;
+use fluidcraft_case::units::{range, Dim, In};
 use serde_json::{json, Value};
 
 /// kW/s²: the growth coefficient α of a t-squared fire.
@@ -357,7 +357,7 @@ impl Panel<'_> {
             }
         }
         let d = fluidcraft_case::fire::characteristic_diameter_in_air(f.hrr.peak());
-        text(ui, "   D* at the peak", format!("{d:.2} m: cells of {:.3} to {:.3} m resolve the plume (D*/δx 4 to 16)", d / 16.0, d / 4.0));
+        text(ui, "   D* at the peak", format!("{:.2}: cells of {} resolve the plume (D*/δx 4 to 16)", In(d, "m"), range(d / 16.0, "to", d / 4.0, "m", |x| format!("{x:.3}"))));
     }
 
     /// A value that is automatic until you give it (then "set by you", with a Reset).

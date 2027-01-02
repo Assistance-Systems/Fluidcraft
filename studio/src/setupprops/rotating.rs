@@ -13,7 +13,7 @@ use crate::tree::Command;
 use eframe::egui::{self, RichText};
 use fluidcraft_case::rotation::{degrees_per_step, rotating_zones, sliding_time_step, RotatingMode, WallMotion, SLIDING_DEGREES_PER_STEP_RANGE, SLIDING_SETTLING_REVOLUTIONS};
 use fluidcraft_case::setup::{Boundary, BoundaryKind, Region, Setup, Time, ZoneShape};
-use fluidcraft_case::units::Dim;
+use fluidcraft_case::units::{written, Dim};
 use fluidcraft_case::zones::{PhysicsZone, Rotating, ZoneModel};
 use serde_json::{json, Value};
 
@@ -121,8 +121,14 @@ fn motion_rows(s: &Setup, reg: &Region, shape: &ZoneShape, r: &Rotating) -> Vec<
 fn surface_rows(s: &Setup, reg: &Region, shape: &ZoneShape, r: &Rotating) -> Vec<(&'static str, String, Tone)> {
     let Some(p) = s.physics.by_name(&reg.physics).filter(|p| p.free_surface()) else { return vec![] };
     let place = fluidcraft_advisor::RotorSurface::of(shape, p, reg);
-    let crossing =
-        place.crossing().map(|l| format!("The still water level ({} m) runs through this zone (from {} m to {} m against gravity): ", short(l), short(place.bottom), short(place.top)));
+    let crossing = place.crossing().map(|l| {
+        format!(
+            "The still water level ({}) runs through this zone (from {} to {} against gravity): ",
+            written(l, "m", short),
+            written(place.bottom, "m", short),
+            written(place.top, "m", short)
+        )
+    });
     match r.mode {
         RotatingMode::FrozenRotor => {
             let mut v = vec![(

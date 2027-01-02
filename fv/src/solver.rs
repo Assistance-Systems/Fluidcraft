@@ -24,9 +24,10 @@
 //! ([`Solver::max_dt`]) and time statistics (mean velocity and pressure, RMS, resolved Reynolds
 //! stresses; [`crate::stats`]), which any transient run can switch on.
 //!
-//! Solids that conduct heat (conjugate heat transfer, [`crate::cht`]) are solved after the
-//! fluid in every outer iteration and are zones of their own after the fluid's, with their
-//! temperature, and on their boundary faces the heat flux out of them and their temperature.
+//! Solids that conduct heat (conjugate heat transfer, [`crate::cht`]) are solved as one system
+//! with the fluid's temperature in a steady run, and after the fluid in every outer iteration of
+//! a run in time. They are zones of their own after the fluid's, with their temperature, and on
+//! their boundary faces the heat flux out of them and their temperature.
 
 #![allow(clippy::result_large_err)]
 
@@ -1211,7 +1212,9 @@ impl FvSolver {
             };
             // an inlet's turbulence from a table of points, sized by the velocity at each face
             if let (Some(tp), FlowBc::Inlet(f)) = (&b.tables.turbulence_profile, &bc) {
-                turbulence_profiles.push((patch.name.clone(), tp.clone(), f.clone(), b.turbulence.as_ref().map_or(InletTurbulence::VISCOSITY_RATIO, |t| t.viscosity_ratio.value)));
+                // (0 where the inlet's length scale implies it at a speed nobody knows yet)
+                let ratio = b.turbulence.as_ref().map(|t| t.viscosity_ratio.value).filter(|r| *r > 0.0);
+                turbulence_profiles.push((patch.name.clone(), tp.clone(), f.clone(), ratio.unwrap_or(InletTurbulence::VISCOSITY_RATIO)));
             }
             bcs.push((patch.name.clone(), bc));
         }
@@ -2006,11 +2009,17 @@ impl FvSolver {
     fn check_diverged(&self) -> Result<(), SolverError> {
         let flow = &self.flow;
         let velocity = |c: usize| [0, 1, 2].map(|i| flow.u[i].cells[c]);
+        let speed = |c: usize| fluidcraft_mesh::geom::norm(velocity(c));
+        let lost = |c: &usize| !(flow.p.cells[*c].is_finite() && crate::sane(velocity(*c)));
+        let cells = 0..flow.m.n_cells();
         // what diverged, the cell if one is known, and the under-relaxation that steadies it
-        let (what, c, (label, field, now)) = if let Some(c) = (0..flow.m.n_cells()).find(|&c| !(flow.p.cells[c].is_finite() && crate::sane(velocity(c)))) {
-            let speed = fluidcraft_mesh::geom::norm(velocity(c));
-            let reached = if speed.is_finite() && !crate::sane(velocity(c)) { format!(": its speed reached {speed:.1e} m/s") } else { String::new() };
-            (format!("the flow diverged{reached}"), Some(c), ("Momentum", "momentum_relaxation", Some(flow.settings.alpha_u)))
+        let (what, c, (label, field, now)) = if cells.clone().any(|c| lost(&c)) {
+            // where the flow goes fastest is where to look, else the first cell that has no number. One of a mesh that has lost
+            // most of its numbers says nothing
+            let fastest = cells.clone().filter(|&c| speed(c).is_finite()).max_by(|&a, &b| speed(a).total_cmp(&speed(b))).filter(|&c| !crate::sane(velocity(c)));
+            let first = || cells.clone().find(lost).filter(|_| 2 * cells.clone().filter(lost).count() < cells.len());
+            let reached = fastest.map_or(String::new(), |c| format!(": its speed reached {:.1e} m/s", speed(c)));
+            (format!("the flow diverged{reached}"), fastest.or_else(first), ("Momentum", "momentum_relaxation", Some(flow.settings.alpha_u)))
         } else if let Some((s, c)) = flow.scalars.iter().find_map(|s| s.field.cells.iter().position(|v| !v.is_finite()).map(|c| (s, c))) {
             let name = if s.spec.name == "T" { "temperature" } else { &s.spec.name };
             (format!("the {name} diverged"), Some(c), ("Energy", "energy_relaxation", Some(flow.scalar_relax)))
@@ -2540,7 +2549,18 @@ impl Solver for FvSolver {
         let on_device: Option<crate::simple::Residuals> = None;
         let r = match on_device {
             Some(r) => r,
-            None => self.flow.iterate(),
+            None => {
+                // the solids are solved with the fluid's temperature where they can be
+                let joins = self.cht.as_ref().is_some_and(|c| c.joins(&self.flow));
+                if joins {
+                    self.flow.solids = self.cht.take().map(Box::new);
+                }
+                let r = self.flow.iterate();
+                if joins {
+                    self.cht = self.flow.solids.take().map(|c| *c);
+                }
+                r
+            }
         };
         if let Some(rx) = self.reactions.as_mut() {
             rx.after_iteration(&self.flow);

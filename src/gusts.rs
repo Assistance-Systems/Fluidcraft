@@ -25,6 +25,7 @@ use crate::solver::{Act, Action, ForceZone, Gusts};
 use crate::tunnel::TunnelFaces;
 use fluidcraft_case::gusts::{gusty_friction, Turbulence, Wave};
 use fluidcraft_case::setup::ZoneShape;
+use fluidcraft_case::units::In;
 use fluidcraft_case::wind::WindProfile;
 
 /// The shortest waves that come in, in cells: a lattice wears shorter ones down at once.
@@ -84,13 +85,21 @@ pub(crate) fn of(faces: &TunnelFaces, grid: &Grid, dt: f64, averaged: f64) -> Op
     let gusts = Gusts { waves: waves.collect(), layers: field.layers.iter().map(|f| f.map(|f| f as f32)).collect(), carried: [x * dt, y * dt, 0.0] };
     let mut notes = vec![];
     if t.length > 1.5 * t.largest {
-        notes.push(format!("the gusts of this wind are {:.0} m long, and the tunnel has room for {:.0} m: make it wider and higher to have them whole", t.length, t.largest));
+        notes.push(format!(
+            "the gusts of this wind are {:.0} long, and the tunnel has room for {:.0}: make it wider and higher to have them whole",
+            In(t.length, "m"),
+            In(t.largest, "m")
+        ));
     }
     // how much of the variance along the wind comes in where the wind is given
     let given = heights.iter().zip(&field.stress).min_by(|a, b| (a.0 - t.height).abs().total_cmp(&(b.0 - t.height).abs()));
     let held = given.map_or(0.0, |(_, s)| s[0]) / t.along.powi(2);
     if held < LITTLE {
-        notes.push(format!("the cells of {dx:.2} m at the inlet let in {:.0} % of the energy of the gusts: the wind is calmer than over the land. Give the tunnel smaller cells", 100.0 * held));
+        notes.push(format!(
+            "the cells of {dx:.2} at the inlet let in {:.0} % of the energy of the gusts: the wind is calmer than over the land. Give the tunnel smaller cells",
+            100.0 * held,
+            dx = In(dx, "m")
+        ));
     }
     let rough = || {
         // (over land as rough as the cells are large, few of the gusts come in so low, but the air there swings as much soon)

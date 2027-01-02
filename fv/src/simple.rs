@@ -234,6 +234,9 @@ pub struct Simple {
     pub radiation: Option<Box<crate::radiation::Coupled>>,
     /// Melting and solidification of the fluid, if switched on ([`crate::phase_change`]).
     pub phase_change: Option<Box<crate::phase_change::Coupled>>,
+    /// The solids whose temperatures are solved with the fluid's in this iteration
+    /// ([`crate::cht::joined`]): they are the run's, lent for it.
+    pub(crate) solids: Option<Box<crate::cht::Cht>>,
     /// Mesh motion, once [`Simple::move_mesh`] has been called.
     pub motion: Option<MeshMotionState>,
     /// Patches of kind [`FlowBc::MovingWall`].
@@ -486,6 +489,7 @@ impl Simple {
             turbulence_reference_viscosity: false,
             radiation: None,
             phase_change: None,
+            solids: None,
             wall_spin: None,
             density: None,
             mixture: None,
@@ -629,6 +633,12 @@ impl Simple {
             no(sc.cell_source.is_some() || sc.zone_source.is_some() || sc.linear_source.is_some() || sc.solved_elsewhere || sc.first_order_time, "a temperature source set from outside, or a temperature that steps in time by Euler's formula");
         }
         v
+    }
+
+    /// Whether fluid may leave through patch `k` as well as come in with a value of its own: a total-pressure inlet, which is
+    /// what the sides of a box in still air are.
+    pub(crate) fn goes_both_ways(&self, k: usize) -> bool {
+        self.total_pressure.iter().any(|t| t.0 == k)
     }
 
     /// The dynamic pressure over the density, ½|u|², of the flow into the domain at boundary face `f`.
@@ -1616,8 +1626,11 @@ impl Simple {
     /// time: each time step sets it to `f(t, x)`.
     pub fn follow_time_scalar(&mut self, i: usize, patch: &str, f: impl Fn(f64, V3) -> f64 + Send + Sync + 'static) -> Result<(), String> {
         let k = self.m.mesh.patches().iter().position(|p| p.name == patch).ok_or_else(|| format!("no patch {patch}"))?;
-        if i >= self.scalars.len() {
-            return Err(format!("no scalar {i}"));
+        let both_ways = self.goes_both_ways(k);
+        let s = self.scalars.get_mut(i).ok_or_else(|| format!("no scalar {i}"))?;
+        if both_ways {
+            // (held on its faces whichever way the fluid goes there)
+            (s.field.bcs[k], s.backflow[k]) = (Bc::Fixed, None);
         }
         self.timed.scalars.push((i, k, Arc::new(f)));
         Ok(())

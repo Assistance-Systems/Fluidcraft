@@ -10,6 +10,7 @@ use fluidcraft::case::{converged_default, Case, CaseIssue, Logic, MeshKind, Poly
 use fluidcraft_advisor::{DomainFacts, Facts, Flow, FvMesh, FvSource, PlannedLayers, InletFacts, JoinFacts, Lattice, Physics, RheologyFacts, RunFacts, SeaFacts, SolidFacts, SolverKind, StaleRun, StoppingFacts, StreamFacts, StudyFacts, TimeFacts, WaveFacts, YPlus, ZoneFacts};
 use fluidcraft_advisor::{FsiFacts, FsiRecord};
 use fluidcraft_advisor::AcousticFacts;
+use fluidcraft_case::left_out::Runner;
 use fluidcraft_case::regime::Passage;
 use fluidcraft_case::setup::{BoundaryKind, Phases};
 use serde_json::json;
@@ -18,11 +19,14 @@ use std::path::Path;
 mod blades;
 mod eulerian;
 mod evaporation;
+mod even;
 mod film;
+mod fins;
 mod phase_change;
 mod fire;
 mod mixture;
 mod porous;
+mod radiating;
 mod reactions;
 mod roughness;
 mod thin;
@@ -68,7 +72,9 @@ pub fn facts(case: &Case, part: Option<[f64; 3]>, run: Option<RunFacts>, study: 
             // a compressible region's speed is its free stream's
             let speed = region.and_then(|r| c.setup.free_stream(r)).map(|f| f.speed());
             let passage = inside.and_then(|p| p.fastest).map(|f| f.0);
-            (passage.or(speed).or(inlet.map(|i| i.2)).unwrap_or(c.tunnel.speed), nu)
+            // (no wind passes the parts: what rises or spreads by itself has no speed to go by before the run)
+            let still = (c.in_still_fluid() || region.is_some_and(|r| crate::still_air::nothing_blows(&c, r))).then_some(0.0);
+            (passage.or(speed).or(inlet.map(|i| i.2)).or(still).unwrap_or(c.tunnel.speed), nu)
         }
     };
     let sea = region.and_then(|r| r.sea_mesh.as_ref().map(|m| SeaFacts { region: r.name.clone(), mesh: m.clone() }));
@@ -223,9 +229,12 @@ pub fn facts(case: &Case, part: Option<[f64; 3]>, run: Option<RunFacts>, study: 
             zones,
         })
     });
-    let heat = phys.filter(|p| p.energy.is_some() || !p.scalars.is_empty()).map(|p| heat_facts(&c.setup, p, region, flow.as_ref(), part.or(inside.map(|p| [p.diameter; 3])), inlet_speed));
-    let scale_resolving = phys.filter(|_| solver == SolverKind::Fv).and_then(|p| scale_resolving_facts(&c, p, domain.as_ref(), part, inlet_speed));
     let solids = solid_facts(&c, phys, flow.as_ref(), part);
+    let taken = solids.first().and_then(|s| s.h);
+    let heat = phys
+        .filter(|p| p.energy.is_some() || !p.scalars.is_empty())
+        .map(|p| heat_facts(&c, p, region, flow.as_ref(), part.or(inside.map(|p| [p.diameter; 3])), inlet_speed, taken));
+    let scale_resolving = phys.filter(|_| solver == SolverKind::Fv).and_then(|p| scale_resolving_facts(&c, p, domain.as_ref(), part, inlet_speed));
     // the structure coupled to the flow; a transient finite-volume run's time step is the
     // physics' own, or 1 ms when it has none
     let fsi = c.setup.fsi.iter().next().map(|x| {
@@ -619,22 +628,22 @@ fn stream_of(c: &Case) -> Option<StreamFacts> {
                 Phases::Single { material } => material,
                 Phases::FreeSurface { gas, .. } => gas,
             };
-            let fastest = region.map_or(0.0, |r| {
-                r.boundaries
-                    .iter()
-                    .filter_map(|b| match b.kind {
-                        BoundaryKind::Inlet { speed, .. } => Some(speed.abs()),
-                        _ => None,
-                    })
-                    .fold(0.0, f64::max)
-            });
+            // what an inlet gives, or a flow rate makes of it; inside the parts the narrowest opening may be another one
+            let given = |b: &fluidcraft_case::setup::Boundary| match b.kind {
+                BoundaryKind::Inlet { speed, .. } => Some(speed.abs()),
+                _ => None,
+            };
+            let inlets = region.into_iter().flat_map(|r| r.boundaries.iter()).filter_map(|b| c.inflow(b).map(|f| f.speed).or_else(|| given(b)));
+            let fastest = inlets.chain(fastest_through(c)).fold(0.0, f64::max);
             (name.clone(), fastest, c.setup.material(name)?.density)
         }
         SolverMethod::FvDensity { flux, .. } => {
             let Phases::Single { material } = &p.phases else { return None };
             let r = region?;
             let free = c.setup.free_stream(r)?;
-            mach = Some(free.mach);
+            // inside the parts the narrowest opening may be another than the one it comes in through
+            let fastest = fastest_through(c).unwrap_or(0.0).max(free.speed());
+            mach = Some(if fastest > free.speed() { fastest / free.gas.sound_speed(free.temperature) } else { free.mach });
             reflecting_sides = reflecting_sides_of(r, imported_surfaces(c).as_deref());
             // the sides get the free stream as it is: the region's own free-stream boundary,
             // or the state its inlet gives
@@ -662,10 +671,15 @@ fn stream_of(c: &Case) -> Option<StreamFacts> {
                 use fluidcraft::case::GasFlux;
                 laminar_flux = matches!(flux, GasFlux::Hlle | GasFlux::Rusanov).then(|| flux.label().to_string());
             }
-            (material.clone(), speed, free.density)
+            (material.clone(), fastest, free.density)
         }
     };
     Some(StreamFacts { physics: p.name.clone(), fluid, speed, density, mach, reflecting_sides, free_stream, constant_viscosity, laminar_flux })
+}
+
+/// The speed (m/s) in the opening where the flow inside the parts is fastest; None around them, or when nothing says it.
+fn fastest_through(c: &Case) -> Option<f64> {
+    c.fluid_inside().then(|| crate::inside::passages_of(c)).flatten()?.fastest.map(|f| f.0)
 }
 
 /// The names of the surfaces of the solver's imported mesh, as it was last read; None for any
@@ -758,6 +772,30 @@ fn multiphase_facts(c: &Case, p: &fluidcraft_case::setup::Continuum, part: Optio
     Some(fluidcraft_advisor::MultiphaseFacts { physics: p.name.clone(), fluids, starts, cell, g: gravity.map(|(_, n)| n) })
 }
 
+/// The gases that come into `region` of physics `p`, through its boundaries and its release zones, and how dense each is against the
+/// surroundings (the gases' starting fractions) at the same temperature and pressure (ρ ∝ M).
+pub(crate) fn source_densities(p: &fluidcraft_case::setup::Continuum, region: Option<&fluidcraft_case::setup::Region>) -> Vec<(String, f64)> {
+    let mut v = vec![];
+    let Some(s) = &p.species else { return v };
+    let y0: Vec<f64> = s.components.iter().map(|c| c.initial).collect();
+    let Some(m0) = s.molar_mass(&y0) else { return v };
+    for b in region.iter().flat_map(|r| r.boundaries.iter()).filter(|b| !b.species.is_empty()) {
+        let y: Vec<f64> = s.components.iter().map(|c| b.species.iter().find(|g| c.is(&g.gas)).map_or(c.initial, |g| g.mass_fraction)).collect();
+        if let Some(m) = s.molar_mass(&y) {
+            let names: Vec<String> = s.components.iter().filter(|c| b.species.iter().any(|g| c.is(&g.gas) && g.mass_fraction > 0.0)).map(|c| c.label()).collect();
+            if !names.is_empty() {
+                v.push((format!("{} (boundary {})", names.join(" + "), b.name), m / m0));
+            }
+        }
+    }
+    for r in &s.releases {
+        if let Some(m) = s.component(&r.gas).and_then(|c| c.props().map(|g| (c.label(), g.molar_mass))) {
+            v.push((format!("{} (release {})", m.0, r.name), m.1 / m0));
+        }
+    }
+    v
+}
+
 /// What the advisor needs about the gas mixture and density model of physics `p`, whose
 /// region `region` meshes with `mesh`.
 fn species_facts(
@@ -767,28 +805,7 @@ fn species_facts(
     mesh: Option<&MeshKind>,
 ) -> fluidcraft_advisor::SpeciesFacts {
     let mixture = p.species.clone();
-    let mut source_densities = vec![];
-    if let Some(s) = &mixture {
-        // the surroundings: the gases' starting fractions; each source over them, at the same
-        // temperature and pressure (ρ ∝ M)
-        let y0: Vec<f64> = s.components.iter().map(|c| c.initial).collect();
-        if let Some(m0) = s.molar_mass(&y0) {
-            for b in region.iter().flat_map(|r| r.boundaries.iter()).filter(|b| !b.species.is_empty()) {
-                let y: Vec<f64> = s.components.iter().map(|c| b.species.iter().find(|g| c.is(&g.gas)).map_or(c.initial, |g| g.mass_fraction)).collect();
-                if let Some(m) = s.molar_mass(&y) {
-                    let names: Vec<String> = s.components.iter().filter(|c| b.species.iter().any(|g| c.is(&g.gas) && g.mass_fraction > 0.0)).map(|c| c.label()).collect();
-                    if !names.is_empty() {
-                        source_densities.push((format!("{} (boundary {})", names.join(" + "), b.name), m / m0));
-                    }
-                }
-            }
-            for r in &s.releases {
-                if let Some(m) = s.component(&r.gas).and_then(|c| c.props().map(|g| (c.label(), g.molar_mass))) {
-                    source_densities.push((format!("{} (release {})", m.0, r.name), m.1 / m0));
-                }
-            }
-        }
-    }
+    let source_densities = source_densities(p, region);
     // the cell size at each release: the lattice's there, or an automated mesh's base size or its
     // finest refinement zone there
     let cell_at = |x: [f64; 3]| match mesh {
@@ -919,19 +936,20 @@ fn surface_tension_facts(
     })
 }
 
-/// What the advisor needs about heat and scalars in physics `p`.
+/// What the advisor needs about heat and scalars in physics `p`, whose flow takes `h` of each square metre of a solid, W/(m²·K).
 fn heat_facts(
-    s: &fluidcraft_case::setup::Setup,
+    c: &Case,
     p: &fluidcraft_case::setup::Continuum,
     region: Option<&fluidcraft_case::setup::Region>,
     flow: Option<&Flow>,
     part: Option<[f64; 3]>,
     speed: f64,
+    h: Option<f64>,
 ) -> fluidcraft_advisor::HeatFacts {
     use fluidcraft_case::setup::ThermalBc;
     let mat = match &p.phases {
-        Phases::Single { material } => s.material(material),
-        Phases::FreeSurface { liquid, .. } => s.material(liquid),
+        Phases::Single { material } => c.setup.material(material),
+        Phases::FreeSurface { liquid, .. } => c.setup.material(liquid),
     };
     let nu = mat.as_ref().map_or(1.5e-5, |m| m.nu());
     let mut temps: Vec<f64> = p.energy.iter().map(|e| e.initial_temperature).collect();
@@ -949,16 +967,18 @@ fn heat_facts(
                 Some(ThermalBc::HeatFlux { value }) if value != 0.0 => heated_walls.push((r.name.clone(), b.name.clone())),
                 _ => {}
             }
-            for c in &b.scalars {
-                if c.value != 0.0 {
-                    brought.push(c.scalar.as_str());
+            for x in &b.scalars {
+                if x.value != 0.0 {
+                    brought.push(x.scalar.as_str());
                 }
             }
         }
     }
     let t_range = (temps.len() > 1).then(|| (temps.iter().copied().fold(f64::INFINITY, f64::min), temps.iter().copied().fold(f64::NEG_INFINITY, f64::max)));
+    // the solids that make heat, where no temperature is given: how much warmer they get and how high they are
+    let made = p.energy.as_ref().filter(|_| t_range.is_none()).and_then(|_| crate::warmth::rising(c, p));
     // the body's length, else the domain's height (a room, a cavity)
-    let length = flow.map(|f| f.body()).or(part.map(|s| s[0].max(s[1]).max(s[2]))).unwrap_or(1.0);
+    let length = made.map(|r| r.height).or(flow.map(|f| f.body())).or(part.map(|s| s[0].max(s[1]).max(s[2]))).unwrap_or(1.0);
     fluidcraft_advisor::HeatFacts {
         physics: p.name.clone(),
         energy: p.energy.clone(),
@@ -967,11 +987,21 @@ fn heat_facts(
         nu,
         alpha: mat.as_ref().and_then(|m| m.alpha()),
         t_range,
+        made_warmer: made.map(|r| r.warmer_in(h)),
+        // (the lattice has a rule of its own against it at its outlets, and the other solvers have nothing else than outlets)
+        let_in_for_nothing: region.filter(|r| c.runner() == Some(Runner::OneFluid) && !r.domain.is_inside() && c.in_still_fluid() && c.setup.regions.get(0).is_some_and(|first| first.name == r.name)).and_then(|r| {
+            let freely = |b: &&fluidcraft_case::setup::Boundary| {
+                matches!(b.kind, BoundaryKind::Outlet { .. }) && b.backflow == fluidcraft_case::outlet::Backflow::Normal && !b.surfaces.is_empty()
+            };
+            let outlets: Vec<String> = r.boundaries.iter().filter(freely).map(|b| b.name.clone()).collect();
+            (!outlets.is_empty()).then(|| (r.name.clone(), outlets))
+        }),
         heated_walls,
         length,
         speed,
         scalars_without_source: p.scalars.iter().filter(|x| !brought.contains(&x.name.as_str())).map(|x| x.name.clone()).collect(),
         scalars: p.scalars.iter().map(|x| x.name.clone()).collect(),
+        even: region.is_some_and(|r| even::stays_even(c, p, r)),
     }
 }
 
@@ -1045,11 +1075,12 @@ fn radiation_facts(
 }
 
 /// What the advisor needs about the solids that conduct heat: their properties, a conduction
-/// length (a part's volume over its surface from its box, when it is the case's only part; a
-/// thin wall's thickness) and the heat transfer coefficient the forced flow gives the body, the
+/// length (a part's volume over its surface, or its box's where its surface does not close and it is the case's
+/// only part; a thin wall's thickness) and the heat transfer coefficient the forced flow gives the body, the
 /// mean over a flat plate of the body's length: Nu = 0.664 Re^½ Pr^⅓ for a laminar boundary
 /// layer, (0.037 Re^0.8 − 871) Pr^⅓ with transition at Re 5·10⁵ (Incropera & DeWitt,
-/// *Fundamentals of Heat and Mass Transfer*, Eqs. 7.30 and 7.38).
+/// *Fundamentals of Heat and Mass Transfer*, Eqs. 7.30 and 7.38), or that of the fluid that rises by the heat the solids
+/// make ([`crate::warmth::rising`]) where it is the larger.
 fn solid_facts(c: &Case, p: Option<&fluidcraft_case::setup::Continuum>, flow: Option<&Flow>, part: Option<[f64; 3]>) -> Vec<SolidFacts> {
     use fluidcraft_case::solid::SolidShape;
     let s = &c.setup;
@@ -1060,7 +1091,7 @@ fn solid_facts(c: &Case, p: Option<&fluidcraft_case::setup::Continuum>, flow: Op
         Phases::Single { material } => s.material(material),
         Phases::FreeSurface { liquid, .. } => s.material(liquid),
     });
-    let h = match (flow, fluid.as_ref().and_then(|m| Some((m.thermal?.conductivity, m.prandtl()?)))) {
+    let blown = match (flow, fluid.as_ref().and_then(|m| Some((m.thermal?.conductivity, m.prandtl()?)))) {
         (Some(f), Some((k, pr))) if f.length > 0.0 && k > 0.0 && pr > 0.0 => {
             let re = f.re();
             let nu = if re < 5e5 { 0.664 * re.sqrt() } else { 0.037 * re.powf(0.8) - 871.0 } * pr.cbrt();
@@ -1068,19 +1099,27 @@ fn solid_facts(c: &Case, p: Option<&fluidcraft_case::setup::Continuum>, flow: Op
         }
         _ => None,
     };
+    // what rises by its warmth takes as much from them where little or nothing blows
+    let rises = p.filter(|p| p.energy.as_ref().is_some_and(|e| e.buoyancy)).and_then(|p| crate::warmth::rising(c, p));
+    let h = blown.into_iter().chain(rises.map(|r| r.h)).reduce(f64::max);
     let only_part = (s.parts.len() == 1).then(|| s.parts.get(0).map(|p| p.name.clone())).flatten();
     let temperatures = c.reports.iter().any(|r| fluidcraft::reports::gives_temperatures(&c.reports.0, r));
+    let geometry = crate::session::case_part_geometry(c);
+    let bodies: Vec<Option<crate::warmth::Body>> = s.solids.iter().map(|x| crate::warmth::body(geometry.as_ref()?, x.part_name()?)).collect();
+    let radiating = p.and_then(|p| radiating::Solids::new(c, p, &bodies));
     s.solids
         .iter()
-        .map(|x| {
+        .zip(&bodies)
+        .map(|(x, body)| {
             let props = x.properties.value;
             let (thin_wall, length) = match &x.shape {
                 SolidShape::Part { part: name } => {
-                    let box_length = part.filter(|_| only_part.as_deref() == Some(name.as_str())).map(|[a, b, c]| a * b * c / (2.0 * (a * b + b * c + c * a)).max(1e-300));
-                    (false, box_length)
+                    let of_its_box = || part.filter(|_| only_part.as_deref() == Some(name.as_str())).map(|[a, b, c]| a * b * c / (2.0 * (a * b + b * c + c * a)).max(1e-300));
+                    (false, body.as_ref().map(|b| b.volume / b.surface).or_else(of_its_box))
                 }
                 SolidShape::ThinWall { thickness, .. } => (true, Some(*thickness)),
             };
+            let coupled = !x.interface_surfaces(s).is_empty();
             SolidFacts {
                 name: x.name.clone(),
                 thin_wall,
@@ -1089,8 +1128,10 @@ fn solid_facts(c: &Case, p: Option<&fluidcraft_case::setup::Continuum>, flow: Op
                 conductivity: props.max_conductivity(),
                 length: length.filter(|l| l.is_finite() && *l > 0.0),
                 h,
-                coupled: !x.interface_surfaces(s).is_empty(),
+                coupled,
                 unwatched: !thin_wall && x.makes_heat() && !temperatures,
+                across: x.part_name().filter(|_| coupled).and_then(|part| fins::across(c, geometry.as_ref()?, part)),
+                radiating: radiating.as_ref().filter(|_| coupled).and_then(|r| r.of(c, x)),
             }
         })
         .collect()
@@ -1142,22 +1183,23 @@ fn alpha_substeps(p: &fluidcraft_case::setup::Continuum) -> Option<u32> {
 /// holds what it was started with.
 const START_UP: (usize, usize) = (300, 100);
 
-/// The wall cells of `z` the advice goes by, each with its y+: those at the parts, where the
-/// mesher grows its layers. A wall on the sides of the region, such as the road under a car, has
-/// cells as large as the flow far away and no layer to change, so it counts only when there is no
-/// other wall. (A cell at both has the y+ of both in its own.)
-fn wall_cells(z: &fluidcraft_post::Zone) -> Vec<(usize, f64)> {
+/// The wall cells of `z` the advice goes by, each with its y+ and the area of its walls: those at
+/// the parts, where the mesher grows its layers. A wall on the sides of the region, such as the
+/// road under a car, has cells as large as the flow far away and no layer to change, so it counts
+/// only when there is no other wall. (A cell at both has the y+ of both in its own.)
+fn wall_cells(z: &fluidcraft_post::Zone) -> Vec<(usize, f64, f64)> {
     // the cell field holds each wall cell's y+, and nothing elsewhere
     let Some(y) = z.field("Wall y+") else { return vec![] };
     let walls: Vec<(usize, f64)> = y.values.iter().copied().enumerate().filter(|(_, y)| y.is_finite() && *y > 0.0).collect();
-    let fluidcraft_post::ZoneMesh::Poly(m) = &z.mesh else { return walls };
-    let (mut part, mut side) = (vec![false; m.n_cells()], vec![false; m.n_cells()]);
+    let fluidcraft_post::ZoneMesh::Poly(m) = &z.mesh else { return walls.into_iter().map(|(c, y)| (c, y, 1.0)).collect() };
+    let (mut part, mut side) = (vec![0.0; m.n_cells()], vec![0.0; m.n_cells()]);
     for p in m.patches() {
         let at = if p.name.starts_with("domain/") { &mut side } else { &mut part };
-        p.faces().for_each(|f| at[m.owner()[f]] = true);
+        p.faces().for_each(|f| at[m.owner()[f]] += fluidcraft_mesh::geom::norm(m.face_areas()[f]));
     }
-    let of = |keep: &dyn Fn(usize) -> bool| -> Vec<(usize, f64)> { walls.iter().copied().filter(|(c, _)| keep(*c)).collect() };
-    [of(&|c| part[c] && !side[c]), of(&|c| part[c])].into_iter().find(|v| !v.is_empty()).unwrap_or(walls)
+    let of = |on: &[f64], keep: &dyn Fn(usize) -> bool| -> Vec<(usize, f64, f64)> { walls.iter().filter(|(c, _)| keep(*c)).map(|(c, y)| (*c, *y, on[*c])).collect() };
+    let at_the_parts = [of(&part, &|c| part[c] > 0.0 && side[c] == 0.0), of(&part, &|c| part[c] > 0.0)];
+    at_the_parts.into_iter().find(|v| !v.is_empty()).unwrap_or_else(|| of(&side, &|_| true))
 }
 
 pub fn run_facts(s: &Session) -> Option<RunFacts> {
@@ -1237,21 +1279,20 @@ pub fn run_facts(s: &Session) -> Option<RunFacts> {
         let (finished, stopped_early) = (ended && judged, ended && !judged);
         // what the fields show on the walls counts once the flow has started
         let fields = p.fields.as_ref().filter(|_| finished || (p.state == RunState::Running && started));
-        let wall_y_plus = phys_wall.and_then(|range| {
-            let v: Vec<f64> = fields?.zones.iter().flat_map(|z| wall_cells(z).into_iter().map(|(_, y)| y)).collect();
-            YPlus::of(&v, range)
-        });
-        // laminar share of the wall cells in a transition run
+        let wall_y_plus = phys_wall.and_then(|range| YPlus::by_area(fields?.zones.iter().flat_map(|z| wall_cells(z).into_iter().map(|(_, y, area)| (y, area))), range));
+        // laminar share of the wall in a transition run
         let laminar_share = fields.and_then(|f| {
-            let (mut wall, mut laminar) = (0usize, 0usize);
+            let (mut wall, mut laminar) = (0.0, 0.0);
             for z in &f.zones {
                 let Some(g) = z.field("Intermittency") else { continue };
-                for g in wall_cells(z).into_iter().filter_map(|(c, _)| g.values.get(c)).filter(|g| g.is_finite()) {
-                    wall += 1;
-                    laminar += usize::from(*g < 0.5);
+                for (c, _, area) in wall_cells(z) {
+                    if let Some(g) = g.values.get(c).filter(|g| g.is_finite()) {
+                        wall += area;
+                        laminar += if *g < 0.5 { area } else { 0.0 };
+                    }
                 }
             }
-            (wall > 0).then(|| laminar as f64 / wall as f64)
+            (wall > 0.0).then(|| laminar / wall)
         });
         let (viscosity_at_bounds, unyielded_share) = match (law, fields) {
             (Some(nn), Some(f)) => rheology_shares(f, &nn),
@@ -1508,8 +1549,13 @@ impl Session {
 
     /// What keeps a finite-volume run out of this computer's memory, with the cells that the state `st` of its mesh tells of.
     pub fn mesh_memory_issue(&self, st: &crate::mesh::MeshStatus) -> Option<CaseIssue> {
-        let e = self.fv_estimate(Some(st))?;
+        let e = self.fv_estimate_alone(Some(st))?;
         crate::cost::memory_issue(&st.mesh, &e, || self.fv_levels(Some(st)), fluidcraft_mesh::memory::Left::now()?)
+    }
+
+    /// What keeps a run of the case out of this computer's memory, on the lattice or on the mesh whose state is `st`.
+    pub(crate) fn run_memory_issue(&self, st: Option<&crate::mesh::MeshStatus>) -> Option<CaseIssue> {
+        self.memory_issue().or_else(|| self.mesh_memory_issue(st?))
     }
 
     /// An error when the lattice's refinement boxes cannot be laid out around the part, such as
@@ -1692,12 +1738,17 @@ fn planned_layers(c: &fluidcraft_case::setup::AutoMeshControls, flow: Option<&Fl
     PlannedLayers { none: c.no_prism_layers, y_plus, set_by: y_plus.and(set_by).map(str::to_string) }
 }
 
+/// Is the case made for how hot a part gets? Nobody asks for the lift of a heat sink, or for the load on each of its fins.
+fn for_its_temperature(c: &Case) -> bool {
+    c.headline_report().is_some_and(|r| fluidcraft::reports::gives_temperatures(&c.reports.0, r))
+}
+
 /// The parts' surfaces and the force and moment reports on them, for `bp.reports.*`.
 fn load_part_facts(c: &Case) -> Option<fluidcraft_advisor::LoadPartFacts> {
     use fluidcraft::case::ReportKind as K;
     let is_load = |k: &K| matches!(k, K::Force { .. } | K::ForceCoefficient { .. } | K::Moment { .. } | K::MomentCoefficient { .. });
     let loads: Vec<_> = c.reports.iter().filter(|r| is_load(&r.kind)).collect();
-    if loads.is_empty() {
+    if loads.is_empty() || for_its_temperature(c) {
         return None;
     }
     let names: Vec<String> = if c.tunnel.parts.is_empty() {
@@ -1716,9 +1767,13 @@ fn load_part_facts(c: &Case) -> Option<fluidcraft_advisor::LoadPartFacts> {
             Some((n, s.len(), s.first().cloned().unwrap_or_default()))
         })
         .collect();
+    // (counted for a part that is one surface: what there is to split)
+    let apart = matches!(parts.as_slice(), [(_, 1, _)]).then(|| crate::session::case_part_geometry(c)).flatten().map_or(0, |g| g.pieces_apart());
     Some(fluidcraft_advisor::LoadPartFacts {
         parts,
-        total_only: loads.iter().filter(|r| r.surfaces.is_empty() && !r.per_surface).map(|r| r.name.clone()).collect(),
+        apart,
+        // (one that has it shows how the load is shared)
+        total_only: if loads.iter().any(|r| r.per_surface) { vec![] } else { loads.iter().filter(|r| r.surfaces.is_empty()).map(|r| r.name.clone()).collect() },
         loads: loads.len(),
     })
 }
@@ -1740,14 +1795,15 @@ mod tests {
             let y = Field::new("Wall y+", "", FieldKind::Scalar, y);
             Zone { name: "Fluid".into(), mesh: ZoneMesh::Poly(std::sync::Arc::new(b.build().unwrap())), transform: Default::default(), mask: Default::default(), fields: vec![y] }
         };
-        assert_eq!(wall_cells(&zone(2, "Car/Floor")), [(0, 50.0), (2, 70.0)]);
-        // cells that are at both when there are no others
-        assert_eq!(wall_cells(&zone(1, "Car/Floor")), [(0, 9e4), (1, 2e5)]);
+        // (a cell at the end of the row has four of the car's walls, a square metre each)
+        assert_eq!(wall_cells(&zone(2, "Car/Floor")), [(0, 50.0, 4.0), (2, 70.0, 4.0)]);
+        // cells that are at both when there are no others, by what they have of the car: they are twice as high here
+        assert_eq!(wall_cells(&zone(1, "Car/Floor")), [(0, 9e4, 7.0), (1, 2e5, 5.0)]);
         // and a channel has no other walls than its sides
         let mut channel = zone(2, "domain/z+");
         let mut b = fluidcraft_mesh::block::BlockMesh::new([3, 1, 2], [0.0; 3], [3.0, 1.0, 2.0]);
         b.sides.iter_mut().for_each(|s| s.0 = format!("domain/{}", s.0));
         channel.mesh = ZoneMesh::Poly(std::sync::Arc::new(b.build().unwrap()));
-        assert_eq!(wall_cells(&channel), [(0, 50.0), (2, 70.0), (3, 9e4), (4, 2e5)]);
+        assert_eq!(wall_cells(&channel), [(0, 50.0, 4.0), (2, 70.0, 4.0), (3, 9e4, 4.0), (4, 2e5, 3.0)]);
     }
 }

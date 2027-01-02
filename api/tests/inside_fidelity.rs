@@ -97,10 +97,15 @@ fn the_fidelity_goes_with_the_fluid_and_the_answer_is_the_pressure_drop() {
 
 #[test]
 fn the_cells_told_for_the_inside_are_about_the_cells_made() {
-    // a straight pipe, and one with a throat a third as wide, where the narrow passage has finer cells
+    // a straight pipe, one with a throat a third as wide, where the narrow passage has finer cells, and one with a ball in
+    // it that leaves half a millimetre free: the pipe's wall beside that gap has finer cells as well
+    let straight = [(0.0, 0.01), (0.1, 0.01)];
     let throat = [(0.0, 0.01), (0.04, 0.01), (0.055, 0.0033), (0.065, 0.0033), (0.08, 0.01), (0.12, 0.01)];
-    for (tag, bore) in [("straight", &[(0.0, 0.01), (0.1, 0.01)][..]), ("throat", &throat[..])] {
+    for (tag, bore, ball) in [("straight", &straight[..], false), ("throat", &throat[..], false), ("ball", &straight[..], true)] {
         let (mut s, dir) = around(tag, bore);
+        if ball {
+            run(&mut s, "parts.add", json!({"name": "Ball", "source": {"type": "sphere", "radius": 0.0095}, "placement": {"translate": [0.05, 0.0, 0.0]}}));
+        }
         inside(&mut s);
         let mut before = 0.0;
         for level in ["draft", "standard"] {
@@ -108,8 +113,9 @@ fn the_cells_told_for_the_inside_are_about_the_cells_made() {
             let told = run(&mut s, "mesh.status", json!({}))["planned_cells"].as_f64().unwrap();
             let made = run(&mut s, "mesh.make", json!({}))["cells"].as_f64().unwrap();
             println!("{tag}, {level}: told {told}, made {made}, {:.2}", told / made);
-            assert!((0.6..1.6).contains(&(told / made)), "{tag}, {level}: told {told}, made {made}");
-            assert!(told > 3.0 * before, "{tag}, {level}");
+            assert!((0.75..1.33).contains(&(told / made)), "{tag}, {level}: told {told}, made {made}");
+            // (the throat's walls keep the cells that go across it, so its mesh grows by less than a straight pipe's)
+            assert!(told > 2.0 * before, "{tag}, {level}");
             before = told;
         }
         let _ = std::fs::remove_dir_all(&dir);

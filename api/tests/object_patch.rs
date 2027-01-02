@@ -61,12 +61,74 @@ fn a_number_takes_a_unit_or_an_expression_of_parameters() {
     assert_eq!(ok(&mut s, "object.get", json!({"kind": "stop", "name": "Time"}))["object"]["seconds"], 120.0);
 }
 
+/// A setting is named as `value.set` names it too, and several are given as a map of names and values.
+#[test]
+fn a_setting_goes_by_its_plain_name_too_and_several_in_a_map() {
+    let (mut s, n) = with_stop();
+    let passes = |s: &Session| s.case.stopping.by_name("Passes").unwrap().kind.clone();
+    ok(&mut s, "object.patch", json!({"kind": "stop", "name": n, "path": "passes", "value": 3.5}));
+    assert_eq!(passes(&s), fluidcraft::case::StopKind::FlowThroughs { passes: 3.5 });
+    ok(&mut s, "object.patch", json!({"kind": "stop", "name": n, "changes": {"passes": 5.0, "/enabled": false}}));
+    assert_eq!((passes(&s), s.case.stopping.by_name(&n).unwrap().enabled), (fluidcraft::case::StopKind::FlowThroughs { passes: 5.0 }, false));
+    // (one change that was not put into a list)
+    ok(&mut s, "object.patch", json!({"kind": "stop", "name": n, "changes": {"path": "/enabled", "value": true}}));
+    assert!(s.case.stopping.by_name(&n).unwrap().enabled);
+    // further down, and in a list
+    ok(&mut s, "mesh.add", json!({"mesh": {"name": "M", "type": "polyhedral", "source": "automated", "base_size": 0.1}}));
+    ok(&mut s, "object.patch", json!({"kind": "mesh", "name": "M", "path": "controls.no_prism_layers", "value": true}));
+    assert_eq!(ok(&mut s, "object.get", json!({"kind": "mesh", "name": "M"}))["object"]["controls"], json!({"no_prism_layers": true}));
+    ok(&mut s, "report.add", json!({"report": {"name": "Fx", "type": "force", "direction": [1.0, 0.0, 0.0]}}));
+    ok(&mut s, "object.patch", json!({"kind": "report", "name": "Fx", "path": "direction.2", "value": 1.0}));
+    assert_eq!(ok(&mut s, "object.get", json!({"kind": "report", "name": "Fx"}))["object"]["direction"], json!([1.0, 0.0, 1.0]));
+    // an empty map changes nothing, and says what to give
+    assert!(err(&mut s, "object.patch", json!({"kind": "stop", "name": n, "changes": {}})).contains("a map of names and values"));
+}
+
+/// A number that is at its default is left out of the object: it takes a unit or an expression all the same.
+#[test]
+fn a_number_that_is_not_in_the_object_yet_takes_a_unit_or_an_expression() {
+    let mut s = Session::default();
+    ok(&mut s, "mesh.add", json!({"mesh": {"name": "M", "type": "polyhedral", "source": "automated", "base_size": 0.1}}));
+    let first = |s: &mut Session| ok(s, "object.get", json!({"kind": "mesh", "name": "M"}))["object"]["controls"]["first_layer"].clone();
+    assert_eq!(first(&mut s), json!(null));
+    ok(&mut s, "object.patch", json!({"kind": "mesh", "name": "M", "path": "/controls/first_layer", "value": "0.2 mm"}));
+    assert_eq!(first(&mut s), json!(0.0002));
+    ok(&mut s, "object.patch", json!({"kind": "mesh", "name": "M", "path": "/controls/first_layer", "value": null}));
+    assert_eq!(first(&mut s), json!(null));
+    ok(&mut s, "parameter.add", json!({"name": "h", "value": "0.1 mm"}));
+    ok(&mut s, "object.patch", json!({"kind": "mesh", "name": "M", "path": "/controls/first_layer", "value": "${h} * 3"}));
+    assert!((first(&mut s).as_f64().unwrap() - 0.0003).abs() < 1e-12);
+    ok(&mut s, "parameter.set", json!({"name": "h", "value": "0.2 mm"}));
+    assert!((first(&mut s).as_f64().unwrap() - 0.0006).abs() < 1e-12);
+    let e = err(&mut s, "object.patch", json!({"kind": "mesh", "name": "M", "path": "/controls/first_layer", "value": "3 s"}));
+    assert!(e.contains("length"), "{e}");
+}
+
+/// A command that takes a number and is given a text with a unit says what the number is.
+#[test]
+fn a_text_with_a_unit_where_a_number_goes_is_told_as_the_number_it_is() {
+    let mut s = Session::default();
+    let e = err(&mut s, "mesh.add", json!({"mesh": {"name": "M", "type": "polyhedral", "source": "automated", "base_size": "12 mm"}}));
+    assert!(e.ends_with("expected f64: give the number alone, and in SI units 12 mm is 0.012 m"), "{e}");
+    let e = err(&mut s, "case.set", json!({"speed": "100 km/h"}));
+    assert!(e.ends_with("in SI units 100 km/h is 27.7777778 m/s"), "{e}");
+    let e = err(&mut s, "stopping.add", json!({"criterion": {"name": "Time", "type": "physical_time", "seconds": "2 min"}}));
+    assert!(e.ends_with("in SI units 2 min is 120 s"), "{e}");
+    // no unit, or one that says nothing about the number to give
+    for given in ["fast", "12", "5°"] {
+        let e = err(&mut s, "case.set", json!({"speed": given}));
+        assert!(e.ends_with("expected f64"), "{given}: {e}");
+    }
+}
+
 #[test]
 fn a_bad_pointer_or_value_is_refused_with_the_reason_and_changes_nothing() {
     let (mut s, n) = with_stop();
     let before = s.case.clone();
     for (path, value, word) in [
-        ("passes", json!(1.0), "JSON pointer"),
+        ("", json!(1.0), "names no setting"),
+        ("/", json!(1.0), "names no setting"),
+        ("pases", json!(1.0), "not a setting"),
         ("/pases", json!(1.0), "not a setting"),
         ("/a/b/c", json!(1.0), "not a setting"),
         ("/passes/more", json!(1.0), "is not an object"),

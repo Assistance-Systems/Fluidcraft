@@ -399,11 +399,11 @@ pub(super) fn draw(img: &mut Image, d: &Drawing, cam: &Camera, opts: &RenderOpti
     }
 
     // the scene's own text, placed by fractions of the picture from its first pixel, centred on
-    // its point; smaller when it would not fit across the picture, or beside the colour bars at its
-    // end (which only a line that is placed there lies over), on a soft panel of the
-    // background's colour so it reads over any field. A line that would lie over the title goes
-    // below its strip, and the next one below that when it is in its way. Placeholders are filled
-    // in from the drawing's live values.
+    // its point; a little smaller or in two lines when it would not fit across the picture, or
+    // beside the colour bars at its end (which only a line that is placed there lies over), on a
+    // soft panel of the background's colour so it reads over any field. A line that would lie
+    // over the title goes below its strip, and the next one below that when it is in its way.
+    // Placeholders are filled in from the drawing's live values.
     let (pw, ph) = (lay.width as i32, lay.height as i32);
     let mut taken: Vec<[i32; 4]> = lay
         .title
@@ -420,11 +420,12 @@ pub(super) fn draw(img: &mut Image, d: &Drawing, cam: &Camera, opts: &RenderOpti
         let words = crate::live::expand(&a.text, d.live.as_ref());
         let at = (a.x.clamp(0.0, 1.0) * pw as f32).round() as i32;
         let end = if at < sx1 { sx1 } else { pw };
-        let mut ka = ((a.size / 6.0 * ui).round() as u32).clamp(1, 12);
-        while ka > 1 && font::width(&words, ka) as i32 > end - 2 * m {
-            ka -= 1;
+        let (ka, lines) = fitted(&words, end - 2 * m, ((a.size / 6.0 * ui).round() as u32).clamp(1, 12));
+        if lines.is_empty() {
+            continue;
         }
-        let (w, h, pad) = (font::width(&words, ka) as i32, line_height(ka), 2 * ka as i32);
+        let wide = |l: &str| font::width(l, ka) as i32;
+        let (w, h, pad) = (lines.iter().map(|l| wide(l)).max().unwrap_or(0), lines.len() as i32 * line_height(ka), 2 * ka as i32);
         let y = (a.y.clamp(0.0, 1.0) * ph as f32).round() as i32 - h / 2;
         let (x, said) = ((at - w / 2).clamp(0, (end - w).max(0)), y.clamp(0, (ph - h).max(0)));
         let mut y = said;
@@ -441,7 +442,9 @@ pub(super) fn draw(img: &mut Image, d: &Drawing, cam: &Camera, opts: &RenderOpti
         if bg[3] > 0 {
             fill(img, x - pad, y - pad, w + 2 * pad, h + pad, [bg[0], bg[1], bg[2], 200]);
         }
-        text(img, x, y, &words, ka, fg);
+        for (i, l) in lines.iter().enumerate() {
+            text(img, x + (w - wide(l)) / 2, y + i as i32 * line_height(ka), l, ka, fg);
+        }
     }
 }
 
@@ -557,9 +560,44 @@ fn line_aa(img: &mut Image, a: [f32; 2], b: [f32; 2], half_width: f32, c: [u8; 4
     }
 }
 
+/// The text of a note in a room `room` pixels wide, its letters `picked` times the font's size:
+/// each of its lines as it is, up to a third smaller where that makes it fit, else broken into
+/// two of about the same length. Only a text that takes more than that gets smaller still.
+fn fitted(words: &str, room: i32, picked: u32) -> (u32, Vec<String>) {
+    let widest = |parts: &mut dyn Iterator<Item = &str>, k: u32| parts.map(|p| font::width(p, k) as i32).max().unwrap_or(0);
+    let count = words.lines().count();
+    let whole = (1..=picked).rev().find(|&k| widest(&mut words.lines(), k) <= room);
+    if let Some(k) = whole.filter(|k| 3 * k >= 2 * picked) {
+        return (k, words.lines().map(String::from).collect());
+    }
+    let k = (1..=picked).rev().find(|&k| widest(&mut words.split_whitespace(), k) <= room && wrap(words, room, k).len() <= 2 * count).unwrap_or(1);
+    let lines = wrap(words, room, k);
+    // as narrow as the same number of lines goes, with no word cut
+    let even = (widest(&mut words.split_whitespace(), k)..room).rev().map(|w| wrap(words, w, k)).take_while(|l| l.len() == lines.len()).last();
+    (k, even.unwrap_or(lines))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_note_is_broken_in_two_before_it_gets_too_small_to_read() {
+        let line = "10 W from the chip: through the paste into the heat sink, and into the air";
+        let room = |k: u32| font::width(line, k) as i32;
+        // at its size, or a little smaller, on one line
+        assert_eq!(fitted(line, room(3), 3), (3, vec![line.to_string()]));
+        assert_eq!(fitted(line, room(2), 3), (2, vec![line.to_string()]));
+        // it took the smallest letters there are here: now it keeps its size, on two lines of about the same length
+        let (k, two) = fitted(line, room(2) - 1, 3);
+        assert_eq!((k, two.iter().map(String::as_str).collect::<Vec<_>>()), (3, vec!["10 W from the chip: through the paste", "into the heat sink, and into the air"]));
+        // a small picture has smaller letters, still on two lines
+        assert_eq!(fitted(line, room(1) * 2 / 3, 3), (1, two.clone()));
+        assert!(fitted(line, 100, 3).1.iter().all(|l| font::width(l, 1) <= 100));
+        // lines that a text has of its own stay
+        assert_eq!(fitted("Wake\nof the mirror", 400, 3), (3, vec!["Wake".to_string(), "of the mirror".to_string()]));
+        assert_eq!(fitted("", 400, 3), (3, vec![]));
+    }
 
     #[test]
     fn wrapping_keeps_lines_inside_the_width() {

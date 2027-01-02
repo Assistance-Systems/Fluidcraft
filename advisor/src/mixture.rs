@@ -7,6 +7,7 @@
 
 use crate::{Facts, SolverKind};
 use fluidcraft_case::mixture::{Mixture, SlipLaw, PACKING_LIMIT};
+use fluidcraft_case::units::written;
 use fluidcraft_case::{Issue, NodePath};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -126,12 +127,12 @@ pub(crate) fn rules(f: &Facts, v: &mut Vec<Issue>) {
         let st = s.relaxation_time / flow_time;
         if st.is_finite() && st > STOKES_HINT {
             let text = format!(
-                "the {what} of {} mm take about {} s to follow a change of the flow; the flow changes over about {} s ({} m at {} m/s): a Stokes number of about {}",
-                short(d_mm),
+                "the {what} of {} take about {} s to follow a change of the flow; the flow changes over about {} s ({} at {}): a Stokes number of about {}",
+                written(d_mm, "mm", short),
                 short(s.relaxation_time),
                 short(flow_time),
-                short(l),
-                short(u),
+                written(l, "m", short),
+                written(u, "m/s", short),
                 short(st)
             );
             if st > STOKES_LIMIT {
@@ -182,10 +183,10 @@ pub(crate) fn rules(f: &Facts, v: &mut Vec<Issue>) {
             Issue::warning(
                 node.clone(),
                 format!(
-                    "{what} of {} mm have an Eötvös number of {}: they flatten and wobble, and rigid-sphere drag (Schiller–Naumann) lets them rise or fall too fast (it gives {} m/s)",
-                    short(d_mm),
+                    "{what} of {} have an Eötvös number of {}: they flatten and wobble, and rigid-sphere drag (Schiller–Naumann) lets them rise or fall too fast (it gives {})",
+                    written(d_mm, "mm", short),
                     short(s.eotvos),
-                    short(s.terminal)
+                    written(s.terminal, "m/s", short)
                 ),
             )
             .rule("bp.mixture.distorted_bubbles")

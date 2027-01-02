@@ -9,7 +9,7 @@
 //! covered without new code.
 
 use fluidcraft_case::setup::Setup;
-use fluidcraft_case::units::{Dim, Quantity};
+use fluidcraft_case::units::{written, Dim, Quantity};
 use serde_json::{json, Value};
 
 /// Field names with a known dimension, for unit-aware input.
@@ -51,6 +51,10 @@ pub fn field_dim(field: &str) -> Option<Dim> {
         "ramp_angle" => Dim::ANGLE,
         "time_step" | "dt" => Dim::TIME,
         "speed" => Dim::VELOCITY,
+        // what an inlet brings, and what an outlet is to let out
+        "volume_flow_rate" => Dim::VOLUME_FLOW,
+        "mass_flow_rate" | "mass_flow" | "target_mass_flow" => Dim::MASS_FLOW,
+        "total_pressure" => Dim::PRESSURE,
         // far-field noise
         "panel_size" => Dim::LENGTH,
         "speed_of_sound" => Dim::VELOCITY,
@@ -1070,6 +1074,30 @@ fn shown_domain(case: &fluidcraft::case::Case, r: &fluidcraft_case::setup::Regio
     fluidcraft_case::setup::Domain { x_min, x_max, y_min, y_max, z_min, z_max, ..d }
 }
 
+/// The free lengths of region `r`'s domain in words, "−X 2, +X 6, ±Y 2, ±Z 2 part lengths", and where they come from.
+pub(crate) fn domain_free_lengths(case: &fluidcraft::case::Case, r: &fluidcraft_case::setup::Region) -> (String, fluidcraft_case::Source) {
+    use fluidcraft_case::setup::{DomainUnit, AXIS_SIDES};
+    let d = shown_domain(case, r);
+    let s = d.sides();
+    let (k, unit) = match d.unit {
+        DomainUnit::PartLengths => (1.0, "part lengths"),
+        DomainUnit::Metres => fluidcraft_case::units::shown(1.0, "m"),
+    };
+    let mut told = vec![];
+    for (i, axis) in [(0, "±X"), (2, "±Y"), (4, "±Z")] {
+        let say = |side: &str, v: f64| format!("{side} {}", crate::labels::num(v * k));
+        match s[i] == s[i + 1] {
+            true => told.push(say(axis, s[i])),
+            false => told.extend([say(AXIS_SIDES[i], s[i]), say(AXIS_SIDES[i + 1], s[i + 1])]),
+        }
+    }
+    let source = match r.domain.automatic {
+        true => fluidcraft_case::Resolved::auto((), "domain", domain_rule(case), vec![]).source,
+        false => fluidcraft_case::Source::User,
+    };
+    (format!("{} {unit}", told.join(", ")), source)
+}
+
 /// The six sides of each region's domain (not of a region a sea mesh plan sizes, nor of one whose
 /// fluid is inside the parts, which has no box around them).
 pub fn domain_rows(case: &fluidcraft::case::Case, changed_only: bool) -> Vec<Value> {
@@ -1107,7 +1135,7 @@ fn domain_change(case: &mut fluidcraft::case::Case, node: &str, field: &str, new
     let name = node.trim_matches('/').strip_prefix("regions/")?.to_string();
     let shown = case.setup.regions.by_name(&name).map(|r| shown_domain(case, r));
     let Some((r, shown)) = case.setup.regions.find(&name).and_then(|i| case.setup.regions.get_mut(i)).zip(shown) else {
-        return Some(Err(format!("there is no region \"{name}\"")));
+        return Some(Err(format!("there is no region named \"{name}\"")));
     };
     if r.domain.is_inside() {
         return Some(Err(format!("the fluid of region \"{name}\" is inside the parts: there is no box around them to size")));
@@ -1160,7 +1188,7 @@ pub fn report_rows(case: &fluidcraft::case::Case, ctx: Option<&fluidcraft::case:
         };
         let (auto, explain) = match area {
             RefArea::Auto => (true, format!("The reference area A in ½ ρ U² A, {}, is automatic: {rule}, {why}.", shown(a, "m²"))),
-            RefArea::Value(v) => (false, format!("The reference area, {} m², was set by you; reset it to take {rule} again.", crate::labels::num(*v))),
+            RefArea::Value(v) => (false, format!("The reference area, {}, was set by you; reset it to take {rule} again.", written(*v, "m²", crate::labels::num))),
             RefArea::Report { report } => {
                 (false, format!("The reference area comes from the Frontal area report \"{report}\" ({}); reset it to take {rule} again.", shown(a, "m²")))
             }

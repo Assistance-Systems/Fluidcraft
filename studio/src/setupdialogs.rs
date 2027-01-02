@@ -9,6 +9,7 @@
 
 use eframe::egui::{self, RichText};
 use fluidcraft::case::Case;
+use fluidcraft_case::units::In;
 use serde_json::{json, Value};
 
 /// A dialog to open, as a menu asks for it.
@@ -200,7 +201,7 @@ fn material_library(ctx: &egui::Context, case: &Case, search: &mut String) -> (O
                             if add.clicked() {
                                 run = Some(("material.library.add".to_string(), json!({"name": m.name})));
                             }
-                            let at = e.temperature_k.map(|t| format!(" at {:.0} °C", t - 273.15)).unwrap_or_default();
+                            let at = e.temperature_k.map(|t| format!(" at {:.0}", In(t - 273.15, "°C"))).unwrap_or_default();
                             let tag = if e.origin == "user" { " (yours)" } else { "" };
                             ui.label(RichText::new(format!("{}{tag}", m.name)).strong()).on_hover_text(&e.source);
                             ui.weak(format!("{}{at}: {:.4} kg/m³, {:.3e} Pa·s", e.state, m.density, m.viscosity));

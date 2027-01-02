@@ -8,21 +8,24 @@ use crate::changes::{between, Bears, Changed, Shape};
 use crate::commands::stl_part;
 use crate::mesh::Digest;
 use crate::report::StoredRun;
-use crate::report_table::{answer, number, on_its_way, rows, Answer, End, Row, Trend};
+use crate::report_table::{answer, number, on_its_way, rows, rows_for, Answer, End, Row, Trend, FROM_SOLUTION};
 use crate::run::Budget;
 use crate::session::Session;
 use crate::states::{Listing, Meant};
-use fluidcraft::case::{Case, MeshKind, ObjectList, PolySource, RunKind, StopCriterion, StopKind};
+use crate::surface_reports::Slot;
+use fluidcraft::case::{Case, MeshKind, ObjectList, PolySource, Report, ReportContext, ReportKind, RunKind, StopCriterion, StopKind};
 use fluidcraft::parts::{Part, PartSource};
 use fluidcraft::preflight::level_of;
 use fluidcraft::reference::PartGeometry;
 use fluidcraft_case::fsi::{ModalSpec, Structure};
-use fluidcraft_case::restart::{RestartDir, RestartFile};
+use fluidcraft_case::restart::{write_atomic, RestartDir, RestartFile};
 use fluidcraft_case::results::{self, RunManifest};
+use fluidcraft_case::scene::{DerivedPart, FieldFunction};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -38,6 +41,26 @@ pub struct CaseRun {
     pub case: Case,
     /// Its reports with their values.
     pub rows: Vec<Row>,
+}
+
+/// What the values of a run were read with, where some of its case's reports were made or changed after it: the reports,
+/// and the objects that they are taken on.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ReadWith {
+    pub reports: ObjectList<Report>,
+    pub derived_parts: ObjectList<DerivedPart>,
+    pub field_functions: ObjectList<FieldFunction>,
+}
+
+impl ReadWith {
+    pub(crate) fn of(case: &Case) -> ReadWith {
+        ReadWith { reports: case.reports.clone(), derived_parts: case.derived_parts.clone(), field_functions: case.field_functions.clone() }
+    }
+
+    /// `case`, the one a run was made from, with these in place of its own.
+    pub(crate) fn in_run(&self, case: &Case) -> Case {
+        Case { reports: self.reports.clone(), derived_parts: self.derived_parts.clone(), field_functions: self.field_functions.clone(), ..case.clone() }
+    }
 }
 
 /// A run in the table of the case's runs.
@@ -74,6 +97,12 @@ impl Line {
     pub fn of(&self, name: &str) -> Option<&Row> {
         self.rows.iter().find(|r| r.name == name)
     }
+
+    /// What it was in the run this one is compared with.
+    pub fn was(&self, name: &str) -> Option<&Was> {
+        let b = self.beside.as_ref()?;
+        b.was.iter().chain(&b.others).find(|w| w.report == name)
+    }
 }
 
 /// A run beside an earlier one of the same case.
@@ -89,6 +118,9 @@ pub struct Beside {
     pub goes_on: bool,
     /// What the answer was then.
     pub was: Vec<Was>,
+    /// What the other reports were then, for a table with other columns.
+    #[serde(skip)]
+    pub others: Vec<Was>,
     /// What to do before one of two designs is picked, where cells this large do not tell which is better.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub to_pick_one: Option<&'static str>,
@@ -162,6 +194,62 @@ pub(crate) struct Read {
     shape: Option<(Weak<PartGeometry>, String)>,
     /// What the runs say of the mesh of the one shown ([`Session::own_mesh_study`]).
     pub(crate) study: Option<(ShownKey, Option<Arc<crate::meshstudy::MeshStudy>>)>,
+    /// How the runs that a criterion ended did ([`Session::settled_like`]).
+    ends: Option<(ShownKey, Arc<Vec<ItsEnd>>)>,
+    /// The case's reports, by the case and its revision.
+    reports: Option<((u64, u64), Arc<ReadWith>)>,
+    /// What the flow that a run saved gives for the reports that came after it, where it was read for them ([`Reading`]), now or
+    /// in an earlier session ([`ReadSince`]).
+    from_flow: HashMap<ItsFlow, FromFlow>,
+    /// Each run with those.
+    later: HashMap<PathBuf, KeptLater>,
+}
+
+/// What the file of a run tells of its end: the iterations it took on that many cells, and why it stopped then.
+struct ItsEnd {
+    run: u32,
+    folder: PathBuf,
+    steps: usize,
+    cells: f64,
+    reason: String,
+}
+
+/// What the flow that a run saved is known by: the run's folder, when it was started and how far it had come. (Another run can have
+/// the folder of one that was deleted, and a run can go on.)
+type ItsFlow = (PathBuf, u64, u64);
+
+/// Values worked out from the flow that a run saved, by what each is of ([`crate::surface_reports::Lacking::wanted`]).
+type FromFlow = HashMap<(Slot, u64), f64>;
+
+/// The file in a run's folder that keeps a [`FromFlow`] for the next session that has the case open.
+const READ_SINCE: &str = "read_since.json";
+
+/// What that file holds. Values that another version worked out are read again.
+#[derive(Serialize, Deserialize)]
+struct ReadSince {
+    fluidcraft_version: String,
+    started_ms: u64,
+    steps: u64,
+    /// None where the flow has no value.
+    values: Vec<(Slot, u64, Option<f64>)>,
+}
+
+/// [`Later`], and what it was made from: the run as it is stored, the case's reports, and how many values were read from its flow.
+struct KeptLater {
+    run: Arc<CaseRun>,
+    with: Arc<ReadWith>,
+    values: Option<usize>,
+    is: Arc<Later>,
+}
+
+/// A run and the reports that came after it.
+struct Later {
+    /// The run as the case's reports read it, where its flow was read for those that it was not made with.
+    run: Option<Arc<CaseRun>>,
+    /// The reports that it has no value of yet and can give one: those it was not made with, and those worked out in another way
+    /// since.
+    added: Vec<String>,
+    changed: Vec<String>,
 }
 
 /// What the run whose answer a case shows is known by while nothing about it changes: the session's
@@ -226,6 +314,46 @@ impl Session {
         runs.reverse();
         runs.sort_by_cached_key(|r| self.is_variant(&r.1));
         runs
+    }
+
+    /// The newest steady run of the case that ended once its answer had settled, on about `cells` cells and solved as `case` is:
+    /// this one, or this one at another fidelity. Its number, and the iterations it took: a run of `case` likely takes about as
+    /// many, whatever else was changed.
+    pub(crate) fn settled_like(&self, case: &Case, cells: usize) -> Option<(u32, usize)> {
+        let settling = |reason: &str| {
+            let it = |c: &StopCriterion| c.enabled && matches!(c.kind, StopKind::Asymptotic { .. }) && reason.split(" and ").any(|r| r == c.name);
+            case.stopping.iter().any(it)
+        };
+        // (where a run goes and on how many threads makes it faster, not shorter)
+        let numerics = |c: &Case| {
+            let mut n = c.solver.numerics.clone();
+            (n.device, n.threads) = (None, None);
+            n
+        };
+        let alike = |c: &Case| c.solver.method == case.solver.method && c.stopping == case.stopping && numerics(c) == numerics(case);
+        let near = |n: f64| (1.0 / 1.5..1.5).contains(&(n / cells.max(1) as f64));
+        let ends = self.ends();
+        let mut of = ends.iter().filter(|e| near(e.cells) && settling(&e.reason));
+        of.find(|e| stored(self, e.run, &e.folder).is_ok_and(|r| alike(&r.case))).map(|e| (e.run, e.steps))
+    }
+
+    /// The case's runs that a criterion ended, as their files tell, in the order of [`Session::runs_newest_first`]: kept until
+    /// something changes, and while a run goes, since Studio asks in every frame.
+    fn ends(&self) -> Arc<Vec<ItsEnd>> {
+        let key = self.shown_key();
+        if let Some((_, ends)) = self.runs_read.lock().ok().and_then(|r| r.ends.clone()).filter(|(k, _)| key.map_or(k.2 == self.case_no, |key| *k == key)) {
+            return ends;
+        }
+        let Some(key) = key else { return Arc::default() };
+        let of = |(run, folder): (u32, PathBuf)| {
+            let m = results::read_manifest(&folder).ok().filter(|m| m.state == "finished" && (m.resumed_from.is_none() || m.whole))?;
+            Some(ItsEnd { run, steps: m.steps as usize, cells: cells_said(&m.summary)?, reason: m.reason?, folder })
+        };
+        let ends: Arc<Vec<ItsEnd>> = Arc::new(self.runs_newest_first().into_iter().filter_map(of).collect());
+        if let Ok(mut read) = self.runs_read.lock() {
+            read.ends = Some((key, ends.clone()));
+        }
+        ends
     }
 
     /// The [`ShownKey`] of the case; none while its run goes.
@@ -406,11 +534,33 @@ pub(crate) fn changed((before, had): (&Case, &Files), (after, has): (&Case, &Fil
 /// Have the case of a stored run use the files the session's case has, when its folder has been moved or copied since
 /// the run ([`Case::move_with`]).
 pub(crate) fn move_with_the_case(s: &Session, st: &mut StoredRun) {
+    moved_since(s, &mut st.case, st.manifest.case_file.as_deref());
+}
+
+/// The same for `case` alone, read from the file `file`, where that is the copy that a run of the session's case has kept.
+pub(crate) fn move_a_copy(s: &Session, case: &mut Case, file: &Path) {
+    let folder = crate::session::absolute(file).parent().map(Path::to_path_buf);
+    let Some((_, dir)) = s.runs_of_case().into_iter().find(|(_, dir)| folder.as_ref() == Some(&crate::session::absolute(dir))) else { return };
+    // (the run lies among the results of its case; read from there, the copy has a folder for results of its own)
+    case.tunnel.out = s.case.tunnel.out.clone();
+    let then = results::read_manifest(&dir).ok().and_then(|m| m.case_file);
+    moved_since(s, case, then.as_deref());
+}
+
+/// Have `case`, as it was when its file was `then`, use the files that the session's case has where its file is now.
+fn moved_since(s: &Session, case: &mut Case, then: Option<&Path>) {
     let folder = |file: Option<&Path>| Some(crate::session::absolute(file?).parent()?.to_path_buf());
-    let (Some(then), Some(now)) = (folder(st.manifest.case_file.as_deref()), folder(s.case_path.as_deref())) else { return };
+    let (Some(then), Some(now)) = (folder(then), folder(s.case_path.as_deref())) else { return };
     if then != now {
-        st.case.move_with(&s.case, &then, &now);
+        case.move_with(&s.case, &then, &now);
     }
+}
+
+/// Whether the files that the parts of `case`, a stored run's, are read from hold other shapes now than the run had, whose
+/// digest `had` is ([`RunManifest::shape`]). Not when that cannot be told: the run kept none, or a file is gone.
+pub(crate) fn parts_changed_since(case: &Case, had: Option<&str>) -> bool {
+    let now = || Some(crate::mesh::Digest::default().tris(&crate::session::case_part_geometry(case)?.tris).tag());
+    had.is_some() && shape_of(had, now().as_deref()) == Shape::Another
 }
 
 /// Run `run` in the folder `dir`, read from there or, when it has not changed since, kept from the
@@ -432,8 +582,12 @@ pub fn stored(s: &Session, run: u32, dir: &Path) -> Result<Arc<CaseRun>, String>
     let reports = st.case.reports_with_parameters();
     let rows = rows(&reports, &st.samples, st.ctx.as_ref(), &format!("run {run}"), End::of_stored(&st.case, &st.manifest));
     let r = Arc::new(CaseRun { run, folder: dir.to_path_buf(), manifest: st.manifest, case: st.case, rows });
+    let before = r.read_before();
     if let Ok(mut read) = s.runs_read.lock() {
         read.runs.insert(dir.to_path_buf(), (now, r.clone()));
+        if let Some(before) = before {
+            read.from_flow.entry(r.its_flow()).or_insert(before);
+        }
     }
     Ok(r)
 }
@@ -521,6 +675,100 @@ impl CaseRun {
         m.state == "finished" && (by_itself || steady && (self.settled() || !may_pass(s, m.steps)))
     }
 
+    /// Whether the flow it ended with is what its values are of, so that a report made since has in that flow the value that the
+    /// run would have given it. The values of a flow that swings are means, and only its last moment is saved.
+    fn stands_still(&self) -> bool {
+        self.case.solver.method.run_kind() == RunKind::Steady && !self.rows.iter().any(|r| r.trend == Some(Trend::Swings))
+    }
+
+    /// Whether the run, made once more, would give each report that `case` has the value that [`CaseRun::read_for`] finds in
+    /// what this one saved, also a report that was made or changed since. `now` has the values of those that need no run.
+    pub(crate) fn can_be_read_for(&self, case: &Case, now: Option<ReportContext>) -> bool {
+        let Some(mut st) = self.stands_still().then(|| StoredRun::load(&self.folder).ok()).flatten() else { return false };
+        st.follow(case);
+        let rows = rows_for(case, now, &st);
+        case.reports.iter().filter(|r| r.needs_run()).all(|r| given(&case.reports, &rows, r, 0))
+    }
+
+    /// The run with the reports that `case` has now. One that was made or changed since has its value in the flow that the run
+    /// ended with.
+    pub(crate) fn read_for(&self, case: &Case, now: Option<ReportContext>) -> Option<CaseRun> {
+        let st = StoredRun::load(&self.folder).ok()?.read_by(case);
+        Some(CaseRun { case: self.with_reports_of(case), rows: rows_for(case, now, &st), ..self.clone() })
+    }
+
+    /// The case it was made from with the reports of `case`, and what those are taken on. What they go by besides is the run's
+    /// own: a parameter has the value that it had then.
+    fn with_reports_of(&self, case: &Case) -> Case {
+        let mut own = ReadWith::of(&case.as_run(&self.case)).in_run(&self.case);
+        let later: Vec<_> = case.parameters.iter().filter(|p| own.parameters.by_name(&p.name).is_none()).cloned().collect();
+        own.parameters.0.extend(later);
+        own
+    }
+
+    /// Those of `reports` that `case`, which has `files`, works out in another way than the run did: at another point, by another
+    /// formula.
+    pub(crate) fn worked_out_otherwise(&self, case: &Case, files: &Files, reports: &[&str]) -> Vec<String> {
+        let told = |reports: &[&str]| self.changed_in(case, files, reports).len();
+        let others = told(&[]);
+        if told(reports) == others {
+            return vec![];
+        }
+        reports.iter().filter(|r| told(&[**r]) > others).map(|r| r.to_string()).collect()
+    }
+
+    /// The run and the reports of `case` that came after it. `read` has what its flow was read for so far, none where it was not
+    /// asked for.
+    fn later(&self, case: &Case, read: Option<&FromFlow>) -> Later {
+        let mut later = Later { run: None, added: vec![], changed: vec![] };
+        let now = self.with_reports_of(case);
+        if !self.stands_still() || !self.counts() || ReadWith::of(&now) == ReadWith::of(&self.case) {
+            return later;
+        }
+        let has = |n: &str| self.rows.iter().any(|x| x.name == n && value(x).is_some());
+        let (had, added): (Vec<&str>, Vec<&str>) = now.reports.iter().filter(|r| r.needs_run()).map(|r| r.name.as_str()).partition(|n| has(n));
+        let changed = self.worked_out_otherwise(&now, &Files::of(&self.manifest), &had);
+        let Some(mut st) = (!added.is_empty() || !changed.is_empty()).then(|| StoredRun::load(&self.folder).ok()).flatten() else { return later };
+        st.follow(&now);
+        if let Some((read, (lacking, _))) = read.zip(st.lacking(&now)) {
+            st.give(lacking.wanted().into_iter().filter_map(|w| Some((w.0, *read.get(&w)?))).collect());
+        }
+        let mut rows = rows_for(&now, None, &st);
+        let given: HashSet<String> = now.reports.iter().filter(|r| !r.needs_run() || given(&now.reports, &rows, r, 0)).map(|r| r.name.clone()).collect();
+        // (once it was asked for, only those that wait for its flow)
+        let to_read = |n: &str| given.contains(n) && (read.is_none() || rows.iter().any(|x| x.name == n && x.latest.is_none()));
+        later.added = added.into_iter().filter(|n| to_read(n)).map(str::to_string).collect();
+        later.changed = changed.into_iter().filter(|n| to_read(n)).collect();
+        if read.is_some() {
+            rows.retain(|x| given.contains(&x.name));
+            // (one that the case has no more)
+            rows.extend(self.rows.iter().filter(|x| now.reports.by_name(&x.name).is_none()).cloned());
+            later.run = Some(Arc::new(CaseRun { case: now, rows, ..self.clone() }));
+        }
+        later
+    }
+
+    /// What the flow it saved gives for the reports of `case` that it has no values of. (Not a number for all of them when that
+    /// flow cannot be read.)
+    fn its_flow_gives(&self, case: &Case) -> FromFlow {
+        let now = self.with_reports_of(case);
+        let st = StoredRun::load(&self.folder).ok().map(|mut st| {
+            st.follow(&now);
+            st
+        });
+        let Some((lacking, file)) = st.and_then(|st| st.lacking(&now)) else { return FromFlow::new() };
+        let wanted = lacking.wanted();
+        match crate::fields::read_post(&file) {
+            Ok(saved) => wanted.into_iter().zip(lacking.from(&saved)).map(|(w, (_, v))| (w, v)).collect(),
+            Err(_) => wanted.into_iter().map(|w| (w, f64::NAN)).collect(),
+        }
+    }
+
+    /// Whether it has a value of each report of `case`.
+    pub(crate) fn has_all_of(&self, case: &Case) -> bool {
+        case.reports.iter().filter(|x| x.needs_run()).all(|x| self.rows.iter().any(|y| y.name == x.name && value(y).is_some()))
+    }
+
     /// The restart file that a run of the session's case, which has `files`, goes on from to end where one made from the start
     /// does: this run had the same set-up, and it was stopped, was cut off, or came to a limit that the case has further on now.
     /// What the values of `reports` are worked out with counts as a part of the set-up, as in [`CaseRun::had`].
@@ -531,6 +779,26 @@ impl CaseRun {
             return None;
         }
         self.restarts().list().pop().filter(|last| may_pass(s, last.step))
+    }
+
+    fn its_flow(&self) -> ItsFlow {
+        (self.folder.clone(), self.manifest.started_ms, self.manifest.steps)
+    }
+
+    /// What was read from its flow in an earlier session.
+    fn read_before(&self) -> Option<FromFlow> {
+        let kept: ReadSince = serde_json::from_slice(&std::fs::read(self.folder.join(READ_SINCE)).ok()?).ok()?;
+        let same = kept.fluidcraft_version == env!("CARGO_PKG_VERSION") && (kept.started_ms, kept.steps) == (self.manifest.started_ms, self.manifest.steps);
+        same.then(|| kept.values.into_iter().map(|(slot, of, v)| ((slot, of), v.unwrap_or(f64::NAN))).collect())
+    }
+
+    /// Keep `values`, all that was read from its flow, for [`CaseRun::read_before`]. (In a folder that takes no files they are
+    /// read again in the next session.)
+    fn keep(&self, values: &FromFlow) {
+        let mut values: Vec<_> = values.iter().map(|((slot, of), v)| (*slot, *of, Some(*v).filter(|v| v.is_finite()))).collect();
+        values.sort_by_key(|(slot, of, _)| (slot.key(), *of));
+        let kept = ReadSince { fluidcraft_version: env!("CARGO_PKG_VERSION").into(), started_ms: self.manifest.started_ms, steps: self.manifest.steps, values };
+        let _ = write_atomic(&self.folder.join(READ_SINCE), &serde_json::to_vec(&kept).unwrap_or_default());
     }
 
     /// Its restart files.
@@ -629,6 +897,7 @@ impl CaseRun {
             to_pick_one: (unsure && self.counts()).then_some(PICK_ONE),
             // (how far the values of a wrong flow are from another run's says nothing)
             was: if self.manifest.energy_spot.is_some() { vec![] } else { were(&self.rows, then, names.iter().copied()) },
+            others: if self.manifest.energy_spot.is_some() { vec![] } else { were(&self.rows, then, self.rows.iter().map(|r| r.name.as_str()).filter(|n| !names.contains(n))) },
         }
     }
 
@@ -652,6 +921,22 @@ impl CaseRun {
             rows: self.rows.clone(),
         }
     }
+}
+
+/// Whether report `r` of `reports` has the value that the run would give it, `rows` being those of the stored run: from the run
+/// itself, or from the flow it ended with, which has no mean over some time of a report made since.
+fn given(reports: &ObjectList<Report>, rows: &[Row], r: &Report, depth: usize) -> bool {
+    let Some(row) = rows.iter().find(|x| x.name == r.name) else { return false };
+    let from_the_run = row.latest.is_some() && !row.made_after;
+    if from_the_run || r.average_over.is_some() || matches!(r.kind, ReportKind::Statistic { .. }) {
+        return from_the_run;
+    }
+    let needs: Vec<&Report> = fluidcraft::reports::needs(r).iter().filter_map(|n| reports.by_name(n)).collect();
+    if needs.is_empty() {
+        return row.latest.is_some() || row.pending == Some(FROM_SOLUTION);
+    }
+    // (a loop of reports has no values)
+    depth < 8 && needs.iter().all(|o| given(reports, rows, o, depth + 1))
 }
 
 /// The cells of a run's mesh, from what it said when it started ([`RunManifest::summary`]).
@@ -817,7 +1102,7 @@ pub fn table(s: &Session, with: Option<u32>, time: Option<Duration>) -> (Vec<Arc
     let own = own(s).map(Arc::new);
     let get = |i: usize| {
         let (n, dir) = &runs[i];
-        own.as_ref().filter(|o| o.folder == *dir).cloned().or_else(|| stored(s, *n, dir).ok())
+        own.as_ref().filter(|o| o.folder == *dir).cloned().or_else(|| Some(with_later(s, stored(s, *n, dir).ok()?)))
     };
     let with = with.and_then(|n| runs.iter().position(|r| r.0 == n)).and_then(get);
     let mut lines = vec![];
@@ -838,6 +1123,158 @@ pub fn table(s: &Session, with: Option<u32>, time: Option<Duration>) -> (Vec<Arc
         lines.push(line_of(s, &run, then.as_ref()));
     }
     (lines, 0)
+}
+
+// ---------------------------------------------------------------------------- reports that came after the runs
+
+/// The reports that runs of the case have no value of as they are now, and that the flow those runs saved gives.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ReportsSince {
+    /// Those that a run was not made with.
+    pub added: Vec<String>,
+    /// Those that are worked out in another way now: at another point, by another formula.
+    pub changed: Vec<String>,
+    /// The runs, newest first.
+    pub runs: Vec<u32>,
+}
+
+/// Run `run` of the case and the reports that came after it, kept while neither changes.
+fn later(s: &Session, run: &Arc<CaseRun>) -> Arc<Later> {
+    let with = s.reports_now();
+    let Ok(mut read) = s.runs_read.lock() else { return Arc::new(run.later(&s.case, None)) };
+    let from_flow = read.from_flow.get(&run.its_flow()).cloned();
+    let values = from_flow.as_ref().map(HashMap::len);
+    let same = |l: &&KeptLater| Arc::ptr_eq(&l.run, run) && Arc::ptr_eq(&l.with, &with) && l.values == values;
+    if let Some(l) = read.later.get(&run.folder).filter(same) {
+        return l.is.clone();
+    }
+    let is = Arc::new(run.later(&s.case, from_flow.as_ref()));
+    read.later.insert(run.folder.clone(), KeptLater { run: run.clone(), with, values, is: is.clone() });
+    is
+}
+
+/// `run` as it stands in the table: with the case's reports as they are now, where its flow was read for them.
+fn with_later(s: &Session, run: Arc<CaseRun>) -> Arc<CaseRun> {
+    let asked = s.runs_read.lock().is_ok_and(|r| r.from_flow.contains_key(&run.its_flow()));
+    asked.then(|| later(s, &run).run.clone()).flatten().unwrap_or(run)
+}
+
+/// The runs of the case that are stored, newest first, without the one that the session has in memory.
+fn stored_runs(s: &Session) -> Vec<(u32, PathBuf)> {
+    let own = s.run.as_ref().and(s.run_dir.as_deref()).map(crate::session::absolute);
+    let mut runs = s.runs_of_case();
+    runs.retain(|(_, d)| own.as_ref() != Some(&crate::session::absolute(d)));
+    runs.reverse();
+    runs
+}
+
+impl Session {
+    /// The case's reports as they are now, the same for as long as they are.
+    fn reports_now(&self) -> Arc<ReadWith> {
+        let key = (self.case_no, self.revision());
+        let Ok(mut read) = self.runs_read.lock() else { return Arc::new(ReadWith::of(&self.case)) };
+        if let Some((_, now)) = read.reports.as_ref().filter(|(k, _)| *k == key) {
+            return now.clone();
+        }
+        let now = ReadWith::of(&self.case);
+        let now = read.reports.take().map(|(_, was)| was).filter(|was| **was == now).unwrap_or_else(|| Arc::new(now));
+        read.reports = Some((key, now.clone()));
+        now
+    }
+
+    /// The reports that came after runs of the case, and those that are worked out in another way since, where the flow that
+    /// the runs saved gives their values: [`Reading`] has them in [`table`]. Looking at the runs takes `time` at most, where
+    /// that is given: the second value says how many are left then, and the next call goes on with them.
+    pub fn reports_since_runs(&self, time: Option<Duration>) -> (ReportsSince, usize) {
+        let (began, runs, mut all) = (Instant::now(), stored_runs(self), ReportsSince::default());
+        for (i, (n, dir)) in runs.iter().enumerate() {
+            if time.is_some_and(|t| i > 0 && began.elapsed() > t) {
+                return (all, runs.len() - i);
+            }
+            let Ok(run) = stored(self, *n, dir) else { continue };
+            let l = later(self, &run);
+            if !l.added.is_empty() || !l.changed.is_empty() {
+                all.runs.push(run.run);
+            }
+            let new = |names: &[String], all: &[String]| names.iter().filter(|n| !all.contains(n)).cloned().collect::<Vec<_>>();
+            all.added.extend(new(&l.added, &all.added));
+            all.changed.extend(new(&l.changed, &all.changed));
+        }
+        // (one that a run was not made with, and another run had at another point)
+        all.changed.retain(|n| !all.added.contains(n));
+        (all, 0)
+    }
+
+    /// Read the flow of each run that has no value of one of `reports` for it, here and now. (All the reports the case has now
+    /// come with them.)
+    pub(crate) fn read_reports_since(&self, reports: &[String]) {
+        for (n, dir) in stored_runs(self) {
+            let Ok(run) = stored(self, n, &dir) else { continue };
+            let l = later(self, &run);
+            if l.added.iter().chain(&l.changed).any(|n| reports.contains(n)) {
+                read_flow(&self.runs_read, &run, &self.case);
+            }
+        }
+    }
+}
+
+/// Have the reports of `case` read from the flow that `run` saved, and keep what they gave.
+fn read_flow(kept: &Mutex<Read>, run: &CaseRun, case: &Case) {
+    let values = run.its_flow_gives(case);
+    let Ok(mut read) = kept.lock() else { return };
+    let all = read.from_flow.entry(run.its_flow()).or_default();
+    all.extend(values);
+    let all = all.clone();
+    drop(read); // The file is flushed to the disk, which can take a while.
+    run.keep(&all);
+}
+
+/// Reads the reports that came after the case's runs from the flow that each of them saved, one run after the other on a thread
+/// of its own. [`table`] has them as they come. Dropped, it stops after the run it is at.
+pub struct Reading {
+    stop: Arc<AtomicBool>,
+    done: Arc<AtomicUsize>,
+    of: usize,
+    thread: std::thread::JoinHandle<()>,
+}
+
+impl Drop for Reading {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+    }
+}
+
+impl Reading {
+    /// Start with `runs`, those that [`Session::reports_since_runs`] names; none where there are none.
+    pub fn start(s: &Session, runs: &[u32]) -> Option<Reading> {
+        let runs: Vec<Arc<CaseRun>> = stored_runs(s).into_iter().filter(|r| runs.contains(&r.0)).filter_map(|(n, d)| stored(s, n, &d).ok()).collect();
+        if runs.is_empty() {
+            return None;
+        }
+        let (stop, done, of) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicUsize::new(0)), runs.len());
+        let (kept, case) = (s.runs_read.clone(), s.case.clone());
+        let go = {
+            let (stop, done) = (stop.clone(), done.clone());
+            move || {
+                for run in runs.iter().take_while(|_| !stop.load(Ordering::SeqCst)) {
+                    read_flow(&kept, run, &case);
+                    done.fetch_add(1, Ordering::SeqCst);
+                }
+            }
+        };
+        let thread = std::thread::Builder::new().name("reports of earlier runs".into()).spawn(go).ok()?;
+        Some(Reading { stop, done, of, thread })
+    }
+
+    /// Whether it has come to its end.
+    pub fn is_finished(&self) -> bool {
+        self.thread.is_finished()
+    }
+
+    /// How many runs were read, and of how many.
+    pub fn progress(&self) -> (usize, usize) {
+        (self.done.load(Ordering::SeqCst), self.of)
+    }
 }
 
 /// [`CaseRun::line`], kept while neither run changes.

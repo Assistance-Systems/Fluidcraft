@@ -41,6 +41,7 @@ use crate::resolved::{Input, Resolved};
 use crate::setup::{BoundaryKind, Change, Continuum, Setup, ZoneShape, STANDARD_GRAVITY};
 use crate::species::{wilke_viscosity, Component, DensityModel, GasProperties};
 use crate::thermal::Energy;
+use crate::units::In;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::fmt;
@@ -1023,7 +1024,11 @@ pub fn resolve(c: &mut Continuum) -> Vec<Change> {
     }
     if c.energy.is_none() {
         c.energy = Some(Energy::at(ROOM_TEMPERATURE));
-        out.push(Change { field: "energy".into(), value: format!("on, {ROOM_TEMPERATURE} K"), reason: "a fire heats the gas, so the run solves for its temperature".into() });
+        out.push(Change {
+            field: "energy".into(),
+            value: format!("on, {}", In(ROOM_TEMPERATURE, "K")),
+            reason: "a fire heats the gas, so the run solves for its temperature".into(),
+        });
     }
     if matches!(c.density, DensityModel::Constant | DensityModel::Boussinesq) {
         c.density = DensityModel::ideal_gas();
@@ -1115,7 +1120,7 @@ pub fn issues(s: &Setup, c: &Continuum) -> Vec<Issue> {
     }
     // the fire's gases expand: the low-Mach solver holds the thermodynamic pressure, so the
     // expansion must leave through an opening
-    let open = s.regions.0.iter().filter(|r| r.physics == c.name).flat_map(|r| r.boundaries.0.iter()).any(|b| matches!(b.kind, BoundaryKind::Outlet { .. }));
+    let open = s.regions.0.iter().filter(|r| r.physics == c.name).flat_map(|r| r.boundaries.0.iter()).any(|b| b.kind.lets_out());
     if !open {
         v.push(
             Issue::error(node.clone(), "a fire's hot gases expand and need a way out: no boundary of this physics is an opening (outlet)")

@@ -10,17 +10,18 @@
 //! the units the person prefers. [`crate::recovery::diff`] is the whole list, as the case file has it.
 
 use crate::commands::{stl_part, stl_part_name_of};
-use crate::labels::{field_words, num, upper_first};
+use crate::labels::{field_words, num, upper_first, words_by_type};
 use crate::recovery::case_value;
 use crate::setupedit::rename_in_case;
 use crate::site::bearing;
 use crate::surface_reports::{field_unit, worked_out_with};
 use fluidcraft::case::{Case, MeshKind, PolySource, RansModel, SolverMethod, TimeScheme};
 use fluidcraft::parts::{LengthUnit, Part, PartSource};
-use fluidcraft::preflight::{level_of, set_level, Level};
+use fluidcraft::preflight::{mesh_level, size_for, Level};
 use fluidcraft_case::scene::DerivedPart;
 use fluidcraft_case::setup::{Phases, SetupKind};
-use fluidcraft_case::units::{self, Dim};
+pub(crate) use fluidcraft_case::units::shown;
+use fluidcraft_case::units::Dim;
 use fluidcraft_case::ObjectList;
 use serde::Serialize;
 use serde_json::Value;
@@ -343,7 +344,8 @@ impl Telling {
         if was == now {
             return;
         }
-        if self.b.is_tunnel_region() || !self.b.solver.method.is_fv() {
+        // (a flow rate that makes the speed is told itself)
+        if (self.b.is_tunnel_region() || !self.b.solver.method.is_fv()) && self.b.speed_by_flow().is_none() {
             let (from, to) = numbers(was, now, "m/s");
             self.tell("Speed", from, to);
         }
@@ -389,7 +391,7 @@ impl Telling {
             (x, y) if x != y => {
                 self.tell("Solver", x.describe(), y.describe());
                 // with a mesh, a start and a run's length of its own, which can be of the same fidelity
-                if let (Some(from), Some(to)) = (level_of(&self.a), level_of(&self.b)) {
+                if let (Some(from), Some(to)) = (mesh_level(&self.a), mesh_level(&self.b)) {
                     self.level(from.label(), to);
                 }
                 (self.a.meshes, self.a.solver.mesh) = (self.b.meshes.clone(), self.b.solver.mesh.clone());
@@ -432,12 +434,12 @@ impl Telling {
             (self.a.meshes, self.a.solver.mesh, self.new_length) = (self.b.meshes.clone(), now, true);
             return;
         }
-        let (was, Some(now)) = (level_of(&self.a), level_of(&self.b)) else { return };
+        let (was, Some(now)) = (mesh_level(&self.a), mesh_level(&self.b)) else { return };
         if was == Some(now) {
             return;
         }
         self.level(was.map_or("cells of your own", |l| l.label()), now);
-        if set_level(&mut self.a, now).is_err() {
+        if size_for(&mut self.a, now).is_err() {
             // a sea's mesh plan has a level of its own
             self.a.meshes = self.b.meshes.clone();
             if let (Some(x), Some(y)) = (self.a.setup.regions.0.first_mut(), self.b.setup.regions.get(0)) {
@@ -466,7 +468,8 @@ impl Telling {
                 ("meshes", Some("base_size" | "cells")) => Bears::Cells,
                 _ => Bears::Solved,
             };
-            let changed = Changed { bears, ..told(&whose, field, d, &self.unit(d)) };
+            let (unit, called) = self.kind(d);
+            let changed = Changed { bears, ..told(&whose, field, d, &unit, called) };
             match by_object.iter_mut().find(|o| o.0 == whose) {
                 Some(o) => o.1.push(changed),
                 None => by_object.push((whose, vec![changed])),
@@ -483,13 +486,22 @@ impl Telling {
         }
     }
 
-    /// The SI unit of the numbers of a difference, where its name or its field tells.
-    fn unit(&self, d: &Differs) -> String {
+    /// The SI unit of the numbers of a difference, where its name or its place tells, and what the number is called where its
+    /// type says more than its name: the value of a wall's heat is a temperature or a heat flux.
+    fn kind(&self, d: &Differs) -> (String, Option<String>) {
         let name = setting(&d.path);
         let made_from = d.path.get(1).filter(|_| d.path[0] == "derived_parts" && matches!(name, "value" | "min" | "max"));
-        match made_from.and_then(|n| self.b.derived_parts.by_name(n)).and_then(DerivedPart::field) {
-            Some(f) => field_unit(&self.b, &f.name, None),
-            None => unit_of(name),
+        if let Some(f) = made_from.and_then(|n| self.b.derived_parts.by_name(n)).and_then(DerivedPart::field) {
+            return (field_unit(&self.b, &f.name, None), None);
+        }
+        // what it is at its place, where both cases say the same: the heat of a solid is that of all of it or of each m³
+        let (node, field) = place(&d.path);
+        let kind = |c: &Case| Some((c.number_dim(&node, &field)?, words_by_type(c, &node, &field)));
+        match (kind(&self.a), kind(&self.b)) {
+            // (a solid's heat source is called one in both ways that it is given)
+            (Some((a, words)), Some((b, _))) if a == b => (fluidcraft_case::params::unit_of(a), words.filter(|_| !field.starts_with("heat_source"))),
+            (Some(_), Some(_)) => (String::new(), None),
+            _ => (unit_of(name), None),
         }
     }
 
@@ -599,18 +611,8 @@ pub(crate) fn part_value(key: &str) -> (String, &'static str) {
     }
 }
 
-/// A number in `unit` as it is shown: in the unit preferred for its kind, else as it is. One in
-/// kelvin is a temperature here, not a difference of two.
-pub(crate) fn shown(v: f64, unit: &str) -> (f64, &str) {
-    let to = units::shown_in(unit);
-    match units::to_si(v, unit).and_then(|si| units::from_si(si, to)) {
-        Ok(x) if to != unit => (x, to),
-        _ => (v, unit),
-    }
-}
-
 /// A number in `unit` as [`shown`], with its unit: "72 km/h".
-pub(crate) fn with_unit(v: f64, unit: &str) -> String {
+pub fn with_unit(v: f64, unit: &str) -> String {
     let (v, unit) = shown(v, unit);
     format!("{} {unit}", num(v))
 }
@@ -680,6 +682,10 @@ fn differences(a: &Value, b: &Value, path: &mut Vec<String>, out: &mut Vec<Diffe
         // it follows from something else, or it is the same number, yours now
         (Some((_, true)), Some((_, true))) => return,
         (Some((x, _)), Some((y, _))) if x == y => return,
+        // numbers that share an origin (what a solid is made of): the ones that differ
+        (Some((x, _)), Some((y, _))) if x.is_object() && y.is_object() && mesh_length(x).or(mesh_length(y)).is_none() => {
+            return differences_in("value", x, y, path, out);
+        }
         (Some((_, true)), None) | (None, Some((_, true))) if a.is_null() || b.is_null() => return,
         (None, None) => {}
         _ => {
@@ -778,6 +784,69 @@ fn whose(path: &[String]) -> (String, &[String]) {
     (found.0, &path[found.1.min(path.len())..])
 }
 
+/// The object that the setting at `path` belongs to and the setting's name in it, as commands take them:
+/// ("solids/Chip", "heat_source.value").
+fn place(path: &[String]) -> (String, String) {
+    let (_, field) = whose(path);
+    let at = path.len() - field.len();
+    (path[usize::from(path[0] == "setup").min(at)..at].join("/"), field.join("."))
+}
+
+/// What the object at `path` of `case` has been given beside what `plain` has, one of its kind with little given: each
+/// setting by its name and its value in words, such as ("wind reference height", "10 m"), in the order they are kept.
+/// Automatic values do not count.
+pub(crate) fn given_in_words(case: &Case, path: &[&str], plain: &Value, now: &Value) -> Vec<(String, String)> {
+    let mut left = vec![];
+    differences(plain, now, &mut path.iter().map(|p| p.to_string()).collect(), &mut left);
+    left.reverse();
+    let mut told = vec![];
+    while let Some(d) = left.pop() {
+        let Some(value) = &d.to else { continue };
+        let (node, field) = place(&d.path);
+        let unit = case.number_dim(&node, &field).map_or_else(|| unit_of(setting(&d.path)), fluidcraft_case::params::unit_of);
+        let name = || {
+            // (a choice with settings of its own: "heat source total")
+            let own = whose(&d.path).1;
+            let own = own.strip_suffix(&["type".to_string()]).filter(|o| !o.is_empty()).unwrap_or(own);
+            words_by_type(case, &node, &field).unwrap_or_else(|| called(own))
+        };
+        match (value_words(value, setting(&d.path), &unit), value) {
+            (Some(words), _) => told.push((name(), words)),
+            // an object that the plain one has none of: what it has been given
+            (None, Value::Object(o)) => {
+                let named: Value = o.iter().filter(|(k, _)| *k == "name").map(|(k, v)| (k.clone(), v.clone())).collect();
+                let mut inner = vec![];
+                differences(&named, value, &mut d.path.clone(), &mut inner);
+                if inner.is_empty() {
+                    told.push((name(), "on".into()));
+                }
+                left.extend(inner.into_iter().rev());
+            }
+            (None, Value::String(t)) => told.push((name(), t.clone())),
+            (None, Value::Array(a)) => told.push((name(), list_words(a, setting(&d.path), &unit))),
+            (None, _) => {}
+        }
+    }
+    told
+}
+
+/// The list `a` of a setting called `name` in a line: texts and numbers one after another, and small objects by the texts
+/// and numbers they hold. How many there are where that is too much to read.
+fn list_words(a: &[Value], name: &str, unit: &str) -> String {
+    const MOST: usize = 6;
+    let of = |v: &Value| match v {
+        Value::Object(o) => {
+            let said: Option<Vec<String>> = o.iter().filter(|(k, _)| *k != "provenance").map(|(k, v)| value_words(v, k, &unit_of(k))).collect();
+            said.filter(|s| (1..=3).contains(&s.len())).map(|s| s.join(" "))
+        }
+        v => value_words(v, name, unit),
+    };
+    match a.iter().map(of).collect::<Option<Vec<_>>>() {
+        Some(said) if a.len() <= MOST => said.join(", "),
+        _ => format!("{} values", a.len()),
+    }
+}
+
 /// The settings kept as a share and told in per cent.
 const SHARES: [&str; 2] = ["intensity", "disturbance"];
 
@@ -792,8 +861,24 @@ fn setting(path: &[String]) -> &str {
     path.iter().rev().find(|k| k.parse::<usize>().is_err()).or(path.last()).map_or("", |k| k)
 }
 
-/// A difference in words, `field` of the object `whose`; its numbers are in `unit`.
-fn told(whose: &str, field: &[String], d: &Differs, unit: &str) -> Changed {
+/// What the setting `field` of an object is called: its name, without what it is kept in where that says nothing (the group
+/// of numbers it stands in, that a heat source has a value).
+fn called(field: &[String]) -> String {
+    let said = field.iter().map(String::as_str).filter(|k| !matches!(*k, "numerics" | "controls" | "shape" | "properties") && !(*k == "value" && field.len() > 1));
+    let said: Vec<&str> = said
+        .map(|k| match k {
+            "at" => "place",
+            "at_part" => "derived part",
+            "of" => "source",
+            k => k,
+        })
+        .collect();
+    field_words(&if said.is_empty() { field.join(".") } else { said.join(".") })
+}
+
+/// A difference in words, `field` of the object `whose`; its numbers are in `unit`, and it is `called` something else than its
+/// name where that is given.
+fn told(whose: &str, field: &[String], d: &Differs, unit: &str, called: Option<String>) -> Changed {
     let Some(last) = field.last() else {
         return Changed::said(match (&d.from, &d.to) {
             (None, _) => format!("{} added", upper_first(whose)),
@@ -805,17 +890,7 @@ fn told(whose: &str, field: &[String], d: &Differs, unit: &str) -> Changed {
     if let ("enabled", Some(Value::Bool(on))) = (last.as_str(), &d.to) {
         return Changed::said(format!("{} switched {}", upper_first(whose), if *on { "on" } else { "off" }));
     }
-    // (the group of numbers a setting is kept in says nothing here)
-    let said = field.iter().map(String::as_str).filter(|k| !matches!(*k, "numerics" | "controls" | "shape"));
-    let said: Vec<&str> = said
-        .map(|k| match k {
-            "at" => "place",
-            "at_part" => "derived part",
-            "of" => "source",
-            k => k,
-        })
-        .collect();
-    let what = upper_first(&format!("{} of {whose}", field_words(&if said.is_empty() { field.join(".") } else { said.join(".") })));
+    let what = upper_first(&format!("{} of {whose}", called.unwrap_or_else(|| self::called(field))));
     let name = setting(field);
     // the automatic cell size and number of layers of a mesh are written 0
     let automatic = |v: &Option<Value>| matches!(name, "base_size" | "prism_layers") && v.as_ref().and_then(Value::as_f64) == Some(0.0);
@@ -871,14 +946,21 @@ fn value_words(v: &Value, name: &str, unit: &str) -> Option<String> {
         Value::Number(n) if SHARES.contains(&name) => Some(format!("{} %", num(100.0 * n.as_f64()?))),
         Value::Number(n) => Some(with_unit(value(n.as_f64()?))),
         Value::Bool(on) => Some(if *on { "on" } else { "off" }.into()),
-        Value::String(t) if t.chars().count() <= 60 => Some(if TEXTS.contains(&name) { t.clone() } else { t.replace('_', " ") }),
+        Value::String(t) if t.chars().count() <= 60 => Some(if TEXTS.contains(&name) { t.clone() } else { choice_words(t) }),
         Value::Array(a) if (1..=3).contains(&a.len()) && a.iter().all(Value::is_number) => {
             Some(with_unit(format!("({})", a.iter().filter_map(Value::as_f64).map(value).collect::<Vec<_>>().join(", "))))
         }
         // a choice with settings of its own ("type": "uniform")
-        Value::Object(m) => m.get("type").and_then(Value::as_str).filter(|_| m.len() == 1).map(|t| t.replace('_', " ")),
+        Value::Object(m) => m.get("type").and_then(Value::as_str).filter(|_| m.len() == 1).map(choice_words),
         _ => None,
     }
+}
+
+/// A choice as the panels show it: a turbulence model by its own name ("k-ω SST"), others by the words the file has.
+fn choice_words(id: &str) -> String {
+    use fluidcraft_case::setup::{Turbulence, WallTreatment};
+    let turbulence = Turbulence::ALL.iter().find(|t| t.id() == id).map(|t| t.label());
+    turbulence.or_else(|| WallTreatment::ALL.iter().find(|t| t.id() == id).map(|t| t.label())).map_or_else(|| id.replace('_', " "), str::to_string)
 }
 
 #[cfg(test)]
@@ -923,6 +1005,24 @@ mod tests {
         assert_eq!(after(&[]), [""; 0]);
         let both = after(&[("case.level", json!({"level": "draft"})), ("case.set", json!({"speed": 25.0, "fluid": "sea_water"}))]);
         assert_eq!(both, ["Speed 20 → 25 m/s", "Fluid Air → Sea water", "Fidelity Standard → Draft"]);
+    }
+
+    /// A cell size of your own is told beside the fidelity that the rest of the mesh has.
+    #[test]
+    fn a_cell_size_of_your_own_is_told_beside_the_fidelity() {
+        let by = |level: &str, walls: Option<&str>| {
+            let mut s = tunnel();
+            ok(&mut s, "case.level", json!({"level": level}));
+            if let Some(size) = walls {
+                ok(&mut s, "value.set", json!({"node": "meshes/Automated mesh", "field": "surface_size", "value": size}));
+            }
+            s.case.clone()
+        };
+        let told = |a: &Case, b: &Case| told_of(a, b, Shape::Same);
+        assert_eq!(told(&by("draft", Some("1 mm")), &by("final", Some("1 mm"))), ["Fidelity Draft → Final"]);
+        let back = "Surface size of mesh \"Automated mesh\" 0.001 m → automatic";
+        assert_eq!(told(&by("draft", Some("1 mm")), &by("final", None)), ["Fidelity Draft → Final", back]);
+        assert_eq!(told(&by("draft", Some("1 mm")), &by("draft", None)), [back]);
     }
 
     /// The numbers are in the units the person prefers, as in the fields they were typed in.
@@ -1114,6 +1214,52 @@ mod tests {
         let (steady, gusty) = (with(Value::Null), with(json!({})));
         assert_eq!(told_of(&steady, &gusty, Shape::Same), ["Wind gusts of boundary \"Inlet\" switched on"]);
         assert_eq!(told_of(&gusty, &steady, Shape::Same), ["Wind gusts of boundary \"Inlet\" switched off"]);
+    }
+
+    /// The heat of a solid is in watts, or in watts for each m³, and without a unit where it went from one to the other.
+    #[test]
+    fn the_heat_of_a_solid_has_its_unit() {
+        let mut s = tunnel();
+        ok(&mut s, "energy.set", json!({"physics": "Fluid", "energy": {"initial_temperature": 293.15}}));
+        let mut heat = |id: &str, kind: &str, value: f64| {
+            let heat = json!({"type": kind, "value": value});
+            let p = match id {
+                "solid.add" => json!({"solid": {"name": "Chip", "shape": {"type": "part", "part": "bracket"}, "material": "Copper", "heat_source": heat}}),
+                _ => json!({"name": "Chip", "heat_source": heat}),
+            };
+            ok(&mut s, id, p);
+            s.case.clone()
+        };
+        let (five, eight) = (heat("solid.add", "total", 5.0), heat("solid.heat_source", "total", 8.0));
+        let (each, more) = (heat("solid.heat_source", "per_volume", 8.0), heat("solid.heat_source", "per_volume", 9e6));
+        assert_eq!(told_of(&five, &eight, Shape::Same), ["Heat source of solid \"Chip\" 5 → 8 W"]);
+        assert_eq!(told_of(&each, &more, Shape::Same), ["Heat source of solid \"Chip\" 8 → 9e6 W/m³"]);
+        assert_eq!(told_of(&five, &each, Shape::Same), ["Heat source type of solid \"Chip\" total → per volume", "Heat source of solid \"Chip\" 5 → 8"]);
+        // one of its material's numbers is told by its name, in its own unit
+        ok(&mut s, "parameter.add", json!({"name": "k", "value": "300 W/(m·K)"}));
+        let copper = s.case.clone();
+        ok(&mut s, "value.bind", json!({"node": "solids/Chip", "field": "properties.value.conductivity", "expression": "${k}"}));
+        assert_eq!(told_of(&copper, &s.case, Shape::Same), ["Conductivity of solid \"Chip\" 401 → 300 W/(m·K)"]);
+        // a wall's heat is called what it is there
+        let mut s = tunnel();
+        ok(&mut s, "energy.set", json!({"physics": "Fluid", "energy": {"initial_temperature": 293.15}}));
+        let mut wall = |heat: Value| {
+            ok(&mut s, "boundary.thermal", json!({"region": "Tunnel", "name": "Part surface", "thermal": heat}));
+            s.case.clone()
+        };
+        let (warm, warmer) = (wall(json!({"type": "temperature", "value": 300.0})), wall(json!({"type": "temperature", "value": 320.0})));
+        let (weak, strong) = (wall(json!({"type": "heat_flux", "value": 500.0})), wall(json!({"type": "heat_flux", "value": 800.0})));
+        assert_eq!(told_of(&warm, &warmer, Shape::Same), ["Temperature of boundary \"Part surface\" 300 → 320 K"]);
+        assert_eq!(told_of(&weak, &strong, Shape::Same), ["Heat flux of boundary \"Part surface\" 500 → 800 W/m²"]);
+        // how much the air grows with its temperature is by the kelvin
+        let mut grows = |by: f64| {
+            let mut air = serde_json::to_value(s.case.setup.material("Air").unwrap()).unwrap();
+            air["thermal"]["expansion"] = json!(by);
+            ok(&mut s, "material.set", json!({"material": air}));
+            s.case.clone()
+        };
+        let told = told_of(&grows(0.003), &grows(0.004), Shape::Same);
+        assert!(matches!(told.as_slice(), [one] if one.contains("xpansion of ") && one.ends_with(" 0.003 → 0.004 1/K")), "{told:?}");
     }
 
     /// How the lattice Boltzmann solver starts is told where that solver runs, a share of the wind in per cent.

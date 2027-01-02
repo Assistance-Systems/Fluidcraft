@@ -13,6 +13,7 @@ use crate::solver::Collision;
 use crate::tunnel::{Sample, TunnelOpts};
 pub use fluidcraft_case::issue::{Fix, Issue as CaseIssue, NodePath, Severity};
 use fluidcraft_case::left_out::Runner;
+use fluidcraft_case::units::In;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::borrow::Cow;
@@ -400,6 +401,22 @@ impl Case {
         })
     }
 
+    /// The solver in words, with what the case's physics makes of it: "Finite volume, transient, LES". The method alone
+    /// ([`SolverMethod::describe`]) names RANS models only, and keeps the last one it had when the physics takes another kind.
+    pub fn solver_in_words(&self) -> String {
+        let s = &self.setup;
+        let physics = s.regions.get(0).and_then(|r| s.physics.by_name(&r.physics)).or(s.physics.get(0));
+        let words = match (&self.solver.method, physics) {
+            (SolverMethod::FvRans { time, .. }, Some(p)) => finite_volume_words(*time, p.turbulence),
+            (method, _) => method.describe(),
+        };
+        match self.runner() {
+            Some(Runner::FreeSurface) => format!("{words}, free surface (VOF)"),
+            Some(Runner::TwoFluid) => format!("{words}, two fluids (Eulerian)"),
+            _ => words,
+        }
+    }
+
     /// Settings of the solver that the run leaves out: numerics and a pressure solver you set before the case went to
     /// another solver, and the limits of the inner iterations where the solver takes a number of its own.
     fn solver_settings_left_out(&self) -> Vec<CaseIssue> {
@@ -681,6 +698,18 @@ impl RansModel {
     }
 }
 
+/// The pressure-based finite-volume solver in words: "Finite volume RANS, steady, k-ω SST", "Finite volume, transient, LES".
+fn finite_volume_words(time: TimeScheme, t: fluidcraft_case::setup::Turbulence) -> String {
+    use fluidcraft_case::setup::Turbulence;
+    let time = if time == TimeScheme::Steady { "steady" } else { "transient" };
+    let model = match t {
+        Turbulence::Laminar => "laminar",
+        Turbulence::Inviscid => "inviscid",
+        t => t.label(),
+    };
+    format!("Finite volume{}, {time}, {model}", if t.is_rans() { " RANS" } else { "" })
+}
+
 /// The pressure-based finite-volume solver as `solver.set` takes it, without a turbulence model: the case's own then
 /// stays, or FluidCraft picks one.
 fn finite_volume(time: TimeScheme) -> serde_json::Value {
@@ -692,11 +721,7 @@ impl SolverMethod {
         match self {
             SolverMethod::Lbm { collision: Collision::Trt, .. } => "Lattice Boltzmann, TRT (D3Q19)".into(),
             SolverMethod::Lbm { collision: Collision::Cumulant, .. } => "Lattice Boltzmann, cumulant (D3Q27)".into(),
-            SolverMethod::FvRans { time, turbulence } => format!(
-                "Finite volume RANS, {}, {}",
-                if *time == TimeScheme::Steady { "steady" } else { "transient" },
-                if *turbulence == RansModel::Laminar { "laminar" } else { turbulence.label() }
-            ),
+            SolverMethod::FvRans { time, turbulence } => finite_volume_words(*time, turbulence.turbulence()),
             SolverMethod::FvDensity { flux, time } => format!("Finite volume, density-based (compressible), {}, {} flux", if *time == TimeScheme::Steady { "steady" } else { "transient" }, flux.label()),
         }
     }
@@ -704,6 +729,15 @@ impl SolverMethod {
     /// Whether this build can run the method.
     pub fn runnable(&self) -> bool {
         matches!(self, SolverMethod::Lbm { .. } | SolverMethod::FvRans { .. } | SolverMethod::FvDensity { .. })
+    }
+
+    /// The method as the case file names it, and the file of a run: "lbm", "fv_rans" or "fv_density".
+    pub fn name(&self) -> &'static str {
+        match self {
+            SolverMethod::Lbm { .. } => "lbm",
+            SolverMethod::FvRans { .. } => "fv_rans",
+            SolverMethod::FvDensity { .. } => "fv_density",
+        }
     }
 
     /// A finite-volume method (pressure-based or density-based), on a polyhedral mesh.
@@ -1381,7 +1415,7 @@ impl Case {
         let all_count = p.turbulence == fluidcraft_case::setup::Turbulence::Les;
         let free = kept("free_cell_size").filter(|_| !all_count);
         let h = free.or_else(|| kept("min_volume").map(f64::cbrt)).filter(|h| *h > 0.0 && h.is_finite())?;
-        let speed = self.setup.inflow_speed(region).unwrap_or(self.tunnel.speed);
+        let speed = self.inflow_speed().unwrap_or(self.tunnel.speed);
         let co = speed * dt / h;
         let limit = if p.turbulence.is_scale_resolving() { 1.0 } else { 5.0 };
         if co.is_nan() || co <= limit {
@@ -1390,12 +1424,12 @@ impl Case {
         let node = NodePath::new(&["physics", &p.name]);
         let (smallest, for_one) = (if dt < 1.0 { format!("{} ms", two_digits(dt * 1e3)) } else { format!("{} s", two_digits(dt)) }, two_digits(h / speed));
         let message = format!(
-            "a time step of {smallest} gives a Courant number of about {} on the smallest cells of mesh \"{}\"{} ({} m across, flow of {} m/s): the solution may be inaccurate or diverge",
+            "a time step of {smallest} gives a Courant number of about {} on the smallest cells of mesh \"{}\"{} ({} across, flow of {}): the solution may be inaccurate or diverge",
             two_digits(co),
             m.name,
             if free.is_some() { " away from walls" } else { "" },
-            two_digits(h),
-            two_digits(speed)
+            In(two_digits(h), "m"),
+            In(two_digits(speed), "m/s")
         );
         Some(
             CaseIssue::warning(node.clone(), message)
@@ -2858,6 +2892,10 @@ pub struct Case {
     /// brought in step: when it is another now, the criterion on it follows.
     #[doc(hidden)]
     pub answer_synced: crate::model::Memo<String>,
+    /// What the case's own reports were chosen by when they were last brought in step with its flow
+    /// ([`Case::fit_reports`]).
+    #[doc(hidden)]
+    pub reports_synced: crate::model::Memo<crate::model::ReportsFor>,
     /// The directions of the standard force reports ([`Case::standard_directions`]) when the setup was last
     /// brought in step: when they are others now, the flow of a 2D case was turned, and the reports follow.
     #[doc(hidden)]
@@ -3008,6 +3046,7 @@ impl Case {
             template_inputs: crate::model::template_inputs(&o),
             inlet_synced: crate::model::Memo(Some(o.speed)),
             answer_synced: crate::model::Memo(Some("Drag coefficient".into())),
+            reports_synced: crate::model::Memo(Some(crate::model::ReportsFor::default())),
             directions_synced: Default::default(),
             tunnel: o,
             accepted: vec![],
@@ -3105,8 +3144,17 @@ impl Case {
 
     /// The report that tells most of the flow itself: the drag coefficient (a force coefficient along
     /// +X), else the first force coefficient; with the fluid inside the parts the first pressure
-    /// drop, or the first moment in a tank that nothing flows through.
+    /// drop, or the first moment in a tank that nothing flows through. Where a pressure drives the flow
+    /// ([`Case::flow_by_pressure`]) it is how much flows.
     pub fn flow_report(&self) -> Option<&Report> {
+        if self.flow_by_pressure().is_some() {
+            use crate::reports::SurfaceStat::{MassFlow, VolumeFlow};
+            let out = self.outlets();
+            let all_of_it = |parts: &[String]| parts.len() == out.len() && out.iter().all(|o| parts.contains(o));
+            if let Some(r) = self.reports.iter().find(|r| matches!(&r.kind, ReportKind::Surface { statistic: MassFlow | VolumeFlow, parts, .. } if all_of_it(parts))) {
+                return Some(r);
+            }
+        }
         if self.fluid_inside() {
             let drop = self.reports.iter().find(|r| matches!(r.kind, ReportKind::PressureDrop { .. }) && self.has_its_sides(r));
             let moment = |r: &&Report| matches!(r.kind, ReportKind::Moment { .. } | ReportKind::MomentCoefficient { .. });
@@ -3116,6 +3164,16 @@ impl Case {
         }
         let along = |r: &&Report| matches!(r.kind, ReportKind::ForceCoefficient { direction, .. } if direction[0] > 0.9);
         self.reports.iter().find(along).or_else(|| self.reports.iter().find(|r| matches!(r.kind, ReportKind::ForceCoefficient { .. })))
+    }
+
+    /// The report of how warm the fluid inside the parts is where it leaves: the average of its temperature over what flows
+    /// out through one of the outlets, or more.
+    pub fn outlet_temperature(&self) -> Option<&Report> {
+        let outlets = self.fluid_inside().then(|| self.outlets())?;
+        let there = |parts: &[String]| !parts.is_empty() && parts.iter().all(|p| outlets.contains(p));
+        self.reports.iter().find(
+            |r| matches!(&r.kind, ReportKind::Surface { statistic: crate::reports::SurfaceStat::MassFlowAverage, field, parts, .. } if field.name == "Temperature" && there(parts)),
+        )
     }
 
     /// The reports of how warm the solids are, each with whether one of its solids makes heat: for a
@@ -3565,11 +3623,14 @@ impl Case {
                 for (b, why, blocks) in crate::model::lbm_boundary_problems(r) {
                     let node = NodePath::new(&["regions", &r.name, &b]);
                     let i = if blocks { CaseIssue::error(node, why) } else { CaseIssue::warning(node, why) };
-                    v.push(
-                        i.rule("lbm.boundary_unsupported")
-                            .fix("Use the finite-volume solver", "solver.set", json!({ "method": fv }))
-                            .hint("Or change the boundary's type: right-click it, then Type."),
-                    );
+                    let i = i.rule("lbm.boundary_unsupported");
+                    // (a side in still air, as the finite volumes have it: an outlet does as much here)
+                    let still = |x: &fluidcraft_case::setup::Boundary| x.kind.draws_from_rest() && x.surfaces.iter().all(|s| s.starts_with("domain/"));
+                    v.push(if r.boundaries.by_name(&b).is_some_and(still) {
+                        i.fix("Make it a pressure outlet", "boundary.type", json!({ "region": r.name, "name": b, "type": "outlet" })).hint("Or use the finite-volume solver again.")
+                    } else {
+                        i.fix("Use the finite-volume solver", "solver.set", json!({ "method": fv })).hint("Or change the boundary's type: right-click it, then Type.")
+                    });
                 }
             }
         }
@@ -3602,8 +3663,9 @@ impl Case {
             };
             v.push(CaseIssue::warning(stopping.clone(), what).rule("stopping.no_limit").fix(format!("Also {after}"), "stopping.add", json!({ "criterion": limit })));
         }
-        // criteria this kind of run does not check
-        for c in self.stopping.iter().filter(|c| c.enabled) {
+        // criteria this kind of run does not check, but for the one that every case has from its start
+        let from_the_start = StopKind::FlowThroughs { passes: TunnelOpts::default().flow_throughs };
+        for c in self.stopping.iter().filter(|c| c.enabled && c.kind != from_the_start) {
             if let Some(why) = c.kind.not_applicable(run) {
                 v.push(
                     CaseIssue::info(node_path(Kind::Stop, &c.name), format!("\"{}\" ({}) does not apply to {}, which ignore it: {why}", c.name, c.kind.describe(), run.runs()))
@@ -5033,6 +5095,7 @@ impl Case {
             if matches!(c.solver.method, SolverMethod::Lbm { .. }) {
                 c.material_follows_tunnel();
             }
+            c.setup.fill_in_turbulence();
         }
         // a fluid inside the parts: the setup was made from their openings, so the ones it names
         // are no news, and a boundary deleted since stays away
@@ -5043,6 +5106,7 @@ impl Case {
         // the inlet as it was saved: no change of yours
         c.inlet_synced = crate::model::Memo(c.main_inlet_speed());
         c.answer_synced = crate::model::Memo(c.headline_report().map(|r| r.name.clone()));
+        c.reports_synced = crate::model::Memo(Some(c.reports_for()));
         c.directions_synced = crate::model::Memo(Some(c.standard_directions()));
         c.accepted = f.accepted;
         c.parameters = f.parameters;
@@ -5104,7 +5168,23 @@ impl Case {
                     continue;
                 }
                 if b.thin_wall.is_some() && (b.tables.temperature.is_some() || b.tables.temperature_profile.is_some()) {
-                    v.push(CaseIssue::warning(node.clone(), format!("boundary \"{}\": a temperature behind a thin wall does not follow its table: the run uses the temperature set ({} K)", b.name, match b.thermal { Some(fluidcraft_case::setup::ThermalBc::Temperature { value }) => value, _ => 0.0 })).rule("boundary.table_thin_wall"));
+                    v.push(
+                        CaseIssue::warning(
+                            node.clone(),
+                            format!(
+                                "boundary \"{}\": a temperature behind a thin wall does not follow its table: the run uses the temperature set ({})",
+                                b.name,
+                                In(
+                                    match b.thermal {
+                                        Some(fluidcraft_case::setup::ThermalBc::Temperature { value }) => value,
+                                        _ => 0.0,
+                                    },
+                                    "K"
+                                )
+                            ),
+                        )
+                        .rule("boundary.table_thin_wall"),
+                    );
                 }
                 for (what, t) in [("speed", baked.tables.speed.as_ref()), ("temperature", baked.tables.temperature.as_ref())] {
                     let Some(t) = t else { continue };
@@ -5460,7 +5540,8 @@ impl Edit {
 }
 
 impl Case {
-    fn index_of(&self, kind: Kind, name: &str) -> Result<usize, String> {
+    /// Where the object is in its list, or that there is none.
+    pub fn index_of(&self, kind: Kind, name: &str) -> Result<usize, String> {
         let i = match kind {
             Kind::Mesh => self.meshes.find(name),
             Kind::Stop => self.stopping.find(name),
@@ -5472,7 +5553,7 @@ impl Case {
             Kind::Parameter => self.parameters.find(name),
             Kind::Table => self.tables.find(name),
         };
-        i.ok_or_else(|| format!("no {kind:?} named \"{name}\"").to_lowercase())
+        i.ok_or_else(|| format!("no {} named \"{name}\"", kind_word(kind)))
     }
 
     fn touched(&self, kind: Kind, index: usize) -> Touched {
@@ -5712,7 +5793,7 @@ impl Case {
                 self.sync_solver_from_physics();
                 // a steady run stops at its residuals and maximum steps, a transient one in time
                 self.adapt_criteria(kind_before, steady);
-                Touched { kind: None, index: 0, name: self.solver.method.describe() }
+                Touched { kind: None, index: 0, name: self.solver_in_words() }
             }
             Edit::UseMesh { mesh } => {
                 let i = self.index_of(Kind::Mesh, &mesh)?;
@@ -6434,8 +6515,8 @@ mod tests {
 
     /// Switching to a steady finite-volume solver brings its residual limit and maximum steps,
     /// as STAR-CCM+ brings its automatic criteria; switching back takes them away unless you
-    /// changed them. The check says which criteria a steady run does not use, and that a steady
-    /// run with no limit stops at the safety limit.
+    /// changed them. The check says which criteria that you set a steady run does not use, and that
+    /// a steady run with no limit stops at the safety limit.
     #[test]
     fn steady_runs_get_their_criteria() {
         let mut c = Case::default();
@@ -6446,8 +6527,12 @@ mod tests {
         assert_eq!(names(&c), ["Flow-throughs", "Residual limit", "Maximum steps"]);
         assert_eq!(c.stopping.get(1).unwrap().kind, StopKind::Residual { equations: vec![], below: 1e-5 });
         assert_eq!(c.stopping.get(2).unwrap().kind, StopKind::Steps { steps: 2000 });
-        // the flow-throughs do not apply: an info with a fix, no warning that nothing limits
-        let i = c.issues();
+        // the flow-throughs do not apply: no word of those every case has from its start; others are told as a tip with a
+        // fix, and nothing warns that no criterion limits the run
+        assert!(!c.issues().iter().any(|i| i.rule.starts_with("stopping.")), "{:?}", c.issues());
+        let mut five = c.clone();
+        five.stopping.0[0].kind = StopKind::FlowThroughs { passes: 5.0 };
+        let i = five.issues();
         let unused = i.iter().find(|i| i.rule == "stopping.not_applicable").expect("flow-throughs unused");
         assert_eq!((unused.node.0.as_str(), unused.severity), ("stopping/Flow-throughs", Severity::Info));
         assert!(!i.iter().any(|i| i.rule == "stopping.no_limit"), "{i:?}");
@@ -6707,9 +6792,9 @@ mod tests {
         // and switching back to LBM clears everything
         c.apply(Edit::SetSolver { method: SolverMethod::FvRans { time: TimeScheme::Steady, turbulence: RansModel::KOmegaSst } }).unwrap();
         c.apply(Edit::UseMesh { mesh: "Lattice".into() }).unwrap();
-        // (a steady run does not use the tunnel's flow-throughs: a tip, not a problem)
+        // (a steady run does not use the tunnel's flow-throughs, which is no problem)
         let problems = |c: &Case| c.issues().into_iter().filter(|i| i.severity != Severity::Info).collect::<Vec<_>>();
-        assert!(c.issues().iter().all(|i| i.severity == Severity::Info && i.rule == "stopping.not_applicable" || i.is_error()));
+        assert!(c.issues().iter().all(|i| i.is_error()));
         let i = problems(&c);
         assert!(i.iter().all(|i| i.is_error()));
         assert_eq!(i[0].node.0, "meshes/Lattice");

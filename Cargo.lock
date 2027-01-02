@@ -904,6 +904,7 @@ dependencies = [
  "fluidcraft-particles",
  "fluidcraft-post",
  "fluidcraft-report",
+ "fluidcraft-waves",
  "getrandom",
  "png",
  "rayon",

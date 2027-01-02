@@ -6,6 +6,7 @@
 
 use crate::{Facts, SolverKind};
 use fluidcraft_case::setup::{Domain, DomainUnit, Time, Turbulence, AXIS_SIDES};
+use fluidcraft_case::units::written;
 use fluidcraft_case::{Issue, NodePath};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -195,11 +196,11 @@ fn room(f: &Facts, v: &mut Vec<Issue>) {
         }
     }
     let (Some((p, r, i, have)), Some(sides)) = (worst, around) else { return };
-    let (side, size) = (AXIS_SIDES[i], short(r.size));
+    let (side, size) = (AXIS_SIDES[i], written(r.size, "m", short));
     let mut text = if i == r.inlet {
-        format!("the plants of zone \"{}\" stand {} m from the inlet ({side}), {} times their size of {size} m: the inlet holds the wind straight there, so more of it blows through them than would in the open", p.zone, short(r.to[i]), short(have))
+        format!("the plants of zone \"{}\" stand {} from the inlet ({side}), {} times their size of {size}: the inlet holds the wind straight there, so more of it blows through them than would in the open", p.zone, written(r.to[i], "m", short), short(have))
     } else {
-        format!("the plants of zone \"{}\" stand {} m from the {side} side of the domain, {} times their size of {size} m: the wind that turns aside for them is squeezed there, so more of it blows through them than would in the open", p.zone, short(r.to[i]), short(have))
+        format!("the plants of zone \"{}\" stand {} from the {side} side of the domain, {} times their size of {size}: the wind that turns aside for them is squeezed there, so more of it blows through them than would in the open", p.zone, written(r.to[i], "m", short), short(have))
     };
     if zones > 1 {
         text += &format!("; {} more {} too little room", zones - 1, if zones == 2 { "zone has" } else { "zones have" });
@@ -221,10 +222,10 @@ fn cells_across(p: &VegetationFacts, lattice: bool, v: &mut Vec<Issue>) {
         return;
     }
     let text = format!(
-        "zone \"{}\" is {} m across at its narrowest, {n:.1} cells of {} m: the plants keep all of their leaves, but the wind behind them comes out right only with about {MIN_CELLS_ACROSS:.0} cells across",
+        "zone \"{}\" is {} across at its narrowest, {n:.1} cells of {}: the plants keep all of their leaves, but the wind behind them comes out right only with about {MIN_CELLS_ACROSS:.0} cells across",
         p.zone,
-        short(p.across),
-        short(cell)
+        written(p.across, "m", short),
+        written(cell, "m", short)
     );
     // a row of plants thinner than two cells is no more than a rough windbreak
     let issue = if n < 2.0 { Issue::warning(node(p), text) } else { Issue::info(node(p), text) }.rule("bp.vegetation.cells_across");
@@ -235,7 +236,7 @@ fn cells_across(p: &VegetationFacts, lattice: bool, v: &mut Vec<Issue>) {
     }
     let mut z = p.zone_json.clone();
     z["refine"] = json!({"size": p.across / MIN_CELLS_ACROSS});
-    v.push(issue.fix(format!("Refine the mesh to {} m in it", short(p.across / MIN_CELLS_ACROSS)), "zone.set", json!({"region": p.region, "zone": z})));
+    v.push(issue.fix(format!("Refine the mesh to {} in it", written(p.across / MIN_CELLS_ACROSS, "m", short)), "zone.set", json!({"region": p.region, "zone": z})));
 }
 
 /// A model without the terms for the turbulence plants make. A large-eddy simulation makes the
@@ -283,11 +284,11 @@ fn leaves(p: &VegetationFacts, v: &mut Vec<Issue>) {
         Issue::info(
             node(p),
             format!(
-                "zone \"{}\" holds {:.0} m² of leaves over each square metre of ground ({} m²/m³ over {} m of height), more than forests and trees carry (about 2 to 10): divide the plant's leaf area index by the height of its crown to get the leaf area density",
+                "zone \"{}\" holds {:.0} m² of leaves over each square metre of ground ({} m²/m³ over {} of height), more than forests and trees carry (about 2 to 10): divide the plant's leaf area index by the height of its crown to get the leaf area density",
                 p.zone,
                 p.leaf_area_index,
                 short(p.density),
-                short(p.height)
+                written(p.height, "m", short)
             ),
         )
         .rule("bp.vegetation.leaf_area")

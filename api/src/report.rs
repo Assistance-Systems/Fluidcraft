@@ -13,8 +13,10 @@ use fluidcraft::case::{Case, Logic, RefArea, ReportContext, ReportKind, RunKind,
 use fluidcraft::preflight::{level_of, Level};
 use fluidcraft::reports::Window;
 use fluidcraft::tunnel::{bytes_per_cell, collision_name, grids_of, lattice_speed, layout, level_cells, memory_of, InitMode, Sample, TunnelOpts, U_LAT};
+use fluidcraft_case::boundary_values::BoundaryValues;
 use fluidcraft_case::results::PanelRecord;
 use fluidcraft_case::solver::EnergySpot;
+use fluidcraft_case::units::{point, written, In};
 use fluidcraft_motion::panels::{Panel, PanelHistory};
 use fluidcraft_report::sections::PanelSection;
 use fluidcraft_report::goals::{ConvergenceRule, GoalStats};
@@ -52,6 +54,10 @@ pub struct RunData<'a> {
     pub summary: &'a str,
     /// Where the flow it ended with is wrong, when the solver found that it is.
     pub energy_spot: Option<&'a EnergySpot>,
+    /// The files of its parts hold other shapes now than those it had.
+    pub other_parts: bool,
+    /// Another version of FluidCraft made it, whose rules for automatic values can have been others.
+    pub other_version: bool,
 }
 
 /// A run read back from its folder (`<output>/runs/<NNN>/`, see [`fluidcraft_case::results`]):
@@ -71,6 +77,8 @@ pub struct StoredRun {
     pub residuals: Vec<crate::run::ResidualRow>,
     /// What its values of the reports on derived parts and of field functions are of.
     recorder: Recorder,
+    /// The file with what the flow it ended with had on its boundaries, when it kept that.
+    boundaries: Option<std::path::PathBuf>,
     /// How often its values have become others since it was read ([`StoredRun::follow`],
     /// [`StoredRun::give`]).
     pub given: usize,
@@ -149,7 +157,8 @@ impl StoredRun {
         let read = case.residual_normalisation();
         let residuals = fluidcraft_case::results::read_residuals(dir).map(|v| v.iter().map(|l| crate::run::ResidualRow::of_line(l, read)).collect()).unwrap_or_default();
         let recorder = Recorder::stored(&case, taken);
-        Ok(StoredRun { dir: dir.to_path_buf(), manifest, case, samples, ctx, panels: None, residuals, recorder, given: 0 })
+        let boundaries = manifest.post_file(None).map(|p| BoundaryValues::beside(&dir.join(&p.file))).filter(|f| f.is_file());
+        Ok(StoredRun { dir: dir.to_path_buf(), manifest, case, samples, ctx, panels: None, residuals, recorder, boundaries, given: 0 })
     }
 
     /// Read its values as the reports of `case` ask for them, the case it is a run of as that is
@@ -160,12 +169,13 @@ impl StoredRun {
         self.given += usize::from(self.recorder.take(&case, &case.reports_with_parameters(), &mut self.samples));
     }
 
-    /// What the reports of `case` ask for that the run has no value of at its end, where the fields it
-    /// saved then can give it, and the file of those.
+    /// What the reports of `case` ask for that the run has no value of at its end, where what it saved
+    /// then can give it, and the file of its fields.
     pub fn lacking(&self, case: &Case) -> Option<(Lacking, std::path::PathBuf)> {
         let last = self.samples.last()?;
         let saved = self.manifest.post_file(None).filter(|p| p.step >= last.step as u64)?;
-        Some((self.recorder.lacking(&case.as_run(&self.case).reports_with_parameters(), last)?, self.dir.join(&saved.file)))
+        let reports = case.as_run(&self.case).reports_with_parameters();
+        Some((self.recorder.lacking(&reports, last, self.boundaries.as_ref())?, self.dir.join(&saved.file)))
     }
 
     /// Give its last sample the values that were lacking.
@@ -222,6 +232,8 @@ impl StoredRun {
             residuals: &self.residuals,
             summary: &m.summary,
             energy_spot: m.energy_spot.as_ref(),
+            other_parts: crate::runs::parts_changed_since(&self.case, m.shape.as_deref()),
+            other_version: m.fluidcraft_version != env!("CARGO_PKG_VERSION"),
         }
     }
 
@@ -282,30 +294,38 @@ pub fn settings(case: &Case, part_size: Option<[f64; 3]>, nb: bool) -> Vec<Setti
     let (phys, mesh, solver, run) = if nb { ("Fysikk", "Mesh", "Løser", "Kjøring") } else { ("Physics", "Mesh", "Solver", "Run") };
     let (speed, speed_unit) = shown(o.speed, "m/s");
     let mut v = vec![Setting::new(phys, if nb { "Innløpshastighet" } else { "Inlet speed" }, num(speed), speed_unit, src_of(o.speed, d.speed))];
-    // the fluid is the setup's material: the library's as it is (the default), else yours
-    match case.tunnel_material() {
-        Some(m) => {
-            let src = if fluidcraft_case::setup::material(&m.name).is_some_and(|l| l.density == m.density && l.viscosity == m.viscosity) { source::default() } else { Source::User };
+    // the fluids are the setup's materials: the library's as they are (the default), else yours
+    let fluids = crate::described::materials(case);
+    for m in &fluids {
+        let of = |name: &str| if fluids.len() > 1 { format!("{name}, {}", m.name) } else { name.to_string() };
+        let src = if fluidcraft_case::setup::material(&m.name).is_some_and(|l| l.density == m.density && l.viscosity == m.viscosity) { source::default() } else { Source::User };
+        if fluids.len() == 1 {
             v.push(Setting::new(phys, if nb { "Fluid (materiale)" } else { "Fluid (material)" }, m.name.clone(), "", src.clone()));
-            v.push(Setting::new(phys, if nb { "Tetthet" } else { "Density" }, num(m.density), "kg/m³", src.clone()));
-            v.push(Setting::new(phys, if nb { "Dynamisk viskositet" } else { "Dynamic viscosity" }, num(m.viscosity), "Pa·s", src.clone()));
-            v.push(Setting::new(phys, if nb { "Kinematisk viskositet" } else { "Kinematic viscosity" }, num(m.nu()), "m²/s", src));
         }
-        None => {
-            v.push(Setting::new(phys, if nb { "Kinematisk viskositet" } else { "Kinematic viscosity" }, num(o.nu), "m²/s", src_of(o.nu, d.nu)));
-            v.push(Setting::new(phys, if nb { "Tetthet" } else { "Density" }, num(o.rho), "kg/m³", src_of(o.rho, d.rho)));
-        }
+        v.push(Setting::new(phys, &of(if nb { "Tetthet" } else { "Density" }), num(m.density), "kg/m³", src.clone()));
+        v.push(Setting::new(phys, &of(if nb { "Dynamisk viskositet" } else { "Dynamic viscosity" }), num(m.viscosity), "Pa·s", src.clone()));
+        v.push(Setting::new(phys, &of(if nb { "Kinematisk viskositet" } else { "Kinematic viscosity" }), num(m.nu()), "m²/s", src));
     }
-    v.push(Setting::new(phys, if nb { "Skala fra STL til meter" } else { "Scale from STL to metres" }, num(o.scale), "", src_of(o.scale, d.scale)));
-    let init = match o.init.mode {
-        InitMode::Rest => "rest",
-        InitMode::Freestream => "freestream",
-        InitMode::Precursor => "precursor",
-    };
-    v.push(Setting::new(run, if nb { "Startfelt" } else { "Initial field" }, init, "", src_of(o.init.mode, d.init.mode)));
-    if matches!(case.solver.method, SolverMethod::Lbm { .. }) && o.init.disturbance > 0.0 {
-        let (name, share) = (if nb { "Forstyrrelse ved start" } else { "Start disturbance" }, 100.0 * o.init.disturbance);
-        v.push(Setting::new(run, name, num(share), "%", src_of(o.init.disturbance, fluidcraft::tunnel::START_DISTURBANCE)));
+    if fluids.is_empty() {
+        v.push(Setting::new(phys, if nb { "Kinematisk viskositet" } else { "Kinematic viscosity" }, num(o.nu), "m²/s", src_of(o.nu, d.nu)));
+        v.push(Setting::new(phys, if nb { "Tetthet" } else { "Density" }, num(o.rho), "kg/m³", src_of(o.rho, d.rho)));
+    }
+    // (parts that are objects of the case each have a unit of their own)
+    if !o.stl.as_os_str().is_empty() {
+        v.push(Setting::new(phys, if nb { "Skala fra STL til meter" } else { "Scale from STL to metres" }, num(o.scale), "", src_of(o.scale, d.scale)));
+    }
+    // (the finite-volume solvers start as the physics says, which `crate::described` tells)
+    if matches!(case.solver.method, SolverMethod::Lbm { .. }) {
+        let init = match o.init.mode {
+            InitMode::Rest => "rest",
+            InitMode::Freestream => "freestream",
+            InitMode::Precursor => "precursor",
+        };
+        v.push(Setting::new(run, if nb { "Startfelt" } else { "Initial field" }, init, "", src_of(o.init.mode, d.init.mode)));
+        if o.init.disturbance > 0.0 {
+            let (name, share) = (if nb { "Forstyrrelse ved start" } else { "Start disturbance" }, 100.0 * o.init.disturbance);
+            v.push(Setting::new(run, name, num(share), "%", src_of(o.init.disturbance, fluidcraft::tunnel::START_DISTURBANCE)));
+        }
     }
     match &case.solver.method {
         SolverMethod::Lbm { collision, gpu } => {
@@ -317,13 +337,13 @@ pub fn settings(case: &Case, part_size: Option<[f64; 3]>, nb: bool) -> Vec<Setti
                 "Cells across the part's largest frontal dimension; sets the resolution."
             }));
         }
-        m => v.push(Setting::new(solver, if nb { "Metode" } else { "Method" }, m.describe(), "", Source::User)),
+        _ => v.push(Setting::new(solver, if nb { "Metode" } else { "Method" }, crate::described::solver(case, nb), "", Source::User)),
     }
     // (a criterion of another kind of run, such as the flow-throughs of a steady one, ended nothing)
     let kind = case.solver.method.run_kind();
     for c in case.stopping.iter().filter(|c| c.enabled && c.kind.applies_to(kind)) {
         let logic = if c.logic == Logic::And { " (AND)" } else { "" };
-        v.push(Setting::new(run, if nb { "Stoppkriterium" } else { "Stopping criterion" }, format!("{}{logic}", c.kind.describe_for(kind)), "", Source::User));
+        v.push(Setting::new(run, if nb { "Stoppkriterium" } else { "Stopping criterion" }, format!("{}{logic}", crate::described::stops(&c.kind, kind, nb)), "", Source::User));
     }
     let Some(size) = part_size else { return v };
     if !matches!(case.solver.method, SolverMethod::Lbm { .. }) {
@@ -371,10 +391,35 @@ pub fn settings(case: &Case, part_size: Option<[f64; 3]>, nb: bool) -> Vec<Setti
         if nb { "Gitter" } else { "Grid" },
         match (grids.len(), nb) {
             (1, _) => format!("{} × {} × {} = {} {}", dims[0], dims[1], dims[2], cells, if nb { "celler" } else { "cells" }),
-            (2, true) => format!("{} × {} × {} celler på {} m og én boks med finere celler rundt parten, {} celler til sammen", dims[0], dims[1], dims[2], num(coarsest.dx), cells),
-            (n, true) => format!("{} × {} × {} celler på {} m og {} bokser med finere celler inni hverandre rundt parten, {} celler til sammen", dims[0], dims[1], dims[2], num(coarsest.dx), n - 1, cells),
-            (2, false) => format!("{} × {} × {} cells of {} m and a box of finer cells round the part, {} cells together", dims[0], dims[1], dims[2], num(coarsest.dx), cells),
-            (n, false) => format!("{} × {} × {} cells of {} m and {} boxes of finer cells inside each other round the part, {} cells together", dims[0], dims[1], dims[2], num(coarsest.dx), n - 1, cells),
+            (2, true) => format!(
+                "{} × {} × {} celler på {} og én boks med finere celler rundt parten, {} celler til sammen",
+                dims[0],
+                dims[1],
+                dims[2],
+                written(coarsest.dx, "m", num),
+                cells
+            ),
+            (n, true) => format!(
+                "{} × {} × {} celler på {} og {} bokser med finere celler inni hverandre rundt parten, {} celler til sammen",
+                dims[0],
+                dims[1],
+                dims[2],
+                written(coarsest.dx, "m", num),
+                n - 1,
+                cells
+            ),
+            (2, false) => {
+                format!("{} × {} × {} cells of {} and a box of finer cells round the part, {} cells together", dims[0], dims[1], dims[2], written(coarsest.dx, "m", num), cells)
+            }
+            (n, false) => format!(
+                "{} × {} × {} cells of {} and {} boxes of finer cells inside each other round the part, {} cells together",
+                dims[0],
+                dims[1],
+                dims[2],
+                written(coarsest.dx, "m", num),
+                n - 1,
+                cells
+            ),
         },
         "",
         source::auto(
@@ -567,7 +612,7 @@ fn kind_definition(k: &ReportKind, section: bool, nb: bool) -> String {
         ReportKind::Probe { at, quantity, field, at_part, .. } => {
             let p = match at_part {
                 Some(part) => format!("\"{part}\""),
-                None => format!("({}, {}, {}) m", num(at[0]), num(at[1]), num(at[2])),
+                None => point(*at, "m", num),
             };
             let what = field.as_ref().map_or_else(|| quantity.label().to_lowercase(), |f| f.label().to_lowercase());
             if nb {
@@ -578,9 +623,9 @@ fn kind_definition(k: &ReportKind, section: bool, nb: bool) -> String {
         }
         ReportKind::CentreOfPressure { direction, plane, .. } => {
             if nb {
-                format!("angrepspunktet for kraften langs {} i planet {} = {}", dir(direction), plane.axis.label(), num(plane.value))
+                format!("angrepspunktet for kraften langs {} i planet {} = {}", dir(direction), plane.axis.label(), written(plane.value, "m", num))
             } else {
-                format!("centre of pressure of the force along {} on the plane {} = {}", dir(direction), plane.axis.label(), num(plane.value))
+                format!("centre of pressure of the force along {} on the plane {} = {}", dir(direction), plane.axis.label(), written(plane.value, "m", num))
             }
         }
         ReportKind::Volume { statistic, field, parts, .. } => {
@@ -589,7 +634,7 @@ fn kind_definition(k: &ReportKind, section: bool, nb: bool) -> String {
         }
         ReportKind::System { quantity } => format!("{} {}", if nb { "kjøringens" } else { "the run's" }, word(quantity.label())),
         ReportKind::Moment { axis, about } => {
-            let p = format!("({}, {}, {}) m", num(about[0]), num(about[1]), num(about[2]));
+            let p = point(*about, "m", num);
             if nb {
                 format!("moment om {} gjennom {p}", dir(axis))
             } else {
@@ -597,10 +642,10 @@ fn kind_definition(k: &ReportKind, section: bool, nb: bool) -> String {
             }
         }
         ReportKind::MomentCoefficient { axis, about, reference_area, reference_length, reference_speed, reference_density } => {
-            let p = format!("({}, {}, {}) m", num(about[0]), num(about[1]), num(about[2]));
+            let p = point(*about, "m", num);
             let a = area(reference_area);
             let l = match (reference_length, section, nb) {
-                (Some(l), ..) => format!("L = {} m", num(*l)),
+                (Some(l), ..) => format!("L = {}", written(*l, "m", num)),
                 (None, true, true) => "L = korden".into(),
                 (None, true, false) => "L = the chord".into(),
                 (None, false, true) => "L = referanselengde".into(),
@@ -663,42 +708,19 @@ fn kind_definition(k: &ReportKind, section: bool, nb: bool) -> String {
 pub fn build(i: Inputs) -> Report {
     let nb = i.lang == Lang::Nb;
     let c = i.case;
-    let o = c.tunnel_opts();
-    let case_text = c.to_toml().unwrap_or_default();
-    let part_bytes = (!o.stl.as_os_str().is_empty()).then(|| std::fs::read(&o.stl).ok()).flatten();
-    let mut stamp = Stamp::new(env!("CARGO_PKG_VERSION"), &case_text, part_bytes.as_deref());
-    stamp.case_file = i.case_path.map(page_path);
-    stamp.part_file = (!o.stl.as_os_str().is_empty()).then(|| page_path(&o.stl));
-
-    let part_name = o.stl.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+    let stamp = stamp(c, i.case_path);
+    // the case by the name of its file, as the report on a study of it has it, or by that of its part
+    let called = i.case_path.and_then(case_name).or_else(|| crate::described::names_of_parts(c).into_iter().next());
     let title = i.title.clone().unwrap_or_else(|| {
         let base = if nb { "Simuleringsrapport" } else { "Simulation report" };
-        if part_name.is_empty() {
-            base.into()
-        } else {
-            format!("{base}: {part_name}")
-        }
+        called.map_or_else(|| base.into(), |name| format!("{base}: {name}"))
     });
 
-    let mut summary = vec![];
-    if !part_name.is_empty() {
-        summary.push(("Part".to_string(), part_name.clone()));
-    }
-    // the setup's material, by name, with its values
-    let fluid = match c.tunnel_material() {
-        Some(m) => format!("{} (ρ = {} kg/m³, μ = {} Pa·s)", m.name, num(m.density), num(m.viscosity)),
-        None => format!("ν = {} m²/s, ρ = {} kg/m³", num(o.nu), num(o.rho)),
-    };
-    summary.push(("Fluid".into(), fluid));
-    summary.push((if nb { "Innløpshastighet" } else { "Inlet speed" }.into(), preferred(o.speed, "m/s")));
-    summary.push((if nb { "Løser" } else { "Solver" }.into(), c.solver.method.describe()));
-    if let Some(m) = c.active_mesh() {
-        let kind = m.kind.describe();
-        summary.push(("Mesh".into(), if kind.starts_with(&m.name) { kind.into() } else { format!("{} ({kind})", m.name) }));
-    }
-    if let Some(l) = level_of(c) {
-        summary.push((if nb { "Nøyaktighet (fidelity)" } else { "Fidelity" }.into(), l.label().into()));
-    }
+    // (parts that were changed since the run are not the ones it had)
+    let (other_parts, other_version) = i.run.as_ref().map_or((false, false), |r| (r.other_parts, r.other_version));
+    let parts = (!other_parts).then(|| crate::session::case_part_geometry(c)).flatten();
+    let cells = i.run.as_ref().and_then(|r| crate::fv::cells_of(r.summary));
+    let summary = crate::described::key_facts(c, parts.as_deref(), cells, nb);
 
     let kind = c.solver.method.run_kind();
     let steady = kind == RunKind::Steady;
@@ -711,13 +733,13 @@ pub fn build(i: Inputs) -> Report {
     if let Some(r) = &i.run {
         run_info = RunInfo {
             state: r.state.clone(),
-            reason: r.reason.as_ref().map(|why| ended_by(c, why)),
+            reason: r.reason.as_ref().map(|why| ended_by(c, why, nb)),
             wrong: wrong.is_some(),
             steps: r.samples.last().map_or(0, |s| s.step),
             steady,
             simulated_time_s: r.samples.last().map_or(0.0, |s| s.time),
             wall_time_s: r.wall_s,
-            device: r.device.clone(),
+            device: ran_on(&r.device),
             stored: r.stored.as_ref().map(|p| page_path(Path::new(p))),
         };
         if let Some(ctx) = r.ctx {
@@ -744,8 +766,12 @@ pub fn build(i: Inputs) -> Report {
                 let shown = fluidcraft::case::shown_as(&reports, rep);
                 let y: Vec<f64> = series.at(i).iter().map(|v| shown.of(*v)).collect();
                 let (light, mut standing) = standing(rep, row, going, kind, nb);
-                if let Some(over) = lead.first().filter(|f| f.report == rep.name).and_then(|_| crate::report_table::over(c, row)) {
-                    standing.sentence = format!("{} {}.", standing.sentence, over.in_words(nb));
+                if lead.first().is_some_and(|f| f.report == rep.name) {
+                    let over = crate::report_table::over(c, row).map(|o| o.in_words(nb));
+                    let divided = crate::report_table::divided(c, &rows).map(|d| crate::report_table::divided_in_words(&d, nb));
+                    for more in over.into_iter().chain(divided) {
+                        standing.sentence = format!("{} {more}.", standing.sentence);
+                    }
                 }
                 let [latest, mean, min, max] = [row.latest, row.mean, row.min, row.max].map(|v| v.map(|v| row.read(v)));
                 let stats = GoalStats { latest, mean, min, max, light, ..GoalStats::of(&at, &y, ConvergenceRule::default()) };
@@ -775,6 +801,7 @@ pub fn build(i: Inputs) -> Report {
     let mut findings: Vec<Finding> =
         c.check().into_iter().map(|is| Finding { severity: if is.error { Severity::Error } else { Severity::Warning }, message: is.message, fix: None }).collect();
     findings.extend(wrong.map(|e| wrong_finding(e, nb)));
+    findings.extend(other_parts.then(|| parts_changed_finding(nb)));
     findings.extend(mach_finding(c, nb));
     // what the run itself noted when it was set up
     let noted = i.run.iter().flat_map(|r| crate::fv::notes_of(r.summary));
@@ -824,7 +851,8 @@ pub fn build(i: Inputs) -> Report {
         run: run_info,
         run_details: i.run.as_ref().map(|r| run_details(c, r, nb)),
         summary,
-        settings: settings(c, i.part_size, nb),
+        described: crate::described::groups(c, nb),
+        settings: [settings(c, i.part_size, nb), crate::described::sources(c, !(other_parts || other_version), nb)].concat(),
         goals,
         plots,
         figures: i.figures,
@@ -880,7 +908,10 @@ fn standing(rep: &fluidcraft::case::Report, r: &Row, going: bool, kind: RunKind,
     let by = moves_by(r).unwrap_or_default().replace("less than", "mindre enn").replace('.', ",");
     let over = r.over.map_or_else(|| "den siste femdelen av kjøringen".into(), |n| format!("de siste {n} iterasjonene"));
     match r.trend {
-        Some(Trend::Settled) => say(light, "har satt seg", &format!("Har satt seg: den flyttet seg {by} over {over}.")),
+        Some(Trend::Settled) => {
+            let beside = r.about_zero_beside.as_ref().map(|load| format!("Har satt seg, omtrent null: over {over} flyttet den seg {by} av «{load}»."));
+            say(light, "har satt seg", &beside.unwrap_or_else(|| format!("Har satt seg: den flyttet seg {by} over {over}.")))
+        }
         _ if about_zero(r).is_some() => say(light, "omtrent null", &format!("Omtrent null: over {over} flyttet den seg {by} av «{}».", about_zero(r).unwrap_or_default())),
         Some(Trend::Swings) => say(light, &format!("svinger med {by}"), &format!("Svinger med {by} og setter seg ikke på én verdi: dette er middelverdien.")),
         _ => match r.settling.as_ref().and_then(|s| s.rest).filter(|_| r.rest.is_some()) {
@@ -893,6 +924,32 @@ fn standing(rep: &fluidcraft::case::Report, r: &Row, going: bool, kind: RunKind,
     }
 }
 
+/// Who made a report on case `c` of the file `case_path`, and from what: the case and the files its parts are read from.
+pub(crate) fn stamp(c: &Case, case_path: Option<&Path>) -> Stamp {
+    use fluidcraft::parts::PartSource;
+    let of_parts = c.tunnel.parts.iter().filter_map(|p| match &p.source {
+        PartSource::Parametric { design: file, .. } | PartSource::Discrete { file, .. } | PartSource::Buildings { file, .. } => Some(file.as_path()),
+        PartSource::Box { .. } | PartSource::Sphere { .. } | PartSource::Cylinder { .. } => None,
+    });
+    let mut files: Vec<&Path> = vec![];
+    for f in std::iter::once(c.tunnel.stl.as_path()).chain(of_parts).filter(|f| !f.as_os_str().is_empty()) {
+        if !files.contains(&f) {
+            files.push(f);
+        }
+    }
+    let read: Vec<Vec<u8>> = files.iter().filter_map(|f| std::fs::read(f).ok()).collect();
+    let mut stamp = Stamp::new(env!("CARGO_PKG_VERSION"), &c.to_toml().unwrap_or_default(), &read);
+    stamp.case_file = case_path.map(page_path);
+    stamp.part_files = files.into_iter().map(page_path).collect();
+    stamp
+}
+
+/// The case of the file `path` as people call it: "chip" for "chip.fluidcraft.toml".
+pub(crate) fn case_name(path: &Path) -> Option<String> {
+    let name = path.file_name()?.to_string_lossy();
+    Some(name.strip_suffix(".toml").map(|n| n.strip_suffix(".fluidcraft").unwrap_or(n)).unwrap_or(&name).to_string())
+}
+
 /// A path as the page shows it: the user's home folder is "~", as in a bug report. A report goes
 /// to others, and the name of that folder is the user's.
 fn page_path(p: &Path) -> String {
@@ -903,11 +960,17 @@ fn page_path(p: &Path) -> String {
 
 /// Why the run ended, with what each stopping criterion it names asks for: "Steps: 300 iterations"
 /// for a criterion called "Steps".
-fn ended_by(c: &Case, why: &str) -> String {
+fn ended_by(c: &Case, why: &str, nb: bool) -> String {
     let kind = c.solver.method.run_kind();
-    let asks = |name: &str| c.stopping.by_name(name).map(|x| format!("{name}: {}", x.kind.describe_for(kind))).filter(|s| *s != format!("{name}: {name}"));
+    let asks = |name: &str| c.stopping.by_name(name).map(|x| format!("{name}: {}", crate::described::stops(&x.kind, kind, nb))).filter(|s| *s != format!("{name}: {name}"));
     // (criteria that end a run together are joined with " and ", which a name may hold too)
-    asks(why).or_else(|| why.split(" and ").map(asks).collect::<Option<Vec<_>>>().map(|v| v.join("; "))).unwrap_or_else(|| why.into())
+    let met = asks(why).or_else(|| why.split(" and ").map(asks).collect::<Option<Vec<_>>>().map(|v| v.join("; ")));
+    met.unwrap_or_else(|| if nb { crate::described::ended(why) } else { why.into() })
+}
+
+/// What a run went on. Why it did not take a graphics card is for whoever runs it, who is told in Studio.
+fn ran_on(device: &str) -> String {
+    device.split(" (GPU not used").next().unwrap_or_default().into()
 }
 
 /// What runs on other meshes say of how far a run's values hang on its mesh.
@@ -1044,6 +1107,7 @@ fn bytes_text(b: f64) -> String {
 /// each residual fell.
 pub fn run_details(c: &Case, r: &RunData, nb: bool) -> RunDetails {
     use fluidcraft::reports::SystemQuantity as Q;
+    use fluidcraft_report::html::count;
     let row = |name: &str, value: String| RunRow { name: name.into(), value, yours: None };
     let not_measured = if nb { "ikke målt" } else { "not measured" };
     let steady = c.solver.method.run_kind() == RunKind::Steady;
@@ -1063,7 +1127,7 @@ pub fn run_details(c: &Case, r: &RunData, nb: bool) -> RunDetails {
     let generated = c.active_mesh().filter(|_| !matches!(c.solver.method, SolverMethod::Lbm { .. })).and_then(|m| m.generated.as_ref().map(|g| (m, g)));
     if let Some((m, g)) = generated {
         mesh.push(row("Mesh", m.name.clone()));
-        mesh.push(row(if nb { "Celler" } else { "Cells" }, g.cells.to_string()));
+        mesh.push(row(if nb { "Celler" } else { "Cells" }, count(g.cells)));
         let bad: Vec<String> = g.quality.iter().filter(|q| !q.ok).map(fluidcraft::case::MeshCheck::to_look_at).collect();
         let check = match (g.quality.is_empty(), bad.len()) {
             (true, _) => (if nb { "ikke kontrollert" } else { "not checked" }).to_string(),
@@ -1082,7 +1146,7 @@ pub fn run_details(c: &Case, r: &RunData, nb: bool) -> RunDetails {
         };
         mesh.push(row(if nb { "Meshkontroll" } else { "Mesh check" }, check));
     } else if let Some(n) = system(Q::CellCount).into_iter().map(|v| v as usize).max().or_else(|| crate::fv::cells_of(r.summary)) {
-        mesh.push(row(if nb { "Celler" } else { "Cells" }, n.to_string()));
+        mesh.push(row(if nb { "Celler" } else { "Cells" }, count(n)));
     } else if let Some(cells) = c.lattice_cells() {
         mesh.push(row(if nb { "Celler over parten" } else { "Cells across the part" }, cells.to_string()));
     } else {
@@ -1100,8 +1164,18 @@ pub fn run_details(c: &Case, r: &RunData, nb: bool) -> RunDetails {
     }
 
     // timing and memory
-    let count = if steady { if nb { "Iterasjoner" } else { "Iterations" } } else if nb { "Tidssteg" } else { "Time steps" };
-    let mut timing = vec![row(count, steps.to_string())];
+    let counted = if steady {
+        if nb {
+            "Iterasjoner"
+        } else {
+            "Iterations"
+        }
+    } else if nb {
+        "Tidssteg"
+    } else {
+        "Time steps"
+    };
+    let mut timing = vec![row(counted, count(steps))];
     let step_times = system(Q::StepTime);
     let total = (r.wall_s > 0.0).then_some(r.wall_s);
     timing.push(row(if nb { "Klokketid, totalt" } else { "Wall time, total" }, total.map_or_else(|| not_measured.into(), fluidcraft_report::html::duration)));
@@ -1141,6 +1215,21 @@ pub fn run_details(c: &Case, r: &RunData, nb: bool) -> RunDetails {
     ];
     groups.push(RunGroup { title: if nb { "Residualer: hvor mye de falt" } else { "Residuals: how far they fell" }.into(), rows: residuals });
     RunDetails { groups }
+}
+
+/// The finding for a run whose parts were read from files that hold other shapes now.
+fn parts_changed_finding(nb: bool) -> Finding {
+    let (message, fix) = match nb {
+        false => (
+            "The parts have been changed since this run: its values and pictures are of the parts as they were then.",
+            "Run the case again for the parts as they are now, or put back the files the run had.",
+        ),
+        true => (
+            "Delene er endret etter denne kjøringen: verdiene og bildene er av delene slik de var da.",
+            "Kjør caset på nytt for delene slik de er nå, eller legg tilbake filene kjøringen hadde.",
+        ),
+    };
+    Finding { severity: Severity::Warning, message: message.into(), fix: Some(fix.into()) }
 }
 
 /// The finding for a run that ended with more energy in its flow at `e` than it can have.
@@ -1238,13 +1327,13 @@ fn mach_finding(c: &Case, nb: bool) -> Option<Finding> {
     let s = crate::advice::stream(c)?;
     let m = gas_mach(s.speed, s.density).filter(|m| *m >= INCOMPRESSIBLE_BELOW_MACH)?;
     let air = s.fluid.eq_ignore_ascii_case("air");
-    let (speed, pct) = (format!("{:.0}", s.speed.abs()), format!("{:.0}", 50.0 * m * m));
+    let (speed, pct) = (format!("{:.0}", In(s.speed.abs(), "m/s")), format!("{:.0}", 50.0 * m * m));
     let (message, fix) = if nb {
         let mach = format!("{m:.2}").replace('.', ",");
         let gas = if air { "i luft ved 15 °C".to_string() } else { format!("i «{}», regnet som luft ved 15 °C", s.fluid) };
         let what = if m < SHOCKS_FROM_MACH { format!("tetthetsendringer på omtrent {pct} %") } else { "tetthetsendringene og sjokkbølgene i en så rask strømning".to_string() };
         (
-            format!("Strømningen har Mach {mach} ({speed} m/s {gas}). Denne løseren holder tettheten konstant, så resultatet tar ikke med {what}."),
+            format!("Strømningen har Mach {mach} ({speed} {gas}). Denne løseren holder tettheten konstant, så resultatet tar ikke med {what}."),
             if m < SHOCKS_FROM_MACH {
                 "Les krefter og trykk som et første anslag. Under Mach 0,3 (omtrent 100 m/s i luft) holder det inkompressible resultatet."
             } else {
@@ -1255,7 +1344,7 @@ fn mach_finding(c: &Case, nb: bool) -> Option<Finding> {
         let gas = if air { "in air at 15 °C".to_string() } else { format!("in \u{201c}{}\u{201d}, taken as air at 15 °C", s.fluid) };
         let what = if m < SHOCKS_FROM_MACH { format!("density changes of about {pct} %") } else { "the density changes and the shock waves of a flow this fast".to_string() };
         (
-            format!("The flow is at Mach {m:.2} ({speed} m/s {gas}). This solver keeps the density constant, so this result leaves out {what}."),
+            format!("The flow is at Mach {m:.2} ({speed} {gas}). This solver keeps the density constant, so this result leaves out {what}."),
             if m < SHOCKS_FROM_MACH {
                 "Read forces and pressures as a first look. Below Mach 0.3 (about 100 m/s in air) the incompressible result holds."
             } else {
@@ -1309,9 +1398,19 @@ fn panel_section(c: &Case, run: &RunData, nb: bool) -> (Option<PanelSection>, Ve
     let sizes: Vec<f64> = c.setup.panels.iter().map(|p| p.size.value).collect();
     let size = sizes.iter().all(|s| *s == sizes[0]).then_some(sizes[0]);
     section.notes.push(match (nb, size) {
-        (false, Some(s)) => format!("From the pressures the run recorded on {n} panels of about {s} m, t = {} to {} s ({k} time steps); {wet_count} of them got wet.", num(t0), num(t1)),
+        (false, Some(s)) => format!(
+            "From the pressures the run recorded on {n} panels of about {s}, t = {} to {} s ({k} time steps); {wet_count} of them got wet.",
+            num(t0),
+            num(t1),
+            s = In(s, "m")
+        ),
         (false, None) => format!("From the pressures the run recorded on {n} panels, t = {} to {} s ({k} time steps); {wet_count} of them got wet.", num(t0), num(t1)),
-        (true, Some(s)) => format!("Fra trykkene kjøringen registrerte på {n} paneler på omtrent {s} m, t = {} til {} s ({k} tidssteg); {wet_count} av dem ble våte.", num(t0), num(t1)),
+        (true, Some(s)) => format!(
+            "Fra trykkene kjøringen registrerte på {n} paneler på omtrent {s}, t = {} til {} s ({k} tidssteg); {wet_count} av dem ble våte.",
+            num(t0),
+            num(t1),
+            s = In(s, "m")
+        ),
         (true, None) => format!("Fra trykkene kjøringen registrerte på {n} paneler, t = {} til {} s ({k} tidssteg); {wet_count} av dem ble våte.", num(t0), num(t1)),
     });
     section.notes.push(if nb {
@@ -1463,6 +1562,8 @@ mod tests {
             residuals: &[],
             summary: "",
             energy_spot: None,
+            other_parts: false,
+            other_version: false,
         };
         let r = build(Inputs {
             case: &case,
@@ -1643,6 +1744,8 @@ mod tests {
             residuals: &[],
             summary: "",
             energy_spot: None,
+            other_parts: false,
+            other_version: false,
         };
         let says = |f: &[Finding], what: &str| f.iter().any(|f| f.message.contains(what));
         let fine: &'static PanelRecord = Box::leak(Box::new(slam(1e-4, 12)));
@@ -1761,6 +1864,8 @@ mod run_section_tests {
             residuals: &[],
             summary: "",
             energy_spot: None,
+            other_parts: false,
+            other_version: false,
         };
         let ended = |r: RunData| run_details(&case, &r, false).groups.iter().find(|g| g.title == "How the run ended").unwrap().rows[0].value.clone();
         assert_eq!(ended(run("stopped", Some("stopped by the user"))), "stopped by hand");
@@ -1808,6 +1913,8 @@ mod page_tests {
             residuals: &[],
             summary: "Pressure-based solver; 136590 cells; steady",
             energy_spot: None,
+            other_parts: false,
+            other_version: false,
         }
     }
 
@@ -1891,7 +1998,7 @@ mod page_tests {
         let (r, html) = page(&c, Some(run("finished", &samples)), Lang::En);
         // it has no time to simulate, and its largest value on the way to the answer is no peak
         assert!(html.contains("<th>Iterations</th><td>300</td>") && !html.contains("Simulated time") && !html.contains(">Peak<"), "{html}");
-        assert!(html.contains("<th>Cells</th><td>136590</td>"), "the run knows its cells");
+        assert!(html.contains("<th>Cells</th><td>136\u{a0}590</td>"), "the run knows its cells");
         // each value stands where Studio's table says, in its words
         let ctx = run("finished", &samples).ctx.unwrap();
         let studio = rows(&c.reports_with_parameters(), &samples, Some(&ctx), "", End::of(RunKind::Steady, &c.stopping, None));
@@ -2035,6 +2142,7 @@ mod page_tests {
             panels: None,
             residuals: vec![],
             recorder: Recorder::stored(&c, Default::default()),
+            boundaries: None,
             given: 0,
         };
         let means = stored.goal_means();
@@ -2135,7 +2243,23 @@ mod page_tests {
         assert_eq!(r.run.reason.as_deref(), Some(format!("{steps}: 300 iterations").as_str()));
         assert!(html.contains("<td class=\"n\">300 iterations</td>") && !html.contains("flow-throughs</td>"), "{html}");
         // a reason that is no criterion stays as it is
-        assert_eq!(ended_by(&c, "stopped by the user"), "stopped by the user");
+        assert_eq!(ended_by(&c, "stopped by the user", false), "stopped by the user");
+        // and a Norwegian report has both in Norwegian, but for the criterion's name and what a solver says
+        let nb = |why: &str| ended_by(&c, why, true);
+        assert_eq!(nb(&steps), format!("{steps}: 300 iterasjoner"));
+        assert_eq!(nb("stopped by the user"), "stoppet av brukeren");
+        assert_eq!([nb("Step: 1 iteration done"), nb("200 more time steps done")], ["1 iterasjon, som bedt om", "200 tidssteg, som bedt om"]);
+        assert_eq!(nb("the flow was lost after 12 steps"), "the flow was lost after 12 steps");
+    }
+
+    /// What a run went on is told, and not at length why a graphics card could not take it.
+    #[test]
+    fn the_device_of_a_run_is_told_without_the_solvers_reasons() {
+        let c = steady(Level::Standard);
+        let samples = iterations(300, three);
+        let of = |device: &str| page(&c, Some(RunData { device: device.into(), ..run("finished", &samples) }), Lang::En).0.run.device;
+        assert_eq!(of("CPU (GPU not used: the GPU solver does not have: transported scalars)"), "CPU");
+        assert_eq!(of("NVIDIA GeForce RTX 4070 (Vulkan)"), "NVIDIA GeForce RTX 4070 (Vulkan)");
     }
 
     #[test]

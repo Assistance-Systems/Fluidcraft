@@ -14,7 +14,7 @@ use eframe::egui;
 use fluidcraft_case::film::{FilmFeed, LiquidFilm};
 use fluidcraft_case::film_heat::{self as fh, FilmEvaporation, FilmHeat, SALINITY_LIMIT};
 use fluidcraft_case::setup::{Boundary, BoundaryKind, Continuum, Setup, Time};
-use fluidcraft_case::units::Dim;
+use fluidcraft_case::units::{Dim, In};
 use serde_json::{json, Value};
 
 /// Whether `key` of a physics' or a boundary's panel belongs to the film's rows.
@@ -176,7 +176,7 @@ impl Panel<'_> {
             if i.salinity > 0.0 {
                 self.num(ui, "film.icing.brine_entrapment", "Brine trapped in the ice", i.entrapment_value(), "%", Dim::NONE);
             }
-            let hint = format!("auto: {:.1} m/s, the fastest inlet", fh::fastest_inlet(self.s, c));
+            let hint = format!("auto: {:.1}, the fastest inlet", In(fh::fastest_inlet(self.s, c), "m/s"));
             self.optional_num(ui, "film.icing.airspeed", "Airspeed for kinetic heating", i.airspeed, "m/s", Dim::VELOCITY, &hint, "Use the fastest inlet's speed");
             if c.time == Time::Steady {
                 self.num(ui, "film.icing.duration", "Icing time of a steady run", i.duration_value(), "min", Dim::TIME);

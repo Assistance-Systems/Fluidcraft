@@ -16,6 +16,7 @@
 use crate::{Facts, SolverKind};
 use fluidcraft_case::free_surface_turbulence as fst;
 use fluidcraft_case::setup::{BoundaryKind, Setup, TimeStepping, Turbulence};
+use fluidcraft_case::units::In;
 use fluidcraft_case::{Issue, NodePath};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -100,7 +101,7 @@ pub(crate) fn rules(f: &Facts, v: &mut Vec<Issue>) {
         v.push(
             Issue::info(
                 node.child("free_surface_turbulence"),
-                format!("{} runs under a free surface with an inflow of {:.1} m/s along it. Where the layers above and below the surface slide over each other (stratified flow, a calm surface under wind or in a channel) the velocity gradient at the interface makes the model produce turbulence there that the real surface suppresses, which thickens the interface layer and drags the surface down. Damping at the interface adds the source in ω that stops it; leave it off for breaking waves and flows where the surface is torn up", x.turbulence.label(), x.inlet_speed),
+                format!("{} runs under a free surface with an inflow of {:.1} along it. Where the layers above and below the surface slide over each other (stratified flow, a calm surface under wind or in a channel) the velocity gradient at the interface makes the model produce turbulence there that the real surface suppresses, which thickens the interface layer and drags the surface down. Damping at the interface adds the source in ω that stops it; leave it off for breaking waves and flows where the surface is torn up", x.turbulence.label(), In(x.inlet_speed, "m/s")),
             )
             .rule("bp.vof_damping.stratified")
             .fix("Switch interface damping on", "free_surface_turbulence.set", json!({"physics": x.physics, "interface_damping": true})),

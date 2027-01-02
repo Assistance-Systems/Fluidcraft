@@ -150,13 +150,10 @@ pub(crate) fn interpolate3(w: f64, a: V3, b: V3) -> V3 {
 /// explicit non-orthogonal correction (the "over-relaxed" split, robust up to large
 /// non-orthogonality). Pass `grad = None` to drop the correction.
 pub fn laplacian(m: &FvMesh, gamma: &[f64], phi: &ScalarField, grad: Option<&[V3]>) -> LduMatrix {
-    let own = m.mesh.owner();
     let ni = m.n_internal();
     let geo = m.diffusion();
     assemble(m, |f| {
-        let p = own[f];
-        let [ss, ds, k0, k1, k2] = geo[f];
-        let k = [k0, k1, k2];
+        let [ss, ds, ..] = geo[f];
         if f < ni {
             let coef = gamma[f] * ss / ds;
             let corr = grad.map_or(0.0, |g| slanting_flux(m, gamma[f], &geo[f], phi, g, f));
@@ -164,17 +161,24 @@ pub fn laplacian(m: &FvMesh, gamma: &[f64], phi: &ScalarField, grad: Option<&[V3
         }
         match phi.bc_of(m, f) {
             Bc::Fixed => {
-                let coef = gamma[f] * ss / ds;
-                let mut src = coef * phi.boundary[f - ni];
-                if let Some(g) = grad {
-                    src += limited(gamma[f] * dot(k, g[p]), coef * (phi.boundary[f - ni] - phi.cells[p]), m.poor);
-                }
+                let (coef, src) = from_given(m, gamma[f], phi, grad, f);
                 [0.0, 0.0, coef, 0.0, src, 0.0]
             }
             Bc::Gradient(gn) => [0.0, 0.0, 0.0, 0.0, gamma[f] * gn * ss.sqrt(), 0.0],
             Bc::ZeroGradient | Bc::Empty => [0.0; 6],
         }
     })
+}
+
+/// What boundary face `f`, whose value is given, puts into its cell's row in [`laplacian`]: the
+/// coefficient of the cell's own value, and the source.
+#[inline(always)]
+pub(crate) fn from_given(m: &FvMesh, gamma: f64, phi: &ScalarField, grad: Option<&[V3]>, f: usize) -> (f64, f64) {
+    let (p, given) = (m.mesh.owner()[f], phi.boundary[f - m.n_internal()]);
+    let [ss, ds, k0, k1, k2] = m.diffusion()[f];
+    let coef = gamma * ss / ds;
+    let beside = grad.map_or(0.0, |g| limited(gamma * dot([k0, k1, k2], g[p]), coef * (given - phi.cells[p]), m.poor));
+    (coef, coef * given + beside)
 }
 
 /// The non-orthogonal correction of the diffusive flux through internal face `f`: Γ k·∇φ, with the

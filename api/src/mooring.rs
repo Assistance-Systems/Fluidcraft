@@ -18,6 +18,7 @@ use fluidcraft_advisor::{MooringFacts, MooringLineFacts, MooringRunFacts};
 use fluidcraft_case::mooring::{LineType, Sea};
 use fluidcraft_case::motion::MotionModel;
 use fluidcraft_case::setup::Setup;
+use fluidcraft_case::units::force;
 pub use fluidcraft_motion::mooring::setup::{summary, LineShape, LineSummary, Summary};
 pub use fluidcraft_motion::mooring::OffsetPoint;
 use fluidcraft_motion::mooring::{setup as lines, Moored, MooringSystem};
@@ -38,15 +39,6 @@ const COLUMNS: [&str; 9] = ["tension [N]", "anchor tension [N]", "fairlead x [m]
 
 fn bad(m: impl Into<String>) -> ApiError {
     ApiError { code: "bad_params", message: m.into() }
-}
-
-/// A force in N, kN or MN.
-pub fn force(n: f64) -> String {
-    match n.abs() {
-        a if a >= 1e6 => format!("{:.3} MN", n / 1e6),
-        a if a >= 1e3 => format!("{:.2} kN", n / 1e3),
-        _ => format!("{n:.1} N"),
-    }
 }
 
 /// What a run saw of one line.

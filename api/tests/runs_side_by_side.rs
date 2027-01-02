@@ -4,6 +4,7 @@
 //! was saved, writes to the same folder as another case, was renamed or comes back after a crash;
 //! and going back to the set-up of an earlier run (`version.restore` with "run 3").
 
+use fluidcraft_api::runs::{self, Reading, ReportsSince};
 use fluidcraft_api::{execute, Session};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
@@ -82,6 +83,120 @@ fn a_finer_run_made_before_says_how_far_the_mesh_decides_the_answer() {
     let own = ok(&mut s, "report.get", json!({"run": 3}))["reports"][goal]["latest"].as_f64().unwrap();
     let value = e["estimates"][0]["value"].as_f64().unwrap();
     assert!((value - own).abs() < 1e-9 * own.abs(), "{e} {own}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A report that comes after the runs, or is worked out in another way since, has in each of them the value that the run gives
+/// when it has it from its start: once the flow that the run saved is read for it.
+#[test]
+fn a_report_that_came_after_the_runs_is_read_from_their_flows() {
+    let dir = tmp("later");
+    let (stl, file) = (dir.join("ball.stl"), dir.join("ball.fluidcraft.toml"));
+    ball(&stl, 0.5);
+    let names = ["Friction", "Loss", "Speed there"];
+    let add = |s: &mut Session| {
+        for r in [
+            json!({"name": "Friction", "type": "force", "direction": [1.0, 0.0, 0.0], "part": "shear"}),
+            json!({"name": "Loss", "type": "pressure_drop", "from": ["Inlet"], "to": ["Outlet"]}),
+            json!({"name": "Speed there", "type": "probe", "at": [0.0, 0.9, 0.1], "quantity": "speed"}),
+        ] {
+            ok(s, "report.add", json!({ "report": r }));
+        }
+    };
+    let two_runs = |s: &mut Session| {
+        for speed in [1.0, 2.0] {
+            ok(s, "case.set", json!({ "speed": speed }));
+            run(s);
+        }
+    };
+    let reports = |s: &mut Session, names: &[&str]| -> Vec<Value> {
+        let l = ok(s, "results.list", json!({ "reports": names }));
+        l["runs"].as_array().unwrap().iter().map(|r| r["reports"].clone()).collect()
+    };
+    let values = |r: &[Value]| -> Vec<[f64; 3]> { r.iter().map(|r| names.map(|n| r[n]["value"].as_f64().unwrap_or_else(|| panic!("no {n}: {r}")))).collect() };
+    let alike = |a: &[[f64; 3]], b: &[[f64; 3]]| a.iter().flatten().zip(b.iter().flatten()).all(|(x, y)| (x - y).abs() <= 2e-5 * y.abs());
+    let since = |added: &[&str], changed: &[&str]| {
+        let of = |v: &[&str]| v.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+        ReportsSince { added: of(added), changed: of(changed), runs: vec![2, 1] }
+    };
+
+    let mut whole = session(&dir.join("whole"));
+    set_up(&mut whole, &stl);
+    add(&mut whole);
+    two_runs(&mut whole);
+    let from_the_start = reports(&mut whole, &names);
+    assert_eq!(whole.reports_since_runs(None), (ReportsSince::default(), 0));
+
+    let mut s = session(&dir);
+    set_up(&mut s, &stl);
+    ok(&mut s, "case.save", json!({ "path": file }));
+    two_runs(&mut s);
+    // another day, in the case opened again
+    let mut t = session(&dir);
+    ok(&mut t, "case.open", json!({ "path": file }));
+    assert_eq!(t.reports_since_runs(None), (ReportsSince::default(), 0));
+    add(&mut t);
+    assert_eq!(t.reports_since_runs(None), (since(&names, &[]), 0));
+    let table = |s: &Session| runs::table(s, None, None).0;
+    assert!(table(&t).iter().all(|l| names.iter().all(|n| l.of(n).is_none()) && l.of("Drag force").is_some()), "nothing is read before it is asked for");
+    let l = ok(&mut t, "results.list", json!({}));
+    assert_eq!(l["runs"][0].get("reports"), None);
+
+    let read = reports(&mut t, &names);
+    assert!(alike(&values(&read), &values(&from_the_start)), "{read:?}, and with them from the start {from_the_start:?}");
+    // the change from the run before stands with it, as with one the runs were made with
+    for n in names {
+        assert_eq!((&read[0][n]["change"], &read[1][n]["change"]), (&Value::Null, &from_the_start[1][n]["change"]), "{n}");
+        assert_eq!((&read[1][n]["unit"], &read[1][n]["in_words"]), (&from_the_start[1][n]["unit"], &json!("made after the run")), "{n}");
+    }
+    assert!(read[1]["Loss"]["change"].as_str().unwrap().starts_with('+'), "{read:?}");
+    assert_eq!(t.reports_since_runs(None), (ReportsSince::default(), 0));
+    assert_eq!(table(&t)[0].of("Loss").unwrap().latest, read[1]["Loss"]["value"].as_f64(), "the table has them from then on");
+
+    // a point that is moved is told, and read where it is now; put back it has the value it had
+    let move_it = |s: &mut Session, x: f64| ok(s, "object.patch", json!({"kind": "report", "name": "Speed there", "path": "/at/0", "value": x}));
+    move_it(&mut t, -3.0);
+    assert_eq!(t.reports_since_runs(None), (since(&[names[2]], &[]), 0));
+    assert_eq!(reports(&mut t, &["Loss"])[1]["Loss"], read[1]["Loss"]);
+    assert!(table(&t)[0].of("Speed there").unwrap().latest.is_none(), "that was not asked for");
+    let r = Reading::start(&t, &[2, 1]).unwrap();
+    while !r.is_finished() {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert_eq!(r.progress(), (2, 2));
+    let moved = reports(&mut t, &names);
+    assert_ne!(moved[0]["Speed there"]["value"], read[0]["Speed there"]["value"]);
+    move_it(&mut t, 0.0);
+    assert_eq!((t.reports_since_runs(None).1, reports(&mut t, &names)), (0, read.clone()));
+    assert!(Reading::start(&t, &[]).is_none());
+    // the day after they are in the table as soon as the case is opened, but for a run whose values another version worked out
+    ok(&mut t, "case.save", json!({}));
+    let kept = dir.join("out/runs/001/read_since.json");
+    let other = std::fs::read_to_string(&kept).unwrap().replace(env!("CARGO_PKG_VERSION"), "0.1.0");
+    std::fs::write(&kept, other).unwrap();
+    let mut u = session(&dir);
+    ok(&mut u, "case.open", json!({ "path": file }));
+    let loss = table(&u).iter().map(|l| l.of("Loss").and_then(|v| v.latest)).collect::<Vec<_>>();
+    assert_eq!((loss, u.reports_since_runs(None)), (vec![read[1]["Loss"]["value"].as_f64(), None], (ReportsSince { runs: vec![1], ..since(&names, &[]) }, 0)));
+    // one that the runs had is worked out in another way now
+    let its_file = dir.join("whole/ball.fluidcraft.toml");
+    ok(&mut whole, "case.save", json!({ "path": its_file }));
+    let mut w = session(&dir);
+    ok(&mut w, "case.open", json!({ "path": its_file }));
+    move_it(&mut w, -3.0);
+    assert_eq!(w.reports_since_runs(None), (since(&[], &[names[2]]), 0));
+    assert_eq!(table(&w)[0].of("Speed there").unwrap().latest, from_the_start[1]["Speed there"]["value"].as_f64());
+    assert!(alike(&values(&reports(&mut w, &names)), &values(&moved)));
+
+    // what the flow at the end does not tell, and a name that is not there
+    ok(&mut t, "report.add", json!({"report": {"name": "Mean loss", "type": "statistic", "of": "Loss", "statistic": "mean"}}));
+    assert_eq!(reports(&mut t, &["Mean loss"]), vec![json!({"Mean loss": null}); 2]);
+    assert_eq!(t.reports_since_runs(None), (ReportsSince::default(), 0));
+    let e = execute(&mut t, "results.list", json!({"reports": ["Mean los"]})).unwrap_err().to_string();
+    assert!(e.contains("no report named \"Mean los\"") && e.contains("\"Mean loss\""), "{e}");
+    // one that only the runs have
+    ok(&mut t, "object.delete", json!({"kind": "report", "name": "Drag force"}));
+    assert_eq!(reports(&mut t, &["Drag force"])[0]["Drag force"]["unit"], "N");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -258,6 +373,17 @@ fn a_case_whose_folder_moved_has_the_set_up_its_runs_had() {
     let mut t = session(&dir);
     ok(&mut t, "case.open", json!({"path": new.join("two.fluidcraft.toml")}));
     assert_eq!((listed(&mut t), since(&t)), (vec!["1".to_string()], vec![]));
+    // the report on it and the comparison with the copy it has kept find them too
+    let page = |t: &mut Session| {
+        ok(t, "report.html", json!({"path": new.join("report.html")}));
+        std::fs::read_to_string(new.join("report.html")).unwrap()
+    };
+    let told = page(&mut t);
+    assert!(!told.contains("could not be made") && !told.contains("No such file") && !told.contains(&*old.to_string_lossy()), "{}", &told[..2000]);
+    assert!(told.contains("<h1>Simulation report: two</h1>") && !told.contains("The parts have been changed since this run"));
+    let kept = t.runs_of_case()[0].1.join("case.fluidcraft.toml");
+    let differs = ok(&mut t, "case.diff", json!({"path": kept}));
+    assert_eq!(differs["summary"], json!([]), "{differs}");
     ok(&mut t, "case.set", json!({"speed": 2.0}));
     assert_eq!(since(&t), ["Speed 1 → 2 m/s"]);
     // back at the run's set-up, with the files that are there now
@@ -272,6 +398,7 @@ fn a_case_whose_folder_moved_has_the_set_up_its_runs_had() {
     let mut t = session(&dir);
     ok(&mut t, "case.open", json!({"path": new.join("two.fluidcraft.toml")}));
     assert_eq!(since(&t), ["Part: another shape than before, in the same file"]);
+    assert!(page(&mut t).contains("The parts have been changed since this run"));
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -307,7 +434,7 @@ fn a_run_with_a_wrong_flow_gives_no_answer() {
     assert!(ok(&mut s, "report.get", json!({"run": 1})).get("wrong").is_none());
     let advice = ok(&mut s, "advice.list", json!({}));
     let told = advice["advice"].as_array().unwrap().iter().find(|i| i["rule"] == "bp.convergence.energy").unwrap_or_else(|| panic!("{advice}"));
-    assert!(told["message"].as_str().unwrap().contains("near [0.5, 0, 0.25] m"), "{told}");
+    assert!(told["message"].as_str().unwrap().contains("near (0.5, 0, 0.25) m"), "{told}");
 
     // the next run stands beside the first one, whose flow is sound
     ok(&mut s, "case.set", json!({"speed": 3.0}));

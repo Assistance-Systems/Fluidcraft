@@ -13,12 +13,13 @@ use crate::setuptree::{boundary, boundary_type, choice_label, new_launch, phase_
 use crate::tree::{Command, NodeId};
 use eframe::egui::{self, Color32, RichText};
 use fluidcraft::case::Case;
+use fluidcraft_api::changes::with_unit;
 use fluidcraft_api::values::field_dim;
 use fluidcraft_case::rheology::{label_of, NonNewtonian, ViscosityLaw};
 use fluidcraft_case::fsi::{Acceleration, BeamSpec, CouplingScheme, Structure, Transport};
-use fluidcraft_case::setup::{part_length, BoundaryKind, Domain, DomainUnit, FluidSide, Initial, InletGiven, InletTurbulence, Phases, Setup, AXIS_SIDES, STANDARD_GRAVITY};
+use fluidcraft_case::setup::{part_length, BoundaryKind, Domain, DomainUnit, FluidSide, Inflow, Initial, InletGiven, InletTurbulence, Phases, Setup, AXIS_SIDES, STANDARD_GRAVITY};
 use crate::quantity::{shown_unit, sig6, with_fx, Num, Out, Range, Typed};
-use fluidcraft_case::units::{parse_unit, Dim};
+use fluidcraft_case::units::{parse_unit, written, Dim, In};
 use serde_json::{json, Value};
 use std::path::Path;
 
@@ -464,6 +465,11 @@ pub fn edit_for(s: &Setup, node: &SetupNode, key: &str, new: Value) -> Option<(&
             if key == "physics" {
                 return Some(("region.set", json!({"name": n, "physics": new})));
             }
+            // one opening of the parts, which gets a boundary of its own where its boundary has others
+            if let Some(surface) = key.strip_prefix("opening.") {
+                let b = r.boundaries.iter().find(|b| b.surfaces.iter().any(|s| s == surface))?;
+                return Some(("boundary.type", json!({"region": n, "name": b.name, "surface": surface, "type": new.as_str()?})));
+            }
             // its own start, or its physics' again
             if key == "initial" && new.as_str() == Some("physics") {
                 return Some(("region.initial", json!({"region": n, "initial": null})));
@@ -509,6 +515,9 @@ pub fn edit_for(s: &Setup, node: &SetupNode, key: &str, new: Value) -> Option<(&
                     ("thermal", Some("convection")) => {
                         json!({"type": "convection", "htc": cur["htc"].as_f64().unwrap_or(10.0), "ambient": cur["ambient"].as_f64().unwrap_or_else(|| heat_start(s, r))})
                     }
+                    // the temperature of what flows in: as the physics starts until you give one
+                    ("thermal.value", _) if bd.kind.lets_flow_in() && new.is_null() => Value::Null,
+                    ("thermal.value", _) if bd.kind.lets_flow_in() => json!({"type": "temperature", "value": new}),
                     ("thermal.value", _) if cur["value"].is_number() => json!({"type": cur["type"], "value": new}),
                     ("thermal.htc" | "thermal.ambient", _) if cur["type"] == "convection" => {
                         let mut t = cur;
@@ -1514,13 +1523,15 @@ impl Panel<'_> {
 
     /// The field of the node's binding that row `key` shows (ƒx): a boundary's settings are its
     /// own fields; a physics' gravity, starting velocity and water level are `gravity`,
-    /// `initial.velocity` and `initial.level`.
+    /// `initial.velocity` and `initial.level`; what a solid is made of is in its properties.
     fn bind_field(&self, key: &str) -> String {
         match (&self.n, key) {
             (SetupNode::Boundary(..), k) => k.strip_prefix("kind.").unwrap_or(k).to_string(),
             (SetupNode::Physics(_) | SetupNode::Model(..), "gravity_vector") => "gravity".into(),
             (SetupNode::Physics(_) | SetupNode::Model(..) | SetupNode::Region(_), "velocity" | "level") => format!("initial.{key}"),
             (SetupNode::Physics(_) | SetupNode::Model(..), "molar_mass") => format!("equation_of_state.{key}"),
+            (SetupNode::Solid(_), "density" | "specific_heat" | "conductivity") => format!("properties.value.{key}"),
+            (SetupNode::Solid(_), "thickness") => format!("shape.{key}"),
             (_, k) => k.to_string(),
         }
     }
@@ -1795,6 +1806,14 @@ impl Panel<'_> {
             let auto = r["auto"] == true && r["locked"] != true;
             let follows = r["value"].is_number() && fx.active(ui, &field);
             let explain = r["explain"].as_str().unwrap_or("").to_string();
+            // a value of 0 that is known once the case runs, and what its box says until then
+            let open = match field.as_str() {
+                _ if r["value"].as_f64() != Some(0.0) => None,
+                "time_step" => Some("chosen by the run"),
+                // at an inlet with a flow rate or a total pressure, or a free stream, whose speed the run finds
+                "viscosity_ratio" | "length_scale" if auto => Some("found by the run"),
+                _ => None,
+            };
             crate::app::field(ui, &label);
             crate::app::in_row(ui, |ui| {
                 let key = format!("{vnode}:{field}");
@@ -1804,12 +1823,15 @@ impl Panel<'_> {
                     Value::Number(x) => {
                         let v = x.as_f64().unwrap_or(0.0);
                         let dim = field_dim(&field).unwrap_or(Dim::NONE);
-                        // a time step of 0 is one the solver has not chosen yet
-                        let open = field == "time_step" && v == 0.0;
                         let id = self.id(&key);
-                        let hint = if open { "chosen by the run" } else { "" };
                         let o = with_fx(ui, Some(&fx), &field, &unit, &mut self.out.commands, |values| {
-                            Num::new(id, (!open).then_some(v), &unit, dim).width(80.0).hint(hint).drag(0.0).follows(values).source(auto)
+                            let n = Num::new(id, open.is_none().then_some(v), &unit, dim).width(80.0).hint(open.unwrap_or_default()).drag(0.0).follows(values);
+                            // (nothing to keep as yours yet)
+                            if open.is_some() {
+                                n
+                            } else {
+                                n.source(auto)
+                            }
                         });
                         match o {
                             Some(Out { typed: Some(t @ (Typed::Reset | Typed::Keep)), .. }) => {
@@ -1828,7 +1850,7 @@ impl Panel<'_> {
                 };
                 if !follows {
                     // the expression box says where it comes from when it follows one
-                    asked = crate::quantity::source(ui, auto, &explain).or(asked);
+                    asked = crate::quantity::source_with(ui, auto, &explain, open.is_none()).or(asked);
                 }
                 match (asked, new) {
                     (Some(Typed::Reset), _) => self.out.commands.push(Command::Exec("value.reset".into(), json!({"node": vnode, "field": field}))),
@@ -2427,7 +2449,7 @@ impl Panel<'_> {
             },
             Phases::Single { .. } => None,
         };
-        text(ui, "Capillary length", lc.map_or("needs gravity and a coefficient".to_string(), |x| format!("{} mm", sig6(x * 1e3))));
+        text(ui, "Capillary length", lc.map_or("needs gravity and a coefficient".to_string(), |x| written(x * 1e3, "mm", sig6)));
         text(ui, "Contact angle", "set on each wall boundary (90° without one)".to_string());
     }
 
@@ -2542,8 +2564,7 @@ impl Panel<'_> {
         self.check(ui, "energy", "Heat (energy equation)", c.energy.is_some(), if c.energy.is_some() { None } else { vof });
         if let Some(e) = &c.energy {
             self.num(ui, "energy.initial_temperature", "Starting temperature", e.initial_temperature, "°C", Dim::TEMPERATURE);
-            let no_g = c.gravity.is_none().then_some("buoyancy needs gravity: switch gravity on first");
-            self.check(ui, "energy.buoyancy", "Buoyancy (warm fluid rises)", e.buoyancy, if e.buoyancy { None } else { no_g });
+            self.check(ui, "energy.buoyancy", "Buoyancy (warm fluid rises)", e.buoyancy, None);
             if e.buoyancy {
                 self.num(ui, "energy.reference_temperature", "Reference temperature", e.reference(), "°C", Dim::TEMPERATURE);
             }
@@ -2629,7 +2650,7 @@ impl Panel<'_> {
                 let g = c.gravity.map(|g| (g[0] * g[0] + g[1] * g[1] + g[2] * g[2]).sqrt()).unwrap_or(9.80665);
                 let depth = w.depth.unwrap_or(1e4);
                 let note = match fluidcraft_waves::recommend(*height, *period, depth, *current, fluidcraft_waves::field::AUTO_TOLERANCE, g) {
-                    Ok(r) => format!("{} ({}); λ = {:.1} m, H/λ = {:.3}", r.theory.label(), r.reason, r.wave_length, r.steepness),
+                    Ok(r) => format!("{} ({}); λ = {:.1}, H/λ = {:.3}", r.theory.label(), r.reason, In(r.wave_length, "m"), r.steepness),
                     Err(e) => e,
                 };
                 text(ui, "Recommended", RichText::new(note).weak());
@@ -2729,7 +2750,7 @@ impl Panel<'_> {
         let l = self.size.map(part_length).filter(|l| *l > 0.0);
         if let Some(l) = l {
             ui.label("");
-            ui.add(egui::Label::new(RichText::new(format!("1 part length = {} m: the largest size of the parts' box", sig6(l))).weak()).wrap());
+            ui.add(egui::Label::new(RichText::new(format!("1 part length = {}: the largest size of the parts' box", written(l, "m", sig6))).weak()).wrap());
             ui.end_row();
         }
         let (unit, dim) = match d.unit {
@@ -2794,10 +2815,11 @@ impl Panel<'_> {
             ui.end_row();
             return;
         }
-        let size = |v: &Value, unit: &str| v.as_f64().and_then(|x| fluidcraft_case::units::Quantity::format(x, unit).ok()).unwrap_or("–".into());
+        let size = |v: &Value, unit: &str| v.as_f64().map_or("–".into(), |x| fluidcraft_case::units::written(x, unit, fluidcraft_api::report_table::number));
         crate::app::field(ui, "Openings");
         ui.vertical(|ui| {
             let openings = made["openings"].as_array().map_or(&[][..], |a| a);
+            let types = self.boundary_types(region, "");
             if openings.is_empty() {
                 ui.add(egui::Label::new(RichText::new("none: every surface of the parts is a wall. A surface becomes an opening when you put it on an inlet or an outlet").weak()).wrap());
             }
@@ -2806,10 +2828,20 @@ impl Panel<'_> {
                     let surface = o["surface"].as_str().unwrap_or_default();
                     match o["boundary"].as_str().and_then(|b| Some((b, boundary(self.s, region, b)?))) {
                         Some((b, bd)) => {
+                            // which one it is, where a boundary has several: a report of what goes through one has its name
+                            let opening = fluidcraft::model::short_name(surface);
+                            if !opening.eq_ignore_ascii_case(b) {
+                                ui.label(opening).on_hover_text(surface);
+                            }
                             if ui.link(b).on_hover_text(surface).clicked() {
                                 self.go(SetupNode::Boundary(region.into(), b.into()));
                             }
-                            ui.weak(format!("{}, {} wide", boundary_type(bd).word.to_lowercase(), size(&o["hydraulic_diameter_m"], "m")));
+                            // what it is, and no other opening of its boundary
+                            let key = format!("opening.{surface}");
+                            if let Some(v) = self.combo(ui, &key, boundary_type(bd).key, &types, 150.0) {
+                                self.change(&key, json!(v));
+                            }
+                            ui.weak(format!("{} wide", size(&o["hydraulic_diameter_m"], "m")));
                         }
                         None => {
                             ui.label(surface);
@@ -2840,6 +2872,14 @@ impl Panel<'_> {
         }
     }
 
+    /// The types a boundary of region `region` can have, with `current` among them: one that the region's physics cannot
+    /// use is greyed out, with the reason.
+    fn boundary_types(&self, region: &str, current: &str) -> Vec<(String, String, Option<String>)> {
+        let choices = self.s.boundary_choices(region);
+        let why_not = |key: &str| choices.iter().find(|c| c.value == key).and_then(|c| c.why_not.clone());
+        BOUNDARY_TYPES.iter().filter(|x| (x.key != "other" && x.key != "slip_wall") || x.key == current).map(|x| (x.key.to_string(), x.label.to_string(), why_not(x.key))).collect()
+    }
+
     fn boundary(&mut self, ui: &mut egui::Ui, region: &str, name: &str) {
         let s = self.s;
         let Some(b) = boundary(s, region, name) else { return };
@@ -2847,11 +2887,7 @@ impl Panel<'_> {
         let t = boundary_type(b);
         let t = if t.key == "slip_wall" { &BOUNDARY_TYPES[0] } else { t };
         let kind = serde_json::to_value(&b.kind).unwrap_or_default();
-        // a type the region's physics cannot use is greyed out, with the reason
-        let choices = s.boundary_choices(region);
-        let why_not = |key: &str| choices.iter().find(|c| c.value == key).and_then(|c| c.why_not.clone());
-        let types: Vec<(String, String, Option<String>)> =
-            BOUNDARY_TYPES.iter().filter(|x| (x.key != "other" && x.key != "slip_wall") || x.key == t.key).map(|x| (x.key.to_string(), x.label.to_string(), why_not(x.key))).collect();
+        let types = self.boundary_types(region, t.key);
         // a velocity inlet shows its velocity as it is given (below), the others their settings
         let inlet = match b.kind {
             BoundaryKind::Inlet { speed, direction, given } => Some((speed, direction, given)),
@@ -2869,7 +2905,7 @@ impl Panel<'_> {
             me.name(ui);
             me.pick(ui, "type", "Boundary type", t.key, &types);
             if let Some((speed, direction, given)) = inlet {
-                me.inlet(ui, speed, direction, given);
+                me.inlet(ui, b, speed, direction, given);
                 // the direction's axes: the global ones (Lab) or a frame of the case
                 if given != InletGiven::Normal && (b.direction_frame.is_some() || !s.frames.is_empty()) {
                     let mut frames = vec![(String::new(), "Lab (global X, Y, Z)".to_string(), None)];
@@ -2878,7 +2914,7 @@ impl Panel<'_> {
                 }
             }
             if flow_inlet {
-                me.flow_inlet(ui, &b.kind);
+                me.flow_inlet(ui, b);
             }
             // the settings of this type; a setting a type gains later shows up here too
             for k in keys {
@@ -2951,7 +2987,7 @@ impl Panel<'_> {
     /// A velocity inlet's velocity as it is given: its speed and the direction it flows in (with
     /// a button for each way along an axis, and the angles that write it), its X, Y and Z
     /// components, or its speed into the domain normal to the boundary.
-    fn inlet(&mut self, ui: &mut egui::Ui, speed: f64, direction: [f64; 3], given: InletGiven) {
+    fn inlet(&mut self, ui: &mut egui::Ui, b: &fluidcraft_case::setup::Boundary, speed: f64, direction: [f64; 3], given: InletGiven) {
         let modes: Vec<(String, String, Option<String>)> = [("speed_and_direction", "Speed and direction"), ("components", "Components"), ("normal", "Normal to the boundary")]
             .iter()
             .map(|(k, l)| (k.to_string(), l.to_string(), None))
@@ -2970,9 +3006,7 @@ impl Panel<'_> {
             }
             InletGiven::Normal => {
                 self.num(ui, "kind.speed", "Velocity", speed, "m/s", Dim::VELOCITY);
-                ui.label("");
-                ui.weak("into the domain, normal to each face of the boundary");
-                ui.end_row();
+                self.straight_in(ui, b, |f| format!("{}, {}", with_unit(f.volume, "m³/s"), with_unit(f.mass, "kg/s")));
             }
             InletGiven::SpeedAndDirection => {
                 self.num(ui, "kind.speed", "Velocity", speed, "m/s", Dim::VELOCITY);
@@ -3029,11 +3063,24 @@ impl Panel<'_> {
         }
     }
 
+    /// That the flow comes in normal to the faces of inlet `b`, and `what` that comes to where it is known
+    /// ([`Case::inflow`]): under a speed the flow, and under a flow the speed.
+    fn straight_in(&mut self, ui: &mut egui::Ui, b: &fluidcraft_case::setup::Boundary, what: impl Fn(Inflow) -> String) {
+        ui.label("");
+        ui.vertical(|ui| {
+            ui.weak("into the domain, normal to each face of the boundary");
+            if let Some(f) = self.c.inflow(b) {
+                ui.weak(format!("{} through {}", what(f), with_unit(f.area, "m²")));
+            }
+        });
+        ui.end_row();
+    }
+
     /// The rows of a mass-flow, volume-flow or total-pressure inlet: the flow rate or the total
     /// pressure, the way the flow comes in (normal to the boundary, or along a direction) and, for
     /// the total-pressure inlet, the total temperature.
-    fn flow_inlet(&mut self, ui: &mut egui::Ui, kind: &BoundaryKind) {
-        let (direction, temperature) = match *kind {
+    fn flow_inlet(&mut self, ui: &mut egui::Ui, b: &fluidcraft_case::setup::Boundary) {
+        let (direction, temperature) = match b.kind {
             BoundaryKind::MassFlowInlet { mass_flow_rate, direction } => {
                 self.num(ui, "kind.mass_flow_rate", "Mass flow rate", mass_flow_rate, "kg/s", Dim::MASS_FLOW);
                 (direction, None)
@@ -3051,11 +3098,7 @@ impl Panel<'_> {
         self.check(ui, "kind.direction_on", "Flow along a direction", direction.is_some(), None);
         match direction {
             Some(d) => self.vec3(ui, "kind.direction", "Direction", d, "", Dim::NONE),
-            None => {
-                ui.label("");
-                ui.weak("into the domain, normal to each face of the boundary");
-                ui.end_row();
-            }
+            None => self.straight_in(ui, b, |f| format!("{} on average,", with_unit(f.speed, "m/s"))),
         }
         if let Some(t) = temperature {
             self.check(ui, "kind.temperature_on", "Total temperature given", t.is_some(), None);
@@ -3211,21 +3254,51 @@ impl Panel<'_> {
         ui.end_row();
     }
 
+    /// How warm what flows in through `b` is: as physics `physics` starts (`start`, K) until you give a temperature.
+    fn inflow_temperature(&mut self, ui: &mut egui::Ui, b: &fluidcraft_case::setup::Boundary, physics: &str, start: f64) {
+        let (key, label) = ("thermal.value", "Temperature");
+        crate::app::field(ui, label);
+        crate::app::in_row(ui, |ui| {
+            if crate::given::table_row(ui, self.c, self.fx.node(), key, "°C", &mut self.out.commands) {
+                return;
+            }
+            let Some(set) = b.inflow_temperature() else {
+                if let Some(v) = self.unit_box(ui, key, label, Some(start), "°C", Dim::TEMPERATURE, 90.0, "") {
+                    self.change(key, json!(v));
+                }
+                ui.weak("automatic").on_hover_text(format!("The starting temperature of physics \u{201c}{physics}\u{201d}, until you give one"));
+                return;
+            };
+            if let Some(v) = self.fx_box(ui, key, key, label, set, "°C", Dim::TEMPERATURE, 90.0) {
+                self.change(key, json!(v));
+            }
+            if ui.small_button("Automatic").on_hover_text(format!("Go back to the starting temperature of physics \u{201c}{physics}\u{201d}")).clicked() {
+                self.change(key, Value::Null);
+            }
+        });
+        ui.end_row();
+        if crate::given::function_row(ui, self.c, self.fx.node(), key, &mut self.out.commands) {
+            ui.end_row();
+        }
+    }
+
     /// Heat and scalars at a boundary, when its region's physics has them.
     fn boundary_heat(&mut self, ui: &mut egui::Ui, region: &str, b: &fluidcraft_case::setup::Boundary) {
         use fluidcraft_case::setup::{BoundaryKind, ThermalBc};
         let s = self.s;
         let Some(c) = s.regions.by_name(region).and_then(|r| s.physics.by_name(&r.physics)) else { return };
         let wall = matches!(b.kind, BoundaryKind::Wall { .. });
-        let inlet = matches!(b.kind, BoundaryKind::Inlet { .. });
-        if let Some(e) = &c.energy {
-            let default = if inlet {
-                format!("Default: {} °C (the starting temperature)", sig6(e.initial_temperature - 273.15))
-            } else if wall {
-                "Default: adiabatic".to_string()
-            } else {
-                "Default: heat passes through".to_string()
-            };
+        let inlet = b.kind.lets_flow_in();
+        if let Some(e) = c.energy.as_ref().filter(|_| inlet) {
+            // (a total-pressure inlet can have its temperature with its pressure, which is the one used then)
+            if b.heat_condition() == b.thermal {
+                self.inflow_temperature(ui, b, &c.name, e.initial_temperature);
+            }
+            if e.radiation.is_some() {
+                self.boundary_radiation(ui, b, true, false, e.initial_temperature);
+            }
+        } else if let Some(e) = &c.energy {
+            let default = if wall { "Default: adiabatic".to_string() } else { "Default: heat passes through".to_string() };
             let mut opts = vec![("default".to_string(), default, None), ("temperature".to_string(), "Temperature".to_string(), None)];
             if wall {
                 opts.push(("heat_flux".to_string(), "Heat flux".to_string(), None));
@@ -3256,7 +3329,7 @@ impl Panel<'_> {
                 }
             }
             if e.radiation.is_some() {
-                self.boundary_radiation(ui, b, inlet || matches!(b.kind, BoundaryKind::Outlet { .. }), wall, e.initial_temperature);
+                self.boundary_radiation(ui, b, matches!(b.kind, BoundaryKind::Outlet { .. }), wall, e.initial_temperature);
             }
         }
         for sc in &c.scalars {
@@ -3594,7 +3667,7 @@ impl Panel<'_> {
                 me.num(ui, "heat_source.value", if cur == "total" { "Heat made" } else { "Heat made per volume" }, v, unit, Dim::NONE);
             }
             let physics = s.regions.get(0).map_or(288.15, |r| heat_start(s, &r.name));
-            let hint = format!("{} (the physics')", show_in(physics, "°C"));
+            let hint = format!("{} (the physics')", show_in(physics, shown_unit("°C", Dim::TEMPERATURE)));
             me.optional_num(ui, "initial_temperature", "Starting temperature", x.initial_temperature, "°C", Dim::TEMPERATURE, &hint, "Start at the physics' temperature");
             if matches!(x.shape, SolidShape::Part { .. }) {
                 let hint = "Let FluidCraft choose: twice the fluid's cells on the part, four across it, and small enough for its fins";
@@ -4506,6 +4579,110 @@ mod tests {
         let inlet = tunnel.case.tunnel_inlet().map(|(r, b)| SetupNode::Boundary(r.to_string(), b.to_string())).unwrap();
         let text = panel_text(&tunnel.case, &inlet);
         assert!(["Angle of attack", "Yaw angle", "+Z"].iter().all(|t| text.iter().any(|x| x == t)), "{text:?}");
+    }
+
+    /// `n` pipes beside each other, each with a bore of 100 × 100 mm and 1 m long, with water inside them at 2 m/s, and the
+    /// folder their file is in.
+    fn pipes_inside(tag: &str, n: usize) -> (fluidcraft_api::Session, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!("fluidcraft-panel-of-{tag}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (o, b) = (0.06, 0.05);
+        let side = |[p, q, r, s]: [[f64; 3]; 4]| [[p, q, r], [p, r, s]];
+        let pipe = |i: usize| {
+            let at = move |r: f64, k: usize, x: f64| [x, 0.2 * i as f64 + r * [1.0, -1.0, -1.0, 1.0][k % 4], r * [1.0, 1.0, -1.0, -1.0][k % 4]];
+            (0..4).flat_map(move |k| {
+                [
+                    [at(o, k, 0.0), at(o, k + 1, 0.0), at(o, k + 1, 1.0), at(o, k, 1.0)],
+                    [at(b, k, 1.0), at(b, k + 1, 1.0), at(b, k + 1, 0.0), at(b, k, 0.0)],
+                    [at(b, k, 0.0), at(b, k + 1, 0.0), at(o, k + 1, 0.0), at(o, k, 0.0)],
+                    [at(o, k, 1.0), at(o, k + 1, 1.0), at(b, k + 1, 1.0), at(b, k, 1.0)],
+                ]
+            })
+        };
+        let tris: Vec<[[f64; 3]; 3]> = (0..n).flat_map(pipe).flat_map(side).collect();
+        let stl = dir.join("pipe.stl");
+        fluidcraft::stl::write_stl(&stl, &tris).unwrap();
+        let mut s = fluidcraft_api::Session::default();
+        fluidcraft_api::execute(&mut s, "template.apply", json!({"inputs": {"template": "internal_flow", "part": stl, "scale": 1.0, "speed": 2.0}})).unwrap();
+        (s, dir)
+    }
+
+    /// The region's panel says what each opening of the parts does, and changes one without the others of its boundary.
+    #[test]
+    fn one_opening_is_changed_in_the_regions_panel() {
+        let (mut s, dir) = pipes_inside("two-pipes", 2);
+        let region = SetupNode::Region("Fluid volume".into());
+        let boundaries = |s: &fluidcraft_api::Session| s.case.setup.regions.get(0).unwrap().boundaries.iter().map(|b| (b.name.clone(), b.surfaces.len())).collect::<Vec<_>>();
+        assert_eq!(boundaries(&s)[..2], [("Inlet".to_string(), 1), ("Outlet".into(), 3)]);
+        let says = |c: &Case| {
+            nothing_is_cut_off(c);
+            let text = panel_text(c, &region);
+            ["Inlet (velocity)", "Outlet (pressure)"].map(|t| text.iter().filter(|x| *x == t).count())
+        };
+        assert_eq!(says(&s.case), [1, 3]);
+        let (id, p) = edit_for(&s.case.setup, &region, "opening.Part/Opening 3", json!("inlet")).unwrap();
+        assert_eq!((id, &p), ("boundary.type", &json!({"region": "Fluid volume", "name": "Outlet", "surface": "Part/Opening 3", "type": "inlet"})));
+        fluidcraft_api::execute(&mut s, id, p).unwrap();
+        assert_eq!(boundaries(&s)[..3], [("Inlet".to_string(), 1), ("Outlet".into(), 2), ("Opening 3".into(), 1)]);
+        assert_eq!(says(&s.case), [2, 2]);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// What comes in is as warm as the flow is at the start until you give another temperature, through every kind of inlet.
+    #[test]
+    fn an_inlet_says_how_warm_the_flow_comes_in() {
+        use fluidcraft_case::setup::ThermalBc;
+        use fluidcraft_case::units::{preferring, Preferred};
+        let (mut s, dir) = pipes_inside("a-warm-inlet", 1);
+        let inlet = SetupNode::Boundary("Fluid volume".into(), "Inlet".into());
+        let run = |s: &mut fluidcraft_api::Session, (id, p): (&str, Value)| drop(fluidcraft_api::execute(s, id, p).unwrap_or_else(|e| panic!("{id}: {}", e.message)));
+        let text = |s: &fluidcraft_api::Session| preferring(Preferred::preset("SI (mm, km/h, °C, kN)").unwrap(), || panel_text(&s.case, &inlet));
+        assert!(!text(&s).iter().any(|t| t == "Temperature"), "no heat, no temperature");
+        run(&mut s, ("energy.set", json!({"physics": "Fluid", "energy": {"initial_temperature": 298.15}})));
+        for ty in ["volume_flow_inlet", "mass_flow_inlet", "inlet"] {
+            let asked = edit_for(&s.case.setup, &inlet, "type", json!(ty)).unwrap();
+            run(&mut s, asked);
+            let text = text(&s);
+            assert!(["Temperature", "25", "automatic"].iter().all(|w| text.iter().any(|t| t == w)), "{ty}: {text:?}");
+            nothing_is_cut_off(&s.case);
+        }
+        // a temperature typed there is the inlet's own, and Automatic takes it back
+        let asked = typed_into(&s.case, &inlet, "thermal.value", "60 °C");
+        let [Command::Exec(id, p)] = &asked.commands[..] else { panic!("{:?}", asked.errors) };
+        run(&mut s, (id, p.clone()));
+        let own = |s: &fluidcraft_api::Session| s.case.setup.regions.get(0).unwrap().boundaries.by_name("Inlet").unwrap().thermal;
+        assert!(matches!(own(&s), Some(ThermalBc::Temperature { value }) if (value - 333.15).abs() < 1e-9), "{:?}", own(&s));
+        let said = text(&s);
+        assert!(["60", "Automatic"].iter().all(|w| said.iter().any(|t| t == w)), "{said:?}");
+        nothing_is_cut_off(&s.case);
+        let asked = edit_for(&s.case.setup, &inlet, "thermal.value", Value::Null).unwrap();
+        run(&mut s, asked);
+        assert_eq!(own(&s), None);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// An inlet into a part says what comes in the other way too: under a speed the flow, and under a flow the speed.
+    #[test]
+    fn an_inlet_into_a_part_says_its_flow_and_its_speed() {
+        use fluidcraft_case::units::{preferring, Preferred};
+        let (mut s, dir) = pipes_inside("a-pipe", 1);
+        let inlet = SetupNode::Boundary("Fluid volume".into(), "Inlet".into());
+        let says = |c: &Case, words: &str| {
+            let text = panel_text(c, &inlet);
+            assert!(text.iter().any(|t| t == words), "{words}: {text:?}");
+            nothing_is_cut_off(c);
+        };
+        says(&s.case, "0.02 m³/s, 19.96 kg/s through 0.01 m²");
+        let (id, p) = edit_for(&s.case.setup, &inlet, "type", json!("volume_flow_inlet")).unwrap();
+        fluidcraft_api::execute(&mut s, id, p).unwrap();
+        says(&s.case, "2 m/s on average, through 0.01 m²");
+        // in the units you prefer
+        let mut litres = Preferred::preset("SI (mm, km/h, °C, kN)").unwrap();
+        litres.set("volume flow", "L/min").unwrap();
+        let (id, p) = edit_for(&s.case.setup, &inlet, "type", json!("inlet")).unwrap();
+        fluidcraft_api::execute(&mut s, id, p).unwrap();
+        preferring(litres, || says(&s.case, "1200 L/min, 19.96 kg/s through 0.01 m²"));
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     /// The surfaces a boundary can take are those of the mesh the solver runs on: the sides of the region on one made

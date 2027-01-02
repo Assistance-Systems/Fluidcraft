@@ -20,8 +20,8 @@ pub fn t(lang: Lang, key: &str) -> &'static str {
         "automatic" => ("automatic", "automatisk"),
         "settings" => ("Settings and their source", "Innstillinger og hvor de kommer fra"),
         "settings_note" => (
-            "Every value the run used. \u{201c}auto\u{201d} values were chosen by FluidCraft from the rule shown; you can override and lock them in the case.",
-            "Alle verdier kjøringen brukte. Verdier merket \u{201c}auto\u{201d} er valgt av FluidCraft etter regelen som står ved siden av; du kan overstyre og låse dem i caset.",
+            "Where the values of the set-up come from. \u{201c}auto\u{201d} values were chosen by FluidCraft from the rule shown; you can override and lock them in the case.",
+            "Hvor verdiene i oppsettet kommer fra. Verdier merket \u{201c}auto\u{201d} er valgt av FluidCraft etter regelen som står ved siden av; du kan overstyre og låse dem i caset.",
         ),
         "setting" => ("Setting", "Innstilling"),
         "source" => ("Source", "Kilde"),
@@ -113,6 +113,7 @@ pub fn t(lang: Lang, key: &str) -> &'static str {
             "From a family of grids (and time steps): how much the goal may still change with finer resolution. It covers discretisation error only, not modelling error (turbulence model, physics).",
             "Fra en familie av gitre (og tidssteg): hvor mye målet fortsatt kan endre seg med finere oppløsning. Dekker bare diskretiseringsfeil, ikke modellfeil (turbulensmodell, fysikk).",
         ),
+        "worked_out" => ("How it is worked out", "Slik er den regnet ut"),
         "extrapolated" => ("Extrapolated", "Ekstrapolert"),
         "order" => ("Observed order", "Observert orden"),
         "u_total" => ("Uncertainty", "Usikkerhet"),
@@ -229,6 +230,35 @@ pub fn light(lang: Lang, l: Light) -> &'static str {
     }
 }
 
+/// How an uncertainty was worked out ([`crate::uncertainty::Estimate::rule`], which is written in English).
+pub fn rule(lang: Lang, rule: &str) -> String {
+    const NB: [(&str, &str); 16] = [
+        ("GCI for two grids", "GCI for to gitre"),
+        ("GCI with safety factor", "GCI med sikkerhetsfaktor"),
+        ("oscillatory:", "svinger:"),
+        ("with the observed order", "med den observerte ordenen"),
+        ("the observed order could not be computed", "den observerte ordenen lot seg ikke regne ut"),
+        ("observed order", "den observerte ordenen"),
+        ("is outside", "er utenfor"),
+        (" is used", " er brukt"),
+        ("with the order", "med ordenen"),
+        ("the scheme should have; a third grid would show the order it has", "som metoden skal ha; et tredje gitter ville vist hvilken den har"),
+        ("the scheme should have, and at least", "som metoden skal ha, og minst"),
+        (", and |f − f₁| for a run on coarser cells than the finest", ", og |f − f₁| for en kjøring med grovere celler enn den fineste"),
+        ("combined as", "satt sammen som"),
+        ("the two finest grids agree to round-off", "de to fineste gitrene gir samme svar"),
+        // where there is no estimate
+        ("needs two grids, and three to show the order", "krever to gitre, og tre for å vise ordenen"),
+        ("differences grow with refinement: the grids are not fine enough for an estimate", "forskjellene vokser når cellene blir mindre: gitrene er ikke fine nok til et anslag"),
+    ];
+    if lang == Lang::En {
+        return rule.into();
+    }
+    let (how, runs) = rule.split_once(". From runs ").map_or((rule, None), |(how, runs)| (how, Some(runs)));
+    let how = NB.iter().fold(how.to_string(), |t, (en, nb)| t.replace(en, nb));
+    runs.map_or(how.clone(), |r| format!("{how}. Fra kjøring {}", r.replace(" and ", " og ")))
+}
+
 pub fn severity(lang: Lang, s: Severity) -> &'static str {
     let nb = lang == Lang::Nb;
     match s {
@@ -259,6 +289,30 @@ mod tests {
         let en = |e, w| problems(Lang::En, e, w);
         assert_eq!([en(1, 0), en(0, 1), en(1, 2), en(3, 1)], ["1 error", "1 warning", "1 error and 2 warnings", "3 errors and 1 warning"]);
         assert_eq!(problems(Lang::Nb, 1, 2), "1 feil og 2 advarsler");
+    }
+
+    /// Every way an uncertainty is worked out has its words in Norwegian.
+    #[test]
+    fn how_an_uncertainty_is_worked_out_is_told_in_norwegian() {
+        use crate::uncertainty::estimate;
+        let grids = [
+            vec![(1.0, 1.0)],
+            vec![(2.0, 1.1), (1.0, 1.0)],
+            vec![(2.25, 1.5), (1.5, 1.2), (1.0, 1.07)],
+            vec![(2.25, 1.9), (1.5, 1.05), (1.0, 1.0)],
+            vec![(2.25, 0.99), (1.5, 1.02), (1.0, 1.0)],
+            vec![(4.0, 1.05), (2.0, 1.1), (1.0, 0.9)],
+            vec![(2.25, 1.15), (1.5, 1.1), (1.0, 1.0)],
+            vec![(2.25, 2.1), (1.5, 2.0), (1.0, 2.0)],
+        ];
+        for g in &grids {
+            let steps = (g.len() > 2).then_some([(1e-3, 1.0), (5e-4, 1.1)]);
+            let e = estimate("Drag force", "N", g, steps, 2.0).of_a_coarser(1.3);
+            let (en, nb) = (rule(Lang::En, &e.rule), rule(Lang::Nb, &format!("{}. From runs 5 (Draft) and 1 (Standard)", e.rule)));
+            assert_eq!(en, e.rule);
+            let left: Vec<&str> = nb.split([' ', ',', ':', ';', '.']).filter(|w| ["the", "with", "and", "order", "grid", "grids", "is", "at", "From"].contains(w)).collect();
+            assert!(left.is_empty() && nb.ends_with("Fra kjøring 5 (Draft) og 1 (Standard)"), "{left:?} in {nb:?}");
+        }
     }
 
     #[test]

@@ -8,6 +8,11 @@
 //! and with room for the flames above. A side that the part stands on, or reaches, stays what it is: the
 //! ground, and the middle plane of half a model. Over a fire it measures how warm it is and how fast the
 //! air rises, and the answer of the run starts with that: the force on the part says nothing there.
+//!
+//! What comes in through an open side has been at rest. The lattice has a rule of its own for that at its
+//! outlets (docs/models/lattice-gas.md, "Still air and open sides"). In the finite volumes it takes a
+//! total pressure, and a top that lets nothing back in ([`from_rest`]) but for a gas that sinks
+//! ([`sinks`]).
 
 use crate::commands::{bad, cmd, issues, ApiError, CommandSpec, Output};
 use crate::session::Session;
@@ -15,8 +20,12 @@ use fluidcraft::case::{Case, Monitor, Report, ReportKind, RunKind, SolverMethod,
 use fluidcraft::reports::Window;
 use fluidcraft_case::fire::{characteristic_diameter_in_air, Fire, FireShape};
 use fluidcraft_case::scene::{Component, FieldRef};
-use fluidcraft_case::ObjectList;
+use fluidcraft_case::left_out::Runner;
+use fluidcraft_case::outlet::Backflow;
 use fluidcraft_case::setup::{part_length, surface_label, surface_matches, unit, Boundary, BoundaryKind, Change, Continuum, Domain, DomainUnit, Initial, Phases, Region, SetupEdit, DOMAIN_SURFACES};
+use fluidcraft_case::thermal::ThermalBc;
+use fluidcraft_case::units::{point, In};
+use fluidcraft_case::ObjectList;
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::json;
@@ -49,7 +58,7 @@ pub fn commands() -> Vec<CommandSpec> {
     vec![cmd(
         "case.still_air",
         false,
-        "Take the wind out of the case, for what makes its own flow (a fire, a warm body, a gas that rises or sinks): the sides of the domain that the wind came in through or slid along become open to the surroundings (outlets at 0 Pa), the fluid starts at rest, and the run lasts a time in seconds in place of passes of the wind. A side that the part stands on or reaches stays, and so do walls with friction and symmetry planes. Over a fire it adds two reports, how warm it is and how fast the air rises there, and a plot of them, when the case has no report of the flow yet: the answer of the run starts with them. Returns what it changed and why.",
+        "Take the wind out of the case, for what makes its own flow (a fire, a warm body, a gas that rises or sinks): the sides of the domain that the wind came in through or slid along become open to the surroundings (outlets at 0 Pa; for the finite volumes with one fluid a total pressure of 0 Pa, so that what comes in comes from rest, and a top that lets nothing back in, unless a gas heavier than the air is all that moves it), the fluid starts at rest, and the run lasts a time in seconds in place of passes of the wind. A side that the part stands on or reaches stays, and so do walls with friction and symmetry planes. Over a fire it adds two reports, how warm it is and how fast the air rises there, and a plot of them, when the case has no report of the flow yet: the answer of the run starts with them. Returns what it changed and why.",
         still_air,
     )]
 }
@@ -75,9 +84,16 @@ enum Becomes {
     OpenInPart,
 }
 
-/// Whether the wind came in through `b`, a boundary on the domain's sides.
+/// Whether a wind comes in through `b`, a boundary on the domain's sides.
 fn let_wind_in(b: &Boundary) -> bool {
-    b.kind.lets_flow_in()
+    b.kind.lets_flow_in() && !b.kind.draws_from_rest()
+}
+
+/// Whether the open sides of the case are those of [`Region::open`], where what comes in comes from rest: in the finite volumes. Through an
+/// outlet it comes in there at the outlet's own pressure and gets its speed for nothing, so that a draught grows by itself and takes the heat
+/// away. The lattice has that rule at its outlets. The other solvers of the finite volumes have no total pressure, and keep outlets.
+fn from_rest(case: &Case) -> bool {
+    case.runner() == Some(Runner::OneFluid)
 }
 
 /// Whether `b` is on the domain's sides alone.
@@ -211,7 +227,8 @@ pub(crate) fn on_the_lattice(case: &Case, r: &Region) -> bool {
     matches!(case.solver.method, SolverMethod::Lbm { .. }) && case.is_tunnel_region() && case.setup.regions.get(0).is_some_and(|x| x.name == r.name)
 }
 
-/// What still air makes of `b`, when the part reaches the sides `stays`. `None`: it stays as it is.
+/// What still air makes of `b` where its sides are outlets ([`from_rest`]), when the part reaches the sides `stays`. `None`: it stays as it
+/// is.
 fn becomes(b: &Boundary, stays: &[&str]) -> Option<Becomes> {
     if !on_the_domain(b) {
         return None;
@@ -222,9 +239,9 @@ fn becomes(b: &Boundary, stays: &[&str]) -> Option<Becomes> {
             n if n < b.surfaces.len() => Some(Becomes::OpenInPart),
             _ => None,
         },
-        // one that is held at another pressure than the surroundings blows
-        BoundaryKind::Outlet { pressure } => (pressure != 0.0).then_some(Becomes::Open),
-        _ => let_wind_in(b).then_some(Becomes::Open),
+        // one that is held at another pressure than the surroundings blows, and one that lets nothing back in is open halfway
+        BoundaryKind::Outlet { pressure } => (pressure != 0.0 || !b.backflow.is_default()).then_some(Becomes::Open),
+        _ => b.kind.lets_flow_in().then_some(Becomes::Open),
     }
 }
 
@@ -263,17 +280,31 @@ fn two_digits(x: f64) -> f64 {
     ((x / ten).round() * ten * 1e9).round() / 1e9
 }
 
-/// How fast what rises in the case goes, m/s: as the lattice finds it, or as the flames of a fire rise (McCaffrey, B.J., *Purely Buoyant
-/// Diffusion Flames: Some Experimental Results*, NBSIR 79-1910, 1979: 1.9 Q^(1/5) m/s with Q in kW). `None`: nothing in it does, as far as
-/// is known.
+/// How fast what rises in the case goes, m/s: as the lattice finds it, as the flames of a fire rise (McCaffrey, B.J., *Purely Buoyant
+/// Diffusion Flames: Some Experimental Results*, NBSIR 79-1910, 1979: 1.9 Q^(1/5) m/s with Q in kW), or as the heat of the parts makes it
+/// ([`crate::warmth`]). `None`: nothing in it does, as far as is known.
 fn rises(case: &Case, r: &Region, p: &Continuum) -> Option<f64> {
     let u = if on_the_lattice(case, r) {
         case.in_lab().tunnel_opts().carries.peak
     } else {
         let most = p.fires.iter().map(|f| f.hrr.peak()).fold(0.0, f64::max);
-        1.9 * (most / 1e3).max(0.0).powf(0.2)
+        if most > 0.0 { 1.9 * (most / 1e3).powf(0.2) } else { crate::warmth::in_still_fluid(case).map_or(0.0, |r| r.speed) }
     };
     (u.is_finite() && u > 0.0).then_some(u)
+}
+
+/// Whether what moves the fluid is a gas heavier than it, with nothing warm beside it: it spreads along the ground, and draws the air over it
+/// down after it.
+fn sinks(case: &Case, r: &Region, p: &Continuum) -> bool {
+    let start = p.energy.as_ref().map(|e| e.initial_temperature);
+    let warm = |b: &Boundary| match b.heat_condition() {
+        Some(ThermalBc::Temperature { value }) => start.is_some_and(|t| value > t),
+        Some(ThermalBc::HeatFlux { value }) => start.is_some() && value > 0.0,
+        _ => false,
+    };
+    let burns = !p.fires.is_empty() || p.species.as_ref().is_some_and(|s| s.reactions.is_some());
+    let gases = crate::advice::source_densities(p, Some(r));
+    !gases.is_empty() && gases.iter().all(|(_, over_air)| *over_air > 1.0) && !burns && !r.boundaries.iter().any(warm) && !case.setup.solids.iter().any(|b| b.makes_heat())
 }
 
 fn still_air(s: &mut Session, q: StillAir) -> Result<Output, ApiError> {
@@ -333,7 +364,21 @@ fn still_air(s: &mut Session, q: StillAir) -> Result<Output, ApiError> {
     let stays = reached(&s.case, &r, &p, size);
     let open = |name: &str| SetupEdit::SetBoundary { region: r.name.clone(), name: name.into(), kind: Some(BoundaryKind::Outlet { pressure: 0.0 }), surfaces: None, damping: None };
     let mut opened = vec![];
-    for b in r.boundaries.iter() {
+    let whole = "open, at the pressure of the surroundings";
+    let in_from_rest = from_rest(&s.case);
+    if in_from_rest {
+        // (a wall with friction is one of the room that the air stands still in)
+        let walls = r.boundaries.iter().filter(|b| b.kind == BoundaryKind::Wall { slip: false }).flat_map(|b| b.surfaces.iter().cloned());
+        let except: Vec<String> = stays.iter().map(|x| x.to_string()).chain(walls).collect();
+        if r.has_sides_to_open(&except) {
+            let from_above = sinks(&s.case, &r, &p);
+            for c in edit(s, SetupEdit::OpenRegion { region: r.name.clone(), except, from_above })?.changes {
+                change(format!("boundary \"{}\"", c.value), whole.into(), c.reason);
+                opened.push(c.value);
+            }
+        }
+    }
+    for b in r.boundaries.iter().filter(|_| !in_from_rest) {
         let Some(what) = becomes(b, &stays) else { continue };
         let was = with_article(b.kind.type_of().words());
         let pieces: Vec<String> = match what {
@@ -346,7 +391,10 @@ fn still_air(s: &mut Session, q: StillAir) -> Result<Output, ApiError> {
         };
         for name in pieces {
             edit(s, open(&name))?;
-            change(format!("boundary \"{name}\""), "open, at the pressure of the surroundings".into(), format!("it was {was}, and air comes in and goes out there now"));
+            if !b.backflow.is_default() {
+                edit(s, SetupEdit::SetBoundaryBackflow { region: r.name.clone(), name: name.clone(), backflow: Backflow::Normal })?;
+            }
+            change(format!("boundary \"{name}\""), whole.into(), format!("it was {was}, and air comes in and goes out there now"));
             opened.push(name);
         }
     }
@@ -365,7 +413,8 @@ fn still_air(s: &mut Session, q: StillAir) -> Result<Output, ApiError> {
         edit(s, SetupEdit::SetBoundary { region: r.name.clone(), name: b.name.clone(), kind: Some(BoundaryKind::Wall { slip: false }), surfaces: None, damping: None })?;
         change(format!("boundary \"{}\"", b.name), "a wall".into(), format!("it was {was}, and it is the ground that the part stands on"));
     }
-    for side in stays.iter().filter(|x| !(q.ground == Some(true) && **x == GROUND) && of(s, x).is_some_and(|b| b.kind != BoundaryKind::Outlet { pressure: 0.0 })) {
+    let shut = |b: &Boundary| b.kind != BoundaryKind::Outlet { pressure: 0.0 } && !b.kind.draws_from_rest();
+    for side in stays.iter().filter(|x| !(q.ground == Some(true) && **x == GROUND) && of(s, x).is_some_and(|b| shut(&b))) {
         notes.push(format!("the {} side stays as it is: the part stands on it or reaches it", surface_label(side)));
     }
     if q.ground.is_none() && size.is_some() && z_is_up(&p) && of(s, GROUND).is_some_and(|b| opened.contains(&b.name)) {
@@ -389,7 +438,8 @@ fn still_air(s: &mut Session, q: StillAir) -> Result<Output, ApiError> {
     if on_the_lattice(&s.case, &r) {
         if let Some(v) = u.map(|u| two_digits(REFERENCE * u)).filter(|v| *v != s.case.tunnel.speed && s.case.tunnel.speed > 0.5 * v / REFERENCE) {
             s.case.set_free_stream_speed(v);
-            change("the case's speed".into(), format!("{v} m/s"), format!("for reference only: nothing blows, and what rises goes at about {} m/s, so the time steps can be longer", two_digits(v / REFERENCE)));
+            let rises = In(two_digits(v / REFERENCE), "m/s");
+            change("the case's speed".into(), In(v, "m/s").to_string(), format!("for reference only: nothing blows, and what rises goes at about {rises}, so the time steps can be longer"));
         }
     }
 
@@ -406,7 +456,7 @@ fn still_air(s: &mut Session, q: StillAir) -> Result<Output, ApiError> {
         (Some(t), ..) => (t, "as you gave it".to_string()),
         (None, Some(u), Some(h)) => {
             let grows = if grown > 0.0 { format!("the fire is at its highest after {} s, and then ", two_digits(grown)) } else { String::new() };
-            (round_up(grown + CROSSINGS * h / u), format!("{grows}what rises goes the {} m of the domain's height {CROSSINGS} times, at about {} m/s", two_digits(h), two_digits(u)))
+            (round_up(grown + CROSSINGS * h / u), format!("{grows}what rises goes the {} of the domain's height {CROSSINGS} times, at about {}", In(two_digits(h), "m"), In(two_digits(u), "m/s")))
         }
         _ => {
             if !timed && !steady {
@@ -465,7 +515,7 @@ fn still_air(s: &mut Session, q: StillAir) -> Result<Output, ApiError> {
         ];
         let [warm, fast] = [0, 1].map(|k| new[k].name.clone());
         let mean = last.map_or(String::new(), |t| format!(", each a mean over the last {t} s"));
-        change("the reports".into(), format!("\"{warm}\" and \"{fast}\" at ({}, {}, {}) m{mean}", at[0], at[1], at[2]), "what the run says starts with them: the force on the part tells nothing about a fire in still air".into());
+        change("the reports".into(), format!("\"{warm}\" and \"{fast}\" at {}{mean}", point(at, "m", |x| x.to_string())), "what the run says starts with them: the force on the part tells nothing about a fire in still air".into());
         let plot = Monitor::of(&s.case.monitors.unique_name(&format!("Over {over}")), &[warm.as_str(), fast.as_str()]);
         s.case.reports.0.splice(0..0, new);
         s.case.monitors.0.insert(0, plot);
@@ -486,7 +536,7 @@ fn still_air(s: &mut Session, q: StillAir) -> Result<Output, ApiError> {
 
 /// `x`, a length of the domain `d`, with its unit.
 fn length(d: &Domain, x: f64) -> String {
-    format!("{x} {}", if d.unit == DomainUnit::Metres { "m" } else { "part lengths" })
+    if d.unit == DomainUnit::Metres { In(x, "m").to_string() } else { format!("{x} part lengths") }
 }
 
 /// "an inlet", "a wall without friction".
@@ -725,7 +775,8 @@ mod tests {
         assert!(execute(&mut s, "case.still_air", json!({"seconds": 0.0})).is_err() && execute(&mut s, "case.still_air", json!({"region": "Sea"})).is_err());
     }
 
-    /// The finite volumes have the same sides, and their fire rises as McCaffrey's; a steady run has no seconds to count.
+    /// In the finite volumes what comes in through the sides comes from rest, and their fire rises as McCaffrey's; a steady run has no seconds
+    /// to count.
     #[test]
     fn the_finite_volumes_too() {
         let mut s = tunnel(0.0);
@@ -739,7 +790,55 @@ mod tests {
         ok(&mut s, "physics.set", json!({"name": "Fluid", "time": "transient"}));
         let r = ok(&mut s, "case.still_air", json!({"seconds": 5.0}));
         assert!(ends(&s).contains(&StopKind::PhysicalTime { seconds: 5.0 }) && found(&r, "bp.fire.still_air") == 0, "{:?}, {:#}", ends(&s), r["issues"]);
-        assert_eq!(kinds(&s).iter().filter(|(_, k)| *k == OPEN).count(), 5, "{:?}", kinds(&s));
+        let rest = BoundaryKind::TotalPressureInlet { total_pressure: 0.0, direction: None, temperature: None };
+        let named = |s: &Session| s.case.setup.regions.0[0].boundaries.iter().map(|b| (b.name.clone(), b.kind.clone(), b.surfaces.len())).collect::<Vec<_>>();
+        let open = [("Open sides".to_string(), rest.clone(), 4), ("Open top".into(), OPEN, 1)];
+        assert!(open.iter().all(|b| named(&s).contains(b)), "{:?}", named(&s));
+        assert!(nothing_blows(&s.case, &s.case.setup.regions.0[0]) && s.case.setup.regions.0[0].boundaries.by_name("Open top").unwrap().backflow == Backflow::Prevent);
+        // the advice no longer goes by the speed that the tunnel had
+        let by_the_wind = ["bp.physics.transitional", "bp.physics.laminar_at_high_re", "bp.time.step"];
+        assert!(s.issues().iter().all(|i| !by_the_wind.contains(&i.rule.as_str())), "{:?}", s.issues());
+        // (the part stands on the floor, which slides as it did)
+        assert_eq!(kinds(&s).iter().find(|(x, _)| x == GROUND).unwrap().1, BoundaryKind::Wall { slip: true });
+        let again = ok(&mut s, "case.still_air", json!({}));
+        assert!(again["changes"].as_array().unwrap().is_empty(), "{:#}", again["changes"]);
+
+        // the lattice has outlets that do as much, and has them again when it runs the case: one command each way
+        ok(&mut s, "solver.set", json!({"method": {"method": "lbm", "collision": "cumulant", "gpu": false}}));
+        ok(&mut s, "case.still_air", json!({}));
+        let of = |s: &Session| s.case.setup.regions.0[0].boundaries.iter().filter(|b| b.name.starts_with("Open")).map(|b| (b.kind.clone(), b.backflow)).collect::<Vec<_>>();
+        assert_eq!(of(&s), vec![(OPEN, Backflow::Normal); 2]);
+        ok(&mut s, "solver.set", json!({"method": {"method": "fv_rans", "time": "transient", "turbulence": "k_omega_sst"}}));
+        ok(&mut s, "case.still_air", json!({}));
+        assert_eq!(of(&s), [(rest.clone(), Backflow::Normal), (OPEN, Backflow::Prevent)]);
+
+        // a gas heavier than the air draws it down after it, so that the top lets it in from rest like the sides; beside a fire it rises
+        let mut g = tunnel(0.0);
+        ok(&mut g, "solver.set", json!({"method": {"method": "fv_rans", "time": "transient", "turbulence": "k_omega_sst"}}));
+        ok(&mut g, "species.add", json!({"physics": "Fluid", "component": {"gas": "co2"}}));
+        let leak = json!({"name": "Leak", "gas": "co2", "mass_flow": 0.05, "shape": {"type": "box", "min": [0.8, -0.3, 0.0], "max": [1.2, 0.3, 0.3]}});
+        ok(&mut g, "release.set", json!({"physics": "Fluid", "release": leak}));
+        let r = ok(&mut g, "case.still_air", json!({"seconds": 5.0}));
+        assert!(named(&g).contains(&("Open sides".to_string(), rest.clone(), 5)) && g.case.setup.regions.0[0].boundaries.by_name("Open top").is_none(), "{:?}", named(&g));
+        assert!(r["changes"].as_array().unwrap().iter().any(|c| c["reason"] == "\u{2212}X, +X, \u{2212}Y, +Y, +Z: what comes in comes from rest"), "{:#}", r["changes"]);
+        let again = ok(&mut g, "case.still_air", json!({}));
+        assert!(again["changes"].as_array().unwrap().is_empty(), "{:#}", again["changes"]);
+        burns(&mut g, json!({"type": "constant", "hrr": 1e5}));
+        ok(&mut g, "case.still_air", json!({}));
+        assert!(open.iter().all(|b| named(&g).contains(b)), "{:?}", named(&g));
+
+        // a room with walls round it that is open above has its one opening for both: the fire may run
+        ok(&mut s, "boundary.type", json!({"region": "Tunnel", "name": "Open sides", "type": "wall"}));
+        ok(&mut s, "case.still_air", json!({}));
+        assert!(named(&s).contains(&("Open top".to_string(), rest, 1)), "{:?}", named(&s));
+        assert!(!s.issues().iter().any(|i| i.rule == "fire.no_opening"));
+
+        // a room with walls all round is not opened: no wind blows there
+        ok(&mut s, "boundary.type", json!({"region": "Tunnel", "name": "Open top", "type": "wall"}));
+        ok(&mut s, "boundary.type", json!({"region": "Tunnel", "name": "Tunnel sides", "type": "wall"}));
+        let room = kinds(&s);
+        ok(&mut s, "case.still_air", json!({}));
+        assert_eq!(kinds(&s), room);
     }
 
     #[test]

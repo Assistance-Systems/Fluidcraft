@@ -166,7 +166,7 @@ pub(crate) fn parameter_list(s: &mut Session, _: crate::commands::NoParams) -> R
 }
 
 fn binding_json(c: &Case, values: &Values, b: &Binding) -> Value {
-    let dim = params::field_dim(&b.node, &b.field);
+    let dim = c.number_dim(&b.node, &b.field);
     let now = c.number_at(&b.node, &b.field).ok();
     let mut r = json!({"node": b.node, "field": b.field, "expression": b.expression, "value": now, "text": now.map(|x| show_in(x, dim))});
     if let Err(e) = c.check_binding(values, b) {
@@ -303,7 +303,7 @@ pub(crate) fn value_bind(s: &mut Session, p: ValueBind) -> Result<Output, ApiErr
     // an expression replaces a table the number followed
     crate::given::expression_replaces_table(s, &node, &field);
     apply(s);
-    let dim = params::field_dim(&node, &field);
+    let dim = s.case.number_dim(&node, &field);
     Ok(json!({"node": node, "field": field, "expression": b.expression, "value": q.si, "text": show_in(q.si, dim), "problems": problems(s)}).into())
 }
 
@@ -316,7 +316,7 @@ pub(crate) fn value_unbind(s: &mut Session, p: ValueUnbind) -> Result<Output, Ap
     };
     let b = s.case.bindings.remove(i);
     let now = s.case.number_at(&node, &b.field).ok();
-    let dim = params::field_dim(&node, &b.field);
+    let dim = s.case.number_dim(&node, &b.field);
     Ok(json!({"node": node, "field": b.field, "was": b.expression, "value": now, "text": now.map(|x| show_in(x, dim))}).into())
 }
 

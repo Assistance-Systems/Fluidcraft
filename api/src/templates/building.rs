@@ -4,7 +4,7 @@
 //! ground, with the room around it that the guidelines for such simulations ask for (COST Action 732,
 //! Franke et al. 2007: [`WindOnBuilding::domain`]).
 
-use super::{import, part_box, picture, region, step};
+use super::{import, part_box, picture, region, stands, step};
 use crate::changes::with_unit;
 use crate::commands::{bad, within, ApiError};
 use crate::labels::num;
@@ -27,7 +27,7 @@ pub(super) fn set_up(s: &mut Session, b: &WindOnBuilding) -> Result<Vec<String>,
     let (lo, hi) = part_box(s)?;
     let size = [0, 1, 2].map(|a| hi[a] - lo[a]);
     let mut notes: Vec<String> = unit.into_iter().collect();
-    notes.push(format!("{name} is {} along the wind, {} across it and {} high", with_unit(size[0], "m"), with_unit(size[1], "m"), with_unit(size[2], "m")));
+    notes.push(stands(&name, (lo, hi), "the wind"));
     if turn != 0.0 {
         notes.push(format!("it is turned by {}° about the vertical axis, so that the wind from {} runs along +X", num(turn), bearing(from)));
     }
@@ -45,6 +45,8 @@ pub(super) fn set_up(s: &mut Session, b: &WindOnBuilding) -> Result<Vec<String>,
     let wind = WindProfile { roughness_length: b.land.unwrap_or(WindOnBuilding::LAND).roughness_length(), ..WindProfile::default() };
     step(s, "boundary.roughness", json!({"region": region, "name": "Ground", "roughness": {"type": "roughness_length", "length": wind.roughness_length}}))?;
     step(s, "boundary.wind", json!({"region": region, "name": inlet, "wind": wind}))?;
+    // (else the run has far too much wind near the ground, and the friction there takes hundreds of iterations to stop it)
+    step(s, "region.initial", json!({"region": region, "initial": {"type": "from_inlets"}}))?;
     let speed = b.speed.unwrap_or(WindOnBuilding::SPEED);
     let high = wind.reference_height;
     notes.push(format!(

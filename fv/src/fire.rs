@@ -234,7 +234,7 @@ fn near_opening(flow: &Simple, f: &Fire, cells: &[usize], volume: f64, boundarie
     let reach = flames.max(fc::characteristic_diameter_in_air(f.hrr.peak()));
     let mut nearest: Option<(f64, &str)> = None;
     for (patch, b) in boundaries {
-        if !matches!(b.kind, fluidcraft_case::setup::BoundaryKind::Outlet { .. }) {
+        if !b.kind.lets_out() {
             continue;
         }
         let Some(p) = m.mesh.patch(patch) else { continue };

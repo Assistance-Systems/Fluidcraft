@@ -29,6 +29,7 @@
 use crate::issue::{Issue, NodePath};
 use crate::objects::{Named, ObjectList};
 use crate::setup::{Body, Initial, Phases, Setup, STANDARD_GRAVITY};
+use crate::units::In;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -633,12 +634,12 @@ fn line_issues(s: &Setup, b: &Body, l: &MooringLine, sea: &Sea) -> Vec<Issue> {
     let dynamic = l.kind == LineType::Dynamic;
     let catenary = l.kind == LineType::Catenary || dynamic;
     if l.length <= 0.0 && !(l.kind == LineType::Spring && l.length == 0.0) {
-        v.push(Issue::error(node.clone(), format!("{what}: its length must be above zero (it is {} m)", l.length)).rule("mooring.length"));
+        v.push(Issue::error(node.clone(), format!("{what}: its length must be above zero (it is {})", In(l.length, "m"))).rule("mooring.length"));
     }
     match l.kind {
         LineType::Catenary | LineType::Taut | LineType::Dynamic if l.ea <= 0.0 => {
             v.push(
-                Issue::error(node.clone(), format!("{what}: its axial stiffness EA must be above zero (it is {} N); EA is Young's modulus times the cross-section: 7.536e8 N for the 0.0766 m chain of the OC4 DeepCwind platform", l.ea))
+                Issue::error(node.clone(), format!("{what}: its axial stiffness EA must be above zero (it is {}); EA is Young's modulus times the cross-section: 7.536e8 N for the 0.0766 m chain of the OC4 DeepCwind platform", In(l.ea, "N")))
                     .rule("mooring.stiffness"),
             );
         }
@@ -656,7 +657,7 @@ fn line_issues(s: &Setup, b: &Body, l: &MooringLine, sea: &Sea) -> Vec<Issue> {
         let mut nl = l.clone();
         nl.mbl = None;
         v.push(set_fix(
-            Issue::error(node.clone(), format!("{what}: its minimum breaking load must be above zero (it is {m} N)")).rule("mooring.mbl"),
+            Issue::error(node.clone(), format!("{what}: its minimum breaking load must be above zero (it is {m})", m = In(m, "N"))).rule("mooring.mbl"),
             "Leave the breaking load out",
             &b.name,
             nl,
@@ -705,7 +706,7 @@ fn line_issues(s: &Setup, b: &Body, l: &MooringLine, sea: &Sea) -> Vec<Issue> {
             v.push(
                 Issue::warning(
                     node.clone(),
-                    format!("{what}: its anchor is {:.2} m above the calm water; an anchor of a mooring line lies on the seabed", sea.height(l.anchor) - level),
+                    format!("{what}: its anchor is {:.2} above the calm water; an anchor of a mooring line lies on the seabed", In(sea.height(l.anchor) - level, "m")),
                 )
                 .rule("mooring.anchor_above_water")
                 .at(l.anchor),
@@ -722,7 +723,7 @@ fn line_issues(s: &Setup, b: &Body, l: &MooringLine, sea: &Sea) -> Vec<Issue> {
             set_fix(
                 Issue::warning(
                     node.clone(),
-                    format!("{what}: its fairlead is {fa:.1} m from the body's centre of gravity and its anchor only {an:.1} m: are they swapped? The fairlead is the point on the body, the anchor the fixed point"),
+                    format!("{what}: its fairlead is {fa:.1} from the body's centre of gravity and its anchor only {an:.1}: are they swapped? The fairlead is the point on the body, the anchor the fixed point", fa = In(fa, "m"), an = In(an, "m")),
                 ),
                 "Swap anchor and fairlead",
                 &b.name,
@@ -743,7 +744,7 @@ fn line_issues(s: &Setup, b: &Body, l: &MooringLine, sea: &Sea) -> Vec<Issue> {
         v.push(
             Issue::error(
                 node.clone(),
-                format!("{what}: the fairlead is not above the anchor (it is {:.2} m below): a catenary hangs from the fairlead down to its anchor on the seabed", -rise),
+                format!("{what}: the fairlead is not above the anchor (it is {:.2} below): a catenary hangs from the fairlead down to its anchor on the seabed", In(-rise, "m")),
             )
             .rule("mooring.fairlead_below")
             .at(f),
@@ -753,9 +754,10 @@ fn line_issues(s: &Setup, b: &Body, l: &MooringLine, sea: &Sea) -> Vec<Issue> {
             Issue::info(
                 node.clone(),
                 format!(
-                    "{what} is {:.2} m long and its ends are {dist:.2} m apart: it starts pulled straight and stretched by {:.2} %, like a taut leg",
-                    l.length,
-                    100.0 * (dist / l.length - 1.0)
+                    "{what} is {:.2} long and its ends are {dist:.2} apart: it starts pulled straight and stretched by {:.2} %, like a taut leg",
+                    In(l.length, "m"),
+                    100.0 * (dist / l.length - 1.0),
+                    dist = In(dist, "m")
                 ),
             )
             .rule("mooring.taut"),
@@ -770,10 +772,11 @@ fn line_issues(s: &Setup, b: &Body, l: &MooringLine, sea: &Sea) -> Vec<Issue> {
                 Issue::warning(
                     node.clone(),
                     format!(
-                        "{what} is {:.2} m long but its ends are {dist:.2} m apart: it starts pulled straight and stretched by {:.2} % (about {:.0} kN), so it is a taut line, not a hanging catenary",
-                        l.length,
+                        "{what} is {:.2} long but its ends are {dist:.2} apart: it starts pulled straight and stretched by {:.2} % (about {:.0}), so it is a taut line, not a hanging catenary",
+                        In(l.length, "m"),
                         100.0 * strain,
-                        l.ea * strain / 1e3
+                        In(l.ea * strain / 1e3, "kN"),
+                        dist = In(dist, "m")
                     ),
                 ),
                 "Make it a taut line",
@@ -781,7 +784,7 @@ fn line_issues(s: &Setup, b: &Body, l: &MooringLine, sea: &Sea) -> Vec<Issue> {
                 nl,
             )
             .rule("mooring.taut")
-            .hint(format!("or lengthen it to more than {dist:.1} m so it hangs as a catenary")),
+            .hint(format!("or lengthen it to more than {dist:.1} so it hangs as a catenary", dist = In(dist, "m"))),
         );
     } else if catenary && rise > 0.0 {
         let horizontal = (dist * dist - rise * rise).max(0.0).sqrt();
@@ -790,9 +793,9 @@ fn line_issues(s: &Setup, b: &Body, l: &MooringLine, sea: &Sea) -> Vec<Issue> {
                 Issue::info(
                     node.clone(),
                     format!(
-                        "{what} is {:.1} m long, more than its anchor's distance plus the depth ({:.1} m): part of it lies in a heap on the seabed, and it holds the body only by the weight of the part that hangs",
-                        l.length,
-                        horizontal + rise
+                        "{what} is {:.1} long, more than its anchor's distance plus the depth ({:.1}): part of it lies in a heap on the seabed, and it holds the body only by the weight of the part that hangs",
+                        In(l.length, "m"),
+                        In(horizontal + rise, "m")
                     ),
                 )
                 .rule("mooring.slack"),
@@ -803,7 +806,11 @@ fn line_issues(s: &Setup, b: &Body, l: &MooringLine, sea: &Sea) -> Vec<Issue> {
         v.push(
             Issue::info(
                 node.clone(),
-                format!("{what} starts slack: its ends are {dist:.2} m apart, less than its {:.2} m length, so it pulls only once the body has moved that far", l.length),
+                format!(
+                    "{what} starts slack: its ends are {dist:.2} apart, less than its {:.2} length, so it pulls only once the body has moved that far",
+                    In(l.length, "m"),
+                    dist = In(dist, "m")
+                ),
             )
             .rule("mooring.taut_slack"),
         );
@@ -874,7 +881,7 @@ fn dynamic_issues(s: &Setup, b: &Body, l: &MooringLine, sea: &Sea, node: &NodePa
             v.push(set_fix(
                 Issue::error(
                     node.clone(),
-                    format!("{what}: its clump \"{}\" is {} m along a line of {} m: it must lie between the anchor and the fairlead", c.name, c.distance, l.length),
+                    format!("{what}: its clump \"{}\" is {} along a line of {}: it must lie between the anchor and the fairlead", c.name, In(c.distance, "m"), In(l.length, "m")),
                 )
                 .rule("mooring.dynamic_clump"),
                 "Move it inside the line",
@@ -908,8 +915,9 @@ fn dynamic_issues(s: &Setup, b: &Body, l: &MooringLine, sea: &Sea, node: &NodePa
             Issue::warning(
                 node.clone(),
                 format!(
-                    "{what}: a segment is {l0:.2} m long, less than 5 diameters ({:.2} m): the drag and added mass of a node stand for a piece of line too short for a cylinder",
-                    5.0 * r.diameter
+                    "{what}: a segment is {l0:.2} long, less than 5 diameters ({:.2}): the drag and added mass of a node stand for a piece of line too short for a cylinder",
+                    In(5.0 * r.diameter, "m"),
+                    l0 = In(l0, "m")
                 ),
             )
             .rule("mooring.dynamic_short_segment"),
@@ -926,7 +934,7 @@ fn dynamic_issues(s: &Setup, b: &Body, l: &MooringLine, sea: &Sea, node: &NodePa
             // 100 sub-steps a time step: the stable step goes with the segment length, so with 1/N
             let target = ((r.segments as f64 * 100.0 * h / dt).floor() as usize).clamp(10, r.segments);
             v.push(fix_auto(
-                Issue::warning(node.clone(), format!("{what}: its segments are {l0:.2} m long, so the line's own explicit time step is {h:.1e} s and each time step of {dt:.1e} s takes {n:.0} sub-steps of it: the run slows down; fewer, longer segments cost less")).rule("mooring.dynamic_substeps"),
+                Issue::warning(node.clone(), format!("{what}: its segments are {l0:.2} long, so the line's own explicit time step is {h:.1e} s and each time step of {dt:.1e} s takes {n:.0} sub-steps of it: the run slows down; fewer, longer segments cost less", l0 = In(l0, "m"))).rule("mooring.dynamic_substeps"),
                 &format!("Use {target} segments"),
                 &|x| x.dynamic.segments = Some(target),
             ));

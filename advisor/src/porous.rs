@@ -5,6 +5,7 @@
 
 use crate::{Facts, SolverKind};
 use fluidcraft_case::porous::{ScreenModel, TWINE_RE_RANGE};
+use fluidcraft_case::units::written;
 use fluidcraft_case::{Issue, NodePath};
 use serde::{Deserialize, Serialize};
 
@@ -126,11 +127,11 @@ fn cells_across(p: &PorousFacts, v: &mut Vec<Issue>) {
             Issue::warning(
                 node(p),
                 format!(
-                    "{what} of \"{}\" is {} m thick, {:.1} cells of {} m: give it at least {MIN_CELLS_ACROSS:.0} cells across (a refinement zone around it, or a thicker layer), or the force lands on a jagged band and the velocities wiggle at its edges",
+                    "{what} of \"{}\" is {} thick, {:.1} cells of {}: give it at least {MIN_CELLS_ACROSS:.0} cells across (a refinement zone around it, or a thicker layer), or the force lands on a jagged band and the velocities wiggle at its edges",
                     p.zone,
-                    short(across),
+                    written(across, "m", short),
                     n,
-                    short(cell)
+                    written(cell, "m", short)
                 ),
             )
             .rule("bp.porous.cells_across"),
@@ -161,11 +162,11 @@ fn cell_loss(p: &PorousFacts, v: &mut Vec<Issue>) {
         Issue::info(
             node(p),
             format!(
-                "zone \"{}\" takes about {} dynamic pressures in each cell along the flow ({:.0} cells of {} m): where the resistance jumps at its faces the cell velocities wiggle and its pressure drop comes out low by about one cell's share, here roughly {} %; finer cells in the zone (a refinement zone around it) shrink both",
+                "zone \"{}\" takes about {} dynamic pressures in each cell along the flow ({:.0} cells of {}): where the resistance jumps at its faces the cell velocities wiggle and its pressure drop comes out low by about one cell's share, here roughly {} %; finer cells in the zone (a refinement zone around it) shrink both",
                 p.zone,
                 short(per_cell),
                 n,
-                short(cell),
+                written(cell, "m", short),
                 short(error)
             ),
         )

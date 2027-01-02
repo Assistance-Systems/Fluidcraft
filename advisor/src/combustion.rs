@@ -7,6 +7,7 @@
 use crate::{Facts, SolverKind};
 use fluidcraft_case::combustion::{has_k_epsilon, RateModel};
 use fluidcraft_case::setup::Turbulence;
+use fluidcraft_case::units::In;
 use fluidcraft_case::{Issue, NodePath};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -51,11 +52,11 @@ pub const RADIATING_SIZE: f64 = 1.0;
 fn mm(x: f64) -> String {
     let v = x * 1e3;
     if v >= 10.0 {
-        format!("{v:.0} mm")
+        format!("{v:.0}", v = In(v, "mm"))
     } else if v >= 0.1 {
-        format!("{v:.2} mm")
+        format!("{v:.2}", v = In(v, "mm"))
     } else {
-        format!("{v:.3} mm")
+        format!("{v:.3}", v = In(v, "mm"))
     }
 }
 
@@ -146,7 +147,8 @@ pub(crate) fn rules(f: &Facts, v: &mut Vec<Issue>) {
             Issue::warning(
                 NodePath::new(&["physics", &r.physics, "energy"]),
                 format!(
-                    "the flame burns in a space {size:.1} m across: flames this size give off 10 to 40 % of their heat as radiation (the sootier the more), but {how}, so that heat stays in the gas and the flame and its products run too hot"
+                    "the flame burns in a space {size:.1} across: flames this size give off 10 to 40 % of their heat as radiation (the sootier the more), but {how}, so that heat stays in the gas and the flame and its products run too hot",
+                    size = In(size, "m")
                 ),
             )
             .rule("bp.reactions.radiation")

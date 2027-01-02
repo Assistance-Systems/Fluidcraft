@@ -39,13 +39,10 @@ pub fn now_utc() -> String {
 }
 
 impl Stamp {
-    /// A stamp for FluidCraft `version`, made now, over the case text and the part bytes.
-    pub fn new(version: &str, case_text: &str, part: Option<&[u8]>) -> Stamp {
-        let mut parts: Vec<&[u8]> = vec![case_text.as_bytes()];
-        if let Some(p) = part {
-            parts.push(p);
-        }
-        Stamp { software: "FluidCraft".into(), version: version.into(), generated: now_utc(), input_hash: input_hash(&parts), case_file: None, part_file: None }
+    /// A stamp for FluidCraft `version`, made now, over the case text and the bytes of the files its parts are read from.
+    pub fn new(version: &str, case_text: &str, parts: &[Vec<u8>]) -> Stamp {
+        let all: Vec<&[u8]> = std::iter::once(case_text.as_bytes()).chain(parts.iter().map(Vec::as_slice)).collect();
+        Stamp { software: "FluidCraft".into(), version: version.into(), generated: now_utc(), input_hash: input_hash(&all), case_file: None, part_files: vec![] }
     }
 }
 
@@ -66,5 +63,10 @@ mod tests {
         assert_ne!(input_hash(&[b"ab", b"c"]), input_hash(&[b"a", b"bc"]));
         assert_eq!(input_hash(&[b"x"]).len(), 64);
         assert_eq!(input_hash(&[b"x"]), input_hash(&[b"x"]));
+        // the case with every file that its parts are read from
+        let of = |parts: &[&[u8]]| Stamp::new("0", "case", &parts.iter().map(|p| p.to_vec()).collect::<Vec<_>>()).input_hash;
+        assert_eq!(of(&[b"chip", b"board"]), of(&[b"chip", b"board"]));
+        assert_ne!(of(&[b"chip", b"board"]), of(&[b"chip", b"plate"]));
+        assert_ne!(of(&[b"chip"]), of(&[]));
     }
 }

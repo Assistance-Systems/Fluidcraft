@@ -4,7 +4,7 @@
 Which cases have been run, with what result, and which need a new run because the code they
 depend on has changed since. The full history is `results/validation_runs.jsonl`.
 
-**251 cases: 1 up to date, 248 stale, 2 never run.**
+**251 cases: 0 up to date, 249 stale, 2 never run.**
 
 *Up to date*: the source of the crates the case uses and its own folder are byte for byte what they were at the last recorded run. *Stale*: something changed since, so run it again (`cargo xtask status --run`). The "Declared" column is the status the case claims in its case.toml; "Last run" is the ledger.
 
@@ -260,7 +260,7 @@ depend on has changed since. The full history is `results/validation_runs.jsonl`
 | vof-wave-tank | wave-tank | finite volume, free surface (VOF) | verified | STALE | PASS | quick | 0.14.0 | 2027-01-01 12:10:00 | b12eeb2+ | vm |
 | vof-wedge | wedge | finite volume, free surface (VOF) | validated | STALE | PASS | quick | 0.14.0 | 2027-01-01 12:10:04 | b12eeb2+ | vm |
 | vof-wedge-drop | wedge-drop | finite volume, free surface (VOF) | partial | STALE | PASS | quick | 0.14.0 | 2027-01-01 12:10:24 | b12eeb2+ | vm |
-| waves-theory | theory | wave solver | verified | up to date | PASS | quick | 0.14.0 | 2027-01-01 12:10:30 | b12eeb2+ | vm |
+| waves-theory | theory | wave solver | verified | STALE | PASS | quick | 0.14.0 | 2027-01-01 12:10:30 | b12eeb2+ | vm |
 
 ## Phenomena checked by more than one case (10 of 233)
 

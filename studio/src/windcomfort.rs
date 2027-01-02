@@ -13,6 +13,7 @@ use fluidcraft::preflight::{level_of, Level};
 use fluidcraft_api::changes::{self, Changed};
 use fluidcraft_api::wind_comfort::{all, outlook, shares, time_left, without_gusts, Known, Outlook, Shares, StudySolver};
 use fluidcraft_api::Session;
+use fluidcraft_case::units::In;
 use fluidcraft_case::wind::Land;
 use fluidcraft_case::wind_comfort::{PointWind, WindComfort, WindStandard};
 use fluidcraft_report::wind_comfort::{bearing, danger_limit, limit, small_share, CLASS_COLOURS, RISK_COLOUR};
@@ -207,12 +208,12 @@ impl WindComfortWindow {
             ui.label("Terrain").on_hover_text("What the wind blows over on its way to the buildings: the rougher, the less wind near the ground.");
             let shown = match (t.land, rough) {
                 (Some(l), _) => l.label().to_string(),
-                (None, Some(z)) if Land::nearest(z).roughness_length() != z => format!("Roughness length {z} m"),
+                (None, Some(z)) if Land::nearest(z).roughness_length() != z => format!("Roughness length {z}", z = In(z, "m")),
                 (None, z) => z.map_or(Land::default(), Land::nearest).label().to_string(),
             };
             egui::ComboBox::from_id_salt("wind_comfort_land").selected_text(shown).width(230.0).show_ui(ui, |ui| {
                 for l in Land::ALL {
-                    ui.selectable_value(&mut t.land, Some(l), l.label()).on_hover_text(format!("roughness length {} m", l.roughness_length()));
+                    ui.selectable_value(&mut t.land, Some(l), l.label()).on_hover_text(format!("roughness length {}", In(l.roughness_length(), "m")));
                 }
             });
             ui.end_row();
@@ -309,7 +310,7 @@ impl WindComfortWindow {
             ui.label("Wind of the place").on_hover_text("How often the wind comes from each direction and how strong it is then. Another station or other years need no new runs.");
             ui.horizontal_wrapped(|ui| {
                 match &w.climate {
-                    Some(c) => ui.label(format!("{}{:.1} m/s in the mean, {} directions", if c.place.is_empty() { String::new() } else { format!("{}: ", c.place) }, c.mean(), c.sectors.len())),
+                    Some(c) => ui.label(format!("{}{:.1} in the mean, {} directions", if c.place.is_empty() { String::new() } else { format!("{}: ", c.place) }, In(c.mean(), "m/s"), c.sectors.len())),
                     None => ui.colored_label(crate::preflight::warning_text(ui), "none yet"),
                 };
                 let tip = "A CSV file with one row an hour: the wind speed and the direction it comes from, as seklima.met.no, KNMI and Open-Meteo give them";
@@ -636,7 +637,7 @@ fn map(ui: &mut egui::Ui, k: &Known, g: &Ground, picture: &TextureHandle, high: 
     let Some(i) = m.nearest(place[0], place[1]) else { return };
     r.on_hover_ui_at_pointer(|ui| {
         let [x, y] = m.point(i);
-        ui.weak(format!("x {x:.1} m, y {y:.1} m"));
+        ui.weak(format!("x {x:.1}, y {y:.1}", x = In(x, "m"), y = In(y, "m")));
         match &g.points[i] {
             Some(p) => {
                 say(ui, g.settings.standard, p);
@@ -653,8 +654,8 @@ fn map(ui: &mut egui::Ui, k: &Known, g: &Ground, picture: &TextureHandle, high: 
 fn say(ui: &mut egui::Ui, standard: WindStandard, p: &PointWind) {
     let c = &standard.classes()[p.class];
     ui.strong(format!("{}: {}", c.name, c.good_for));
-    ui.label(format!("More than {} m/s {} % of the time", standard.classes()[0].speed, small_share(p.percent)));
-    ui.label(format!("Passes {:.1} m/s 5 % of the time, {:.1} m/s in the mean", p.strong, p.mean));
+    ui.label(format!("More than {} {} % of the time", In(standard.classes()[0].speed, "m/s"), small_share(p.percent)));
+    ui.label(format!("Passes {:.1} 5 % of the time, {:.1} in the mean", In(p.strong, "m/s"), In(p.mean, "m/s")));
     if let Some(d) = p.danger {
         ui.colored_label(error_text(ui), standard.dangers()[d].what);
     }
@@ -681,7 +682,7 @@ fn hatching(ui: &mut egui::Ui, danger: usize) {
 fn key(ui: &mut egui::Ui, g: &Ground) {
     let s = g.settings.standard;
     let colours = CLASS_COLOURS[usize::from(ui.visuals().dark_mode)].map(colour);
-    ui.strong(format!("{}, {} m above the ground", s.label(), g.settings.height()));
+    ui.strong(format!("{}, {} above the ground", s.label(), In(g.settings.height(), "m")));
     ui.add_space(4.0);
     let swatch = |ui: &mut egui::Ui, c: Color32| {
         let (r, _) = ui.allocate_exact_size(egui::vec2(14.0, 14.0), egui::Sense::hover());
@@ -708,7 +709,7 @@ fn key(ui: &mut egui::Ui, g: &Ground) {
         ui.colored_label(ok_text(ui), "The wind is no danger anywhere");
     }
     if let Some(p) = &g.open_land {
-        ui.weak(format!("Without the buildings: class {}, {:.1} m/s in the mean", s.classes()[p.class].name, p.mean));
+        ui.weak(format!("Without the buildings: class {}, {:.1} in the mean", s.classes()[p.class].name, In(p.mean, "m/s")));
     }
     ui.weak(if g.settings.counts_gusts() { "The mean wind of an hour, or its gusts divided by 1.85 where that is more" } else { "The mean wind of an hour: gusts are not in it" });
 }

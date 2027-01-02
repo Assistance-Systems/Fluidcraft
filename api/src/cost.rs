@@ -59,19 +59,43 @@ pub struct FvEstimate {
     /// What stops the run before that, one criterion each ("\"Drag coefficient\" stays within 1 %
     /// over 100 iterations").
     pub sooner: Vec<String>,
+    /// A run of the case that had settled on about as many cells, solved in the same way: this one likely takes as many
+    /// iterations. None before there is one, and for a run in time.
+    pub like: Option<LikeRun>,
+}
+
+/// An earlier run of a case that the next one is likely as long as.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct LikeRun {
+    pub run: u32,
+    /// The iterations it had settled after.
+    pub steps: usize,
+    /// How long as many take now, s.
+    pub seconds: f64,
 }
 
 impl FvEstimate {
-    /// "2 to 8 min on the CPU" for a run that stops when its answer has settled, "up to 8 min" when
-    /// nothing tells how early that can be, "about 8 min" for one that lasts as long as its limit
-    /// says. None when the time is not known.
+    /// The estimate with what `run` of the case tells, which had settled after `steps` iterations
+    /// ([`Session::settled_like`](crate::Session::settled_like)).
+    pub(crate) fn with_like(self, like: Option<(u32, usize)>) -> FvEstimate {
+        let like = like.zip(self.seconds_per_step).map(|((run, steps), s)| LikeRun { run, steps, seconds: steps as f64 * s });
+        FvEstimate { like: like.filter(|l| !self.in_time && self.seconds.is_some_and(|most| l.seconds <= most)), ..self }
+    }
+
+    /// "2 to 8 min on the CPU" for a run that stops when its answer has settled, "about 3 min on the CPU, like run 1" once
+    /// the case has a run that did, "up to 8 min" when nothing tells how early that can be, "about 8 min" for one that lasts
+    /// as long as its limit says. None when the time is not known.
     pub fn time_text(&self) -> Option<String> {
         let most = self.seconds?;
+        let device = if self.on_gpu { "GPU" } else { "CPU" };
+        if let Some(l) = &self.like {
+            return Some(format!("about {} on the {device}, like run {}", duration(l.seconds), l.run));
+        }
         let time = match self.seconds_at_least {
             Some(least) => between(least, most),
             None => format!("{} {}", if self.sooner.is_empty() { "about" } else { "up to" }, duration(most)),
         };
-        Some(format!("{time} on the {}", if self.on_gpu { "GPU" } else { "CPU" }))
+        Some(format!("{time} on the {device}"))
     }
 
     /// The cells in words: "41.8 k cells", or "about 54 k cells" from the mesh's sizes.
@@ -108,6 +132,9 @@ impl FvEstimate {
         if !self.sooner.is_empty() {
             let from = self.seconds_at_least.zip(self.seconds_per_step).map(|(t, s)| format!(", at the earliest after {:.0} {step}s{}", t / s, time(Some(t)))).unwrap_or_default();
             out.push(format!("It stops sooner when {}{from}.", self.sooner.join(", or when ")));
+        }
+        if let Some(l) = &self.like {
+            out.push(format!("Run {} had settled after {} {step}s{}.", l.run, crate::meshcheck::count(l.steps), time(Some(l.seconds))));
         }
         if let Some(why) = &self.not_on_gpu {
             out.push(format!("On the CPU: {why}."));
@@ -228,6 +255,7 @@ fn estimate_for(case: &Case, cells: usize, cells_exact: bool, size: Option<[f64;
         seconds,
         seconds_at_least,
         sooner: sooner(case, &list),
+        like: None,
     })
 }
 
@@ -321,10 +349,10 @@ pub fn ends_sooner(case: &Case) -> bool {
     !sooner(case, &applicable(&case.stopping, case.solver.method.run_kind())).is_empty()
 }
 
-/// What ends a run of `case` before its limit, in words, from the criteria `list` that it checks.
-fn sooner(case: &Case, list: &ObjectList<StopCriterion>) -> Vec<String> {
+/// When a criterion of kind `k` ends a run of `case`, in words: "\"Drag coefficient\" stays within 0.5 % over 100 iterations".
+pub(crate) fn when(case: &Case, k: &StopKind) -> String {
     let percent = |v: f64| format!("{} %", (v * 100.0 * 1e6).round() / 1e6);
-    let when = |k: &StopKind| match k {
+    match k {
         StopKind::Asymptotic { report, window, tolerance, relative, basis, .. } => {
             let steady = *basis == Basis::Iterations;
             let rest = if steady && *relative { case.rest_within(report, *tolerance) } else { String::new() };
@@ -335,11 +363,15 @@ fn sooner(case: &Case, list: &ObjectList<StopCriterion>) -> Vec<String> {
         StopKind::Residual { equations, below } => format!("the residuals of {} are below {below:e}", equations.join(", ")),
         StopKind::ReportLimit { report, value, above, .. } => format!("\"{report}\" is {} {value}", if *above { "above" } else { "below" }),
         other => other.describe(),
-    };
+    }
+}
+
+/// What ends a run of `case` before its limit, in words, from the criteria `list` that it checks.
+fn sooner(case: &Case, list: &ObjectList<StopCriterion>) -> Vec<String> {
     let on = |l: Logic| list.iter().filter(move |c| c.enabled && c.logic == l && c.kind.ends_run());
     let limit = |k: &StopKind| matches!(k, StopKind::Steps { .. } | StopKind::WallTime { .. } | StopKind::PhysicalTime { .. } | StopKind::FlowThroughs { .. });
-    let mut out: Vec<String> = on(Logic::Or).filter(|c| !limit(&c.kind)).map(|c| when(&c.kind)).collect();
-    let and: Vec<String> = on(Logic::And).map(|c| when(&c.kind)).collect();
+    let mut out: Vec<String> = on(Logic::Or).filter(|c| !limit(&c.kind)).map(|c| when(case, &c.kind)).collect();
+    let and: Vec<String> = on(Logic::And).map(|c| when(case, &c.kind)).collect();
     if !and.is_empty() {
         out.push(and.join(" and "));
     }
@@ -658,6 +690,14 @@ mod tests {
             "{}",
             d.details()
         );
+        // a run of the case that had settled on such a mesh tells more: this one likely takes as many iterations
+        let l = d.clone().with_like(Some((3, 230)));
+        let as_long = duration(230.0 * d.seconds_per_step.unwrap());
+        assert_eq!(l.time_text(), Some(format!("about {as_long} on the CPU, like run 3")));
+        assert!(l.details().ends_with(&format!("\nRun 3 had settled after 230 iterations ({as_long}).")) && l.details().contains("At most 500"), "{}", l.details());
+        assert_eq!((l.seconds, d.clone().with_like(None)), (d.seconds, d.clone()));
+        // (one that took more iterations than this one may is no measure for it)
+        assert!(d.clone().with_like(Some((3, 501))).like.is_none());
         // a wall-clock limit comes first when it is shorter
         c.stopping.add(StopCriterion::new(StopKind::WallTime { seconds: 5.0 }));
         assert_eq!(estimate_for(&c, 100_000, false, None, none).unwrap().seconds, Some(5.0));

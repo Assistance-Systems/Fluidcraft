@@ -12,6 +12,7 @@
 use crate::automesh::{check_rows, length, QualityRow};
 use crate::mesh::{PartBox, Source};
 use fluidcraft::case::{Case, MeshCheck, MeshKind, SolverMethod};
+use fluidcraft_case::units::In;
 use fluidcraft_mesh::quality::{self, Metric};
 use fluidcraft_mesh::PolyMesh;
 use serde_json::{json, Value};
@@ -80,7 +81,7 @@ pub fn worst_lines(worst: &[Value]) -> Vec<String> {
         .filter_map(|w| {
             let c = w["cells"].get(0)?;
             let n = w["failing"].as_u64().unwrap_or(0);
-            let at = |k: &str| c[k].as_f64().map_or("?".into(), |v| format!("{v:.4} m"));
+            let at = |k: &str| c[k].as_f64().map_or("?".into(), |v| format!("{v:.4}", v = In(v, "m")));
             Some(format!(
                 "{}: {} cell{} {}, the worst {} at X {}, Y {}, Z {}",
                 w["quality"].as_str().unwrap_or(""),

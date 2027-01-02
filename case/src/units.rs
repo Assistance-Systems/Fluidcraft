@@ -219,6 +219,8 @@ const UNITS: &[(&str, f64, Dim)] = &[
     ("kW", 1e3, Dim::POWER),
     ("MW", 1e6, Dim::POWER),
     ("L", 1e-3, Dim::VOLUME),
+    // US gallons a minute
+    ("gpm", 3.785411784e-3 / 60.0, Dim::VOLUME_FLOW),
     ("gn", 9.80665, Dim::ACCELERATION),
     // a fraction: turbulence intensity "5 %"
     ("%", 0.01, Dim::NONE),
@@ -499,7 +501,10 @@ pub fn in_unit(own: &str, temperature: bool, unit: &str) -> Result<ShownAs, Stri
         // (a field function of yours that says it is in °C is)
         _ if own == unit => shown(1.0, 0.0),
         (zero, _) if temperature => shown(size, zero),
-        _ => Err(format!("\"{unit}\" has one number for a temperature and another for a difference of temperatures, and which of the two its values are cannot be told")),
+        _ => {
+            let two = if zero_of(unit) == 0.0 { own } else { unit };
+            Err(format!("\"{two}\" has one number for a temperature and another for a difference of temperatures, and which of the two its values are cannot be told"))
+        }
     }
 }
 
@@ -672,6 +677,8 @@ pub const KINDS: &[Kind] = &[
     Kind { name: "temperature", plural: "temperatures", dim: Dim::TEMPERATURE, si: "K", choices: &["K", "°C", "°F"] },
     Kind { name: "force", plural: "forces", dim: Dim::FORCE, si: "N", choices: &["N", "kN", "MN", "lbf"] },
     Kind { name: "pressure", plural: "pressures", dim: Dim::PRESSURE, si: "Pa", choices: &["Pa", "kPa", "MPa", "bar", "psi", "atm"] },
+    Kind { name: "volume flow", plural: "volume flows", dim: Dim::VOLUME_FLOW, si: "m³/s", choices: &["m³/s", "m³/h", "L/s", "L/min", "ft³/min", "gpm"] },
+    Kind { name: "mass flow", plural: "mass flows", dim: Dim::MASS_FLOW, si: "kg/s", choices: &["kg/s", "g/s", "kg/h", "t/h", "lb/s"] },
     Kind { name: "angle", plural: "angles", dim: Dim::ANGLE, si: "rad", choices: &["rad", "°"] },
 ];
 
@@ -699,6 +706,9 @@ impl Kind {
             "mm2" => "mm²",
             "in2" => "in²",
             "ft2" => "ft²",
+            "m3/s" => "m³/s",
+            "m3/h" => "m³/h",
+            "ft3/min" | "cfm" => "ft³/min",
             other => other,
         };
         self.choices.iter().copied().find(|c| *c == alias).or_else(|| self.choices.iter().copied().find(|c| c.eq_ignore_ascii_case(alias)))
@@ -869,12 +879,141 @@ pub fn shown_in(declared: &str) -> &str {
     in_force(|p| p.shown_in(declared))
 }
 
+/// A number in `unit` as it is shown: in the unit preferred for its kind, else as it is. One in
+/// kelvin is a temperature here, not a difference of two.
+pub fn shown(v: f64, unit: &str) -> (f64, &str) {
+    let to = shown_in(unit);
+    match to_si(v, unit).and_then(|si| from_si(si, to)) {
+        Ok(x) if to != unit => (x, to),
+        _ => (v, unit),
+    }
+}
+
+/// A number with its unit in a text people read, in the unit preferred for its kind. The digits
+/// asked for are those in its own unit: `format!("{:.2}", In(1.5, "m"))` is "1.50 m", and
+/// "4.92 ft" for who prefers feet. A temperature keeps its digits.
+#[derive(Clone, Copy, Debug)]
+pub struct In<'a>(pub f64, pub &'a str);
+
+impl fmt::Display for In<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let (v, unit) = shown(self.0, self.1);
+        let text = match f.precision() {
+            _ if unit != self.1 && absolute(unit).is_none() => three(v),
+            Some(p) => plain_zero(format!("{v:.p$}")),
+            None if unit != self.1 => sig(v),
+            None => format!("{v}"),
+        };
+        write!(f, "{text} {unit}")
+    }
+}
+
+/// `{:.3e}`, for numbers that may be very small or large.
+impl fmt::LowerExp for In<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let (v, unit) = shown(self.0, self.1);
+        match f.precision() {
+            _ if unit != self.1 => write!(f, "{} {unit}", three(v)),
+            Some(p) => write!(f, "{v:.p$e} {unit}"),
+            None => write!(f, "{v:e} {unit}"),
+        }
+    }
+}
+
+/// [`In`] for a number that `digits` writes: `written(x, "Pa", short)`.
+pub fn written(v: f64, unit: &str, digits: impl Fn(f64) -> String) -> String {
+    let (x, u) = shown(v, unit);
+    format!("{} {u}", if u == unit || absolute(u).is_some() { plain_zero(digits(x)) } else { three(x) })
+}
+
+/// Two numbers with the unit they share: `range(1.0, "to", 2.0, "m", short)` is "1 to 2 m".
+pub fn range(a: f64, word: &str, b: f64, unit: &str, digits: impl Fn(f64) -> String) -> String {
+    let (x, u) = shown(a, unit);
+    let first = if u == unit || absolute(u).is_some() { plain_zero(digits(x)) } else { three(x) };
+    format!("{first} {word} {}", written(b, unit, digits))
+}
+
+/// A point in space, or three numbers of one unit: "(1, 2, 3) m".
+pub fn point(p: [f64; 3], unit: &str, digits: impl Fn(f64) -> String) -> String {
+    let u = shown_in(unit);
+    let each = p.map(|v| if u == unit { digits(v) } else { three(shown(v, unit).0) });
+    format!("({}) {u}", each.join(", "))
+}
+
+/// A force in N, kN or MN, as its size asks for, or in the unit preferred for forces.
+pub fn force(n: f64) -> String {
+    match n.abs() {
+        _ if shown_in("N") != "N" => written(n, "N", three),
+        a if a >= 1e6 => format!("{:.3} MN", n / 1e6),
+        a if a >= 1e3 => format!("{:.2} kN", n / 1e3),
+        _ => format!("{n:.1} N"),
+    }
+}
+
+/// "0" for "-0", which a temperature just below the zero of its unit is written as.
+fn plain_zero(text: String) -> String {
+    match text.strip_prefix('-') {
+        Some(t) if t.chars().all(|c| matches!(c, '0' | '.')) => t.to_string(),
+        _ => text,
+    }
+}
+
+/// A number that came from another unit, to three digits.
+fn three(v: f64) -> String {
+    if v == 0.0 || !v.is_finite() {
+        return format!("{v}");
+    }
+    let mag = v.abs().log10().floor() as i32;
+    if !(-3..6).contains(&mag) {
+        return format!("{v:.2e}");
+    }
+    let s = format!("{v:.*}", (2 - mag).max(0) as usize);
+    if s.contains('.') {
+        s.trim_end_matches('0').trim_end_matches('.').to_string()
+    } else {
+        s
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn close(a: f64, b: f64) -> bool {
         (a - b).abs() <= 1e-9 * b.abs().max(1.0)
+    }
+
+    #[test]
+    fn a_number_in_a_text_has_the_unit_people_prefer() {
+        let one = |x: In| format!("{x:.2}|{x:.0}|{x}");
+        assert_eq!(one(In(1.5, "m")), "1.50 m|2 m|1.5 m");
+        assert_eq!(format!("{:.2e} {:e}", In(1.5e-5, "m"), In(2e4, "Pa")), "1.50e-5 m 2e4 Pa");
+        assert_eq!(written(1.5e5, "Pa", |x| format!("{x:.1e}")), "1.5e5 Pa");
+        assert_eq!(range(0.14, "to", 0.25, "m", |x| format!("{x:.3}")), "0.140 to 0.250 m");
+        assert_eq!([12.0, 3400.0, 5.6e6].map(force), ["12.0 N", "3.40 kN", "5.600 MN"]);
+        assert_eq!(point([1.0, 0.0, -0.5], "m", |x| format!("{x:.1}")), "(1.0, 0.0, -0.5) m");
+        let us = Preferred::preset("US").unwrap();
+        preferring(us, || {
+            assert_eq!(one(In(1.5, "m")), "4.92 ft|4.92 ft|4.92 ft");
+            assert_eq!(format!("{:.1} and {:.1}", In(20.0, "mm"), In(0.0, "m")), "0.0656 ft and 0 ft");
+            assert_eq!(format!("{:.2e} {:e}", In(1.5e-5, "m"), In(2e4, "Pa")), "4.92e-5 ft 2.9 psi");
+            assert_eq!(written(1.5e5, "Pa", |x| format!("{x:.1e}")), "21.8 psi");
+            assert_eq!(range(0.14, "to", 0.25, "m", |x| format!("{x:.3}")), "0.459 to 0.82 ft");
+            assert_eq!([12.0, 3400.0, 5.6e6].map(force), ["2.7 lbf", "764 lbf", "1.26e6 lbf"]);
+            assert_eq!(point([1.0, 0.0, -0.5], "m", |x| format!("{x:.1}")), "(3.28, 0, -1.64) ft");
+            // of a kind without a unit of its own, and of none at all
+            assert_eq!(format!("{:.1} {:.1}", In(3.0, "s"), In(2.0, "W/m²")), "3.0 s 2.0 W/m²");
+        });
+        let mut c = Preferred::default();
+        c.set("temperature", "°C").unwrap();
+        preferring(c, || {
+            // a temperature keeps its digits, and is no "-0"
+            assert_eq!(one(In(300.0, "K")), "26.85 °C|27 °C|26.85 °C");
+            assert_eq!(one(In(373.15, "K")), "100.00 °C|100 °C|100 °C");
+            assert_eq!(format!("{:.0}", In(273.0, "K")), "0 °C");
+            assert_eq!(written(273.0, "K", |x| format!("{x:.0}")), "0 °C");
+            assert_eq!(range(273.0, "and", 300.0, "K", |x| format!("{x:.0}")), "0 and 27 °C");
+        });
     }
 
     #[test]
@@ -923,6 +1062,10 @@ mod tests {
             assert!(close(s.of(held), shown) && close(s.si(shown), held), "{held} {own}: {} {unit}", s.of(held));
         }
         assert_eq!(in_unit("%", false, "%"), Ok(ShownAs::own("%")));
+        // (of the two units it is the one in degrees that cannot be told)
+        for (own, unit) in [("K", "°C"), ("°C", "K")] {
+            assert!(in_unit(own, false, unit).unwrap_err().starts_with("\"°C\" has one number for a temperature"), "{own} in {unit}");
+        }
     }
 
     /// Every unit Studio shows can be typed back.
@@ -1038,9 +1181,12 @@ mod tests {
         p.set("Speeds", "KM/H").unwrap();
         p.set("temperature", "degF").unwrap();
         p.set("area", "ft2").unwrap();
+        p.set("volume flow", "l/min").unwrap();
+        p.set("mass flows", "KG/H").unwrap();
         assert_eq!(p.by_quantity["speed"], "km/h");
         assert_eq!(p.by_quantity["temperature"], "°F");
         assert_eq!(p.by_quantity["area"], "ft²");
+        assert_eq!([&p.by_quantity["volume flow"], &p.by_quantity["mass flow"]], ["L/min", "kg/h"]);
         let e = p.set("speed", "N").unwrap_err();
         assert!(e.contains("m/s, km/h, kn"), "{e}");
         let e = p.set("colour", "red").unwrap_err();
@@ -1081,5 +1227,7 @@ mod tests {
         assert_eq!(speed.example("km/h"), "1 m/s = 3.6 km/h");
         assert_eq!(kind_named("length").unwrap().example("ft"), "1 m = 3.281 ft");
         assert_eq!(kind_named("temperature").unwrap().example("°C"), "300 K = 26.85 °C");
+        let flow = kind_named("Volume flow").unwrap();
+        assert_eq!([flow.example("L/min"), flow.example("ft³/min"), flow.example("gpm")], ["1 m³/s = 60000 L/min", "1 m³/s = 2119 ft³/min", "1 m³/s = 15850 gpm"]);
     }
 }

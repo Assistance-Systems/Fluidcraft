@@ -112,8 +112,8 @@ pub(crate) fn rules(f: &Facts, v: &mut Vec<Issue>) {
     }
 
     if let (FvSource::Automated, Some(r)) = (m.source, q.thin_last_layer()) {
-        let message = format!("mesh \"{}\" has a minimum last-layer to core thickness ratio of {r:.4e}, below 0.2", m.mesh);
-        let hint = "Refine the core just outside the prism stack. Keep the first layer thickness and target y+ fixed. Regenerate and compare the thickness ratio and wall coverage.";
+        let message = format!("mesh \"{}\": at worst the last prism layer is {r:.3} times as thick as the next cell, below 0.2", m.mesh);
+        let hint = "Most trimmed meshes have such a step. A larger prism ratio (up to 1.5) makes it smaller and keeps the target y+; smaller cells do not. The Advancing layers mesher has cells only two to three times as high as the last layer there. Runs at Draft, Standard and Final show how much the mesh matters to your answer.";
         v.push(Issue::info(node, message).rule("bp.mesh.layer_transition").hint(hint));
     }
 }

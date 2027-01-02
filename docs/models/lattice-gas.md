@@ -165,6 +165,13 @@ Where no wind blows, the lattice lets the air through the open sides like this:
 So nothing but the plume pushes the air of the room, and nothing holds it. A draught that is left when the plume has swung to one side dies
 out by itself, and slowly: one of 10 cm/s through a room of 2 m has half its speed after 40 seconds.
 
+The finite volumes have no such rule at an outlet. What comes in through one there gets its speed for nothing, and a draught of its own grows
+and blows the plume away. So `case.still_air` gives the sides a total pressure of 0 Pa there, which takes what comes in from rest, and lets
+the top be an outlet that nothing comes back in through ([an example with
+numbers](conjugate-heat-transfer.md#where-nothing-blows)). A gas heavier than the air spreads along the ground and draws the air over it
+down after it: where that is all that moves the air, the top has a total pressure of 0 Pa as well. When you change the solver, let the air
+stand still once more.
+
 ## How small the cells must be
 
 A cloud must be some cells across for the lattice to spread it as the air does.

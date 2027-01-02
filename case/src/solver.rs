@@ -12,6 +12,7 @@ use crate::checkpoint::Checkpointable;
 use crate::field::FieldSource;
 use crate::issue::NodePath;
 use crate::motion::{MotionModel, RigidBodyState};
+use crate::units::{shown, shown_in};
 use serde::{Deserialize, Serialize};
 use std::fmt;
 
@@ -45,7 +46,7 @@ pub struct StepInfo {
 }
 
 /// Where the Courant number of a run in time is largest now, and how much of the flow is
-/// above 1: the advisor's "near [x, y, z]" and its share of cells.
+/// above 1: the advisor's "near (x, y, z)" and its share of cells.
 #[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct CourantSpot {
@@ -204,7 +205,8 @@ impl fmt::Display for SolverError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.message)?;
         if let Some(p) = self.position {
-            write!(f, " (at x = {:.3}, y = {:.3}, z = {:.3} m)", p[0], p[1], p[2])?;
+            let [x, y, z] = p.map(|v| shown(v, "m").0);
+            write!(f, " (at x = {x:.3}, y = {y:.3}, z = {z:.3} {})", shown_in("m"))?;
         }
         if let Some(h) = &self.hint {
             write!(f, ". {h}")?;

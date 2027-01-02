@@ -147,6 +147,28 @@ fn run_more_with_steps_goes_on_past_a_criterion_that_is_met() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A run that ended because its answer had settled says how it had, and what makes the criterion ask for more.
+#[test]
+fn run_more_says_how_to_tighten_the_criterion_that_the_answer_has_settled() {
+    let dir = tmp("more-settled");
+    let mut s = steady_ball(&dir, 20);
+    // (any drag will do: it "stays within" that much from the start)
+    execute(&mut s, "stopping.add", json!({"criterion": {"name": "Still", "type": "asymptotic", "report": "Drag force", "window": 2.0, "tolerance": 1e9, "basis": "iterations"}}))
+        .unwrap();
+    execute(&mut s, "run.start", json!({})).unwrap();
+    let st = until_end(&mut s);
+    assert_eq!(st["reason"], "Still", "{st}");
+    let e = execute(&mut s, "run.more", json!({})).unwrap_err();
+    for want in [
+        "\"Still\" is met already (\"Drag force\" stays within 1000000000 over 2 iterations)",
+        "or tighten it with object.patch",
+        "\"/tolerance\", \"value\": <less than 1000000000>} and run.more again",
+    ] {
+        assert!(e.message.contains(want), "{want}: {e}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// The error of Run on a lattice run that ended at its flow-throughs names `case.set`, which
 /// is what changes them.
 #[test]
