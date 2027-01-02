@@ -231,14 +231,15 @@ fn estimate_for(case: &Case, cells: usize, cells_exact: bool, size: Option<[f64;
     })
 }
 
-/// The memory of a run, bytes a cell: the least it can do with, and what it holds when more is there. A run takes 2.5 kB with
-/// the density-based solver and 3.3 kB with the pressure-based one (steady k-ω SST on 451,600 cells), and up to 1.6 kB more is
-/// held from making the mesh: 4.2 to 4.9 kB in all with k-ω SST and the γ transition model on 42,000 to 73,000 cells.
+/// The memory of a run, bytes a cell: the least it can do with, and what it holds when more is there. A steady run of the
+/// pressure-based solver with k-ω SST adds 3.7 to 4.0 kB to a program that has the mesh already, and much of what making the
+/// mesh took is held beside it: 6.0 to 6.6 kB in all, with the γ and γ-Reθ transition models and with heat in solids too
+/// (70,000 to 389,000 cells). The density-based one takes 2.5 kB (451,600 cells) and 5.1 kB in all (95,000 cells).
 pub(crate) fn memory_per_cell(method: &SolverMethod) -> (u64, u64) {
     if matches!(method, SolverMethod::FvDensity { .. }) {
-        (2_000, 3_800)
+        (2_000, 5_100)
     } else {
-        (3_000, 4_900)
+        (3_400, 6_600)
     }
 }
 
@@ -574,10 +575,10 @@ fn thread_gain(threads: usize) -> f64 {
 /// Cells times iterations a second of a run of `kind` on `threads` CPU threads, and whether a run
 /// here measured it (on as many threads or on others: a small mesh takes fewer, and you can set
 /// them). A steady run has rough figures to start from, from the runs in VALIDATION.md and
-/// tutorial 1: the pressure-based solver did 0.25 to 0.74 million on four threads (the figure is
-/// near the low end, as it is for the longest a run can take), the density-based one 1.9 million
-/// on eight; an RTX 4070 Ti about 4 and 15 million. A time step takes as many inner iterations as
-/// it needs, so a run in time has none.
+/// tutorial 1: the pressure-based solver did 0.25 to 0.74 million on four threads, and an iteration
+/// takes 30 % more work since (the figure is near the low end, as it is for the longest a run can
+/// take); the density-based one 1.9 million on eight; an RTX 4070 Ti about 4 and 15 million. A time
+/// step takes as many inner iterations as it needs, so a run in time has none.
 fn speed(kind: Kind, gpu: Option<&GpuInfo>, threads: usize) -> Option<(f64, bool)> {
     if let Some((rate, then)) = measured().lock().ok().and_then(|m| m.get(&kind).copied()) {
         let gain = if kind.gpu { 1.0 } else { thread_gain(threads) / thread_gain(then) };
@@ -587,7 +588,7 @@ fn speed(kind: Kind, gpu: Option<&GpuInfo>, threads: usize) -> Option<(f64, bool
         return None;
     }
     let million = match gpu {
-        None => thread_gain(threads) * if kind.density_based { 0.55 } else { 0.14 },
+        None => thread_gain(threads) * if kind.density_based { 0.55 } else { 0.11 },
         Some(g) => {
             let card = if kind.density_based { 15.0 } else { 4.0 };
             card * if g.software {
@@ -788,17 +789,17 @@ mod tests {
         let mut c = case(Turbulence::KOmegaSst);
         set_level(&mut c, Level::Standard).unwrap();
         let at = |cells: usize| estimate_for(&c, cells, false, None, none).unwrap();
-        let levels = [(Level::Draft, at(2_800_000)), (Level::Standard, at(22_000_000)), (Level::Final, at(170_000_000))];
+        let levels = [(Level::Draft, at(2_200_000)), (Level::Standard, at(22_000_000)), (Level::Final, at(170_000_000))];
         let told = |cells: usize, ram: u64, all: u64| memory_issue("Automated", &at(cells), || levels.to_vec(), Left { ram: ram * GB, all: all * GB });
-        assert!(told(2_800_000, 15, 15).is_none());
+        assert!(told(2_200_000, 15, 15).is_none());
         let i = told(22_000_000, 15, 20).unwrap();
         assert_eq!((i.is_error(), i.node.0.as_str()), (true, "meshes/Automated"));
-        assert_eq!(i.message, "too little memory to run about 22 M cells: it takes about 108 GB, and this computer has 15.0 GB left");
+        assert_eq!(i.message, "too little memory to run about 22 M cells: it takes about 145 GB, and this computer has 15.0 GB left");
         let f = i.fix.unwrap();
-        assert_eq!((f.label.as_str(), f.command.as_str(), &f.params), ("Use the Draft level (about 2.8 M cells)", "case.level", &serde_json::json!({"level": "draft"})));
+        assert_eq!((f.label.as_str(), f.command.as_str(), &f.params), ("Use the Draft level (about 2.2 M cells)", "case.level", &serde_json::json!({"level": "draft"})));
         // it is refused by the least it can do with, as the run would be
-        assert!(told(5_100_000, 15, 15).unwrap().is_error());
-        let i = told(4_900_000, 15, 15).unwrap();
+        assert!(told(4_500_000, 15, 15).unwrap().is_error());
+        let i = told(4_300_000, 15, 15).unwrap();
         assert!(!i.is_error() && i.message.ends_with("the system ends the program with every case that is open in it"), "{}", i.message);
         let i = told(4_000_000, 15, 40).unwrap();
         assert!(!i.is_error() && i.message.contains("the disk stands in for the rest"), "{}", i.message);

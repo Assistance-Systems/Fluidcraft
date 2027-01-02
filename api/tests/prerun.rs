@@ -61,7 +61,7 @@ fn a_mesh_too_large_for_the_memory_cannot_run() {
     for id in ["run.preflight", "case.check"] {
         let p = execute(&mut s, id, json!({})).unwrap().json;
         let i = issue(&p, "mesh.memory").unwrap_or_else(|| panic!("{p}"));
-        assert!(i["message"].as_str().is_some_and(|m| m.starts_with("too little memory to run 2000.00 M cells: it takes about 9800 GB")), "{i}");
+        assert!(i["message"].as_str().is_some_and(|m| m.starts_with("too little memory to run 2000.00 M cells: it takes about 13 TB")), "{i}");
         assert_eq!((&p["can_run"], &i["fix"]), (&json!(false), &Value::Null), "{p}");
     }
     std::fs::remove_dir_all(&dir).ok();
