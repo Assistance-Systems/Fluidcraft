@@ -16,7 +16,7 @@ the case, runs it and reads the result, while the advisor checks every step.
 [![Licence: AGPL-3.0-or-later](https://img.shields.io/badge/licence-AGPL--3.0--or--later-blue)](LICENSE)
 [![Good first issues](https://img.shields.io/github/issues/Assistance-Systems/fluidcraft/good%20first%20issue?label=good%20first%20issues)](https://github.com/Assistance-Systems/fluidcraft/labels/good%20first%20issue)
 
-![A sphere in the virtual wind tunnel, rendered in Blender from a FluidCraft run](docs/images/ball-tunnel.jpg)
+![A screenshot of FluidCraft Studio: streamlines past a ball in a wind tunnel, from a Draft-quality run](docs/images/studio-ball-streamlines.webp)
 
 </div>
 

@@ -48,7 +48,7 @@
         <h1>Open-source CFD<br>on your desktop.</h1>
         <p>Run flow simulations on your CPU or GPU. Set up a case in Studio or ask an AI agent to do it. The built-in advisor checks your work.</p>
         <div class="buttons">
-          <a class="btn primary film-link" href="images/fluidcraft-demo.mp4"><svg class="icon" aria-hidden="true" width="18" height="18" viewBox="0 0 24 24"><path fill="currentColor" d="M6 4a1 1 0 0 1 1.5-.86l13 8a1 1 0 0 1 0 1.72l-13 8A1 1 0 0 1 6 20Z"/></svg>Watch demo <span>1:06</span></a>
+          <a class="btn primary film-link" href="images/fluidcraft-demo.mp4"><svg class="icon" aria-hidden="true" width="18" height="18" viewBox="0 0 24 24"><path fill="currentColor" d="M6 4a1 1 0 0 1 1.5-.86l13 8a1 1 0 0 1 0 1.72l-13 8A1 1 0 0 1 6 20Z"/></svg>Watch demo <span>0:55</span></a>
           <a class="btn download-link" href="https://github.com/Assistance-Systems/fluidcraft/releases/latest"><svg class="icon" aria-hidden="true" width="20" height="20" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/></svg>Download FluidCraft</a>
         </div>
         <p class="systems">Windows, Linux &amp; macOS <span>Free under the AGPL</span> <span>Alpha</span></p>
@@ -56,24 +56,16 @@
       <figure class="example" aria-label="FluidCraft simulation of flow over a NACA 2412 airfoil">
         <div class="fields" role="group" aria-label="Choose a simulation view" hidden>
           <button type="button" aria-pressed="true" data-field="speed">Speed</button>
-          <button type="button" aria-pressed="false" data-field="pressure">Pressure</button>
           <button type="button" aria-pressed="false" data-field="mesh">Mesh</button>
         </div>
-        <img class="scene" src="images/naca2412-speed.png" alt="Speed contours and streamlines from FluidCraft. Air accelerates over the upper surface of the wing." width="1920" height="1080" fetchpriority="high">
+        <img class="scene" src="images/studio-naca2412-speed.webp" alt="A screenshot of FluidCraft Studio: speed of the air round a wing section, fastest over the upper surface." width="1392" height="523" fetchpriority="high">
         <figcaption aria-live="polite" aria-atomic="true">
           <div class="case"><b>NACA 2412</b> <span>α = 4°</span> <span>Re = 10⁶</span></div>
-          <div id="speed" class="legend">
-            <span>Speed (m/s)</span>
-            <div class="scale"><span>0</span><span>6</span><span>12</span><span>18</span><span>24</span></div>
-          </div>
-          <div id="pressure" class="legend gauge" hidden>
-            <span>Gauge pressure (Pa)</span>
-            <div class="scale"><span>−200</span><span>−130</span><span>−60</span><span>10</span><span>80</span><span>150</span></div>
-          </div>
-          <div id="mesh" class="legend" hidden>28,014 cells in 174 layers</div>
-          <a class="inspect" href="images/naca2412-speed.png" aria-label="Inspect NACA 2412 plot and run details">
+          <div id="speed" class="legend"><span>Speed of the air, 0 to 20 m/s, scale in the picture</span></div>
+          <div id="mesh" class="legend" hidden>34,293 cells, 160 points around the wing</div>
+          <a class="inspect" href="images/studio-naca2412-speed.webp" aria-label="Inspect NACA 2412 plot and run details">
             <svg class="icon" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24"><path d="M8 4H4v4m12-4h4v4M4 16v4h4m12-4v4h-4"/></svg>
-            Iteration 2,000 · Drag criterion not met
+            Screenshot from Studio · Iteration 2,000
           </a>
         </figcaption>
       </figure>
@@ -88,30 +80,28 @@
       </form>
     </div>
     <figure></figure>
-    <p>FluidCraft solved steady RANS with k–ω SST on a 28,014-cell O-grid. The 1 m wing section sits in a 14.6 m/s air stream. The plots use the exported mesh and fields at iteration 2,000.</p>
-    <p>The run hit its iteration limit with drag still varying by more than the 0.20% target. No grid study was performed.</p>
+    <p>Both pictures are screenshots of FluidCraft Studio (dark theme) from one run on a CPU: steady RANS with k–ω SST on a 34,293-cell O-grid made by Studio's NACA airfoil mesher. The 1 m wing section sits at 4° in a 14.6 m/s air stream (Reynolds number 10⁶). Nothing is redrawn or touched up.</p>
+    <p>The run stopped at its limit of 2,000 iterations with the drag moving 0.7% over the last fifth of the run, more than the 0.20% target, and no grid study was made, so read it as a picture of the flow, not a validated result.</p>
   </dialog>
 
   <dialog id="film" aria-labelledby="film-title">
     <div class="dialog-head">
-      <h2 id="film-title">FluidCraft in 66 seconds</h2>
+      <h2 id="film-title">FluidCraft Studio in 55 seconds</h2>
       <form method="dialog">
         <button type="submit" aria-label="Close video" autofocus><svg class="icon" aria-hidden="true" width="22" height="22" viewBox="0 0 24 24"><path d="m5 5 14 14M19 5 5 19"/></svg></button>
       </form>
     </div>
-    <video controls playsinline preload="none" aria-label="FluidCraft demo, silent with on-screen text" aria-describedby="film-notes" src="images/fluidcraft-demo.mp4">
+    <video controls playsinline preload="none" aria-label="FluidCraft Studio screen recording, silent with captions" aria-describedby="film-notes" src="images/fluidcraft-demo.mp4">
       <a href="images/fluidcraft-demo.mp4">Open the MP4 video</a>
     </video>
-    <p id="film-notes">Follow an AI-assisted airfoil case from setup to lift and drag. This silent film combines an accelerated Studio replay with plots from saved FluidCraft runs.</p>
-    <p id="film-real">Want to see a plain run instead? <a href="images/ball-run-linux.mp4">A real, uncut run of the <em>Wind past a ball</em> example on Linux</a>, from the start page to the finished result (532 480 cells, 4 CPU threads, sped up 8 times, about 1 minute).</p>
+    <p id="film-notes">A real screen recording of FluidCraft Studio 0.14 on Linux, with captions, and the drag numbers covered: the ball example and the wing example, each run from the start page to the finished result, sped up where the solver is working. Both are Draft runs on a coarse grid on four CPU threads, so the drag numbers are hidden: the recording shows how Studio works, not a validated result.</p>
     <details>
       <summary>Read the video description</summary>
-      <p><b>0:00</b> Streamlines trace the velocity field around a NACA 2412 wing section at 4° and a Reynolds number of one million.</p>
-      <p><b>0:06</b> An example prompt summarises the commands an AI agent sent over MCP. The agent sets up the case, generates a 28,014-cell mesh and adds lift and drag monitors.</p>
-      <p><b>0:18</b> The advisor suggests a stopping criterion based on drag. Studio shows the forces changing during the run. The full CPU calculation stops at 2,000 iterations. Drag variation over the last 100 is 0.36%, above the 0.20% target.</p>
-      <p><b>0:36</b> Flow over a backward-facing step reattaches 6.36 step heights downstream. The experiment measured 6.26 ± 0.10, so the prediction is at the upper edge of that range.</p>
-      <p><b>0:44</b> Waves surround a fixed container ship. A dam break sends water around a block. Vortices coloured by speed show the wake of a Formula Student car.</p>
-      <p><b>1:00</b> The wing section returns with an invitation to download FluidCraft, try a case and share feedback on GitHub.</p>
+      <p><b>0:00</b> The start page. The Wind past a ball example opens with its geometry, and the Before you run window says how many cells, how much memory and how long the run takes.</p>
+      <p><b>0:09</b> The run, at 40 times speed: streamlines appear and the monitor above the tree shows the drag so far (hidden here).</p>
+      <p><b>0:19</b> The run has finished. The advisor says it has not settled and that the forces are indicative, which is right for a Draft run at this Reynolds number.</p>
+      <p><b>0:28</b> The wing tip vortices example, run the same way at 30 times speed.</p>
+      <p><b>0:38</b> The finished wing run in other scenes: the vortices behind the tips and the speed across the wing.</p>
     </details>
   </dialog>
 
@@ -162,30 +152,30 @@
         <h2>See the flow</h2>
         <a class="action" href="https://github.com/Assistance-Systems/fluidcraft/blob/main/docs/tutorials/00-first-run.md">Your first run in 10 minutes <svg class="icon" aria-hidden="true" width="18" height="18" viewBox="0 0 24 24"><path d="M7 17 17 7M7 7h10v10"/></svg></a>
       </div>
-      <p class="lede">These are results from FluidCraft 0.13.0. The first two pictures are rendered in Blender from the exported results, and the last one is Studio itself.</p>
+      <p class="lede">These are screenshots from FluidCraft Studio itself, from Draft-quality runs of the <em>Wind past a ball</em> example on a CPU. Nothing is rendered elsewhere or touched up.</p>
       <div class="views" role="group" aria-label="Choose a picture" hidden>
-        <button type="button" aria-controls="view-car" aria-pressed="true">Airflow</button>
-        <button type="button" aria-controls="view-rocket" aria-pressed="false">Supersonic</button>
-        <button type="button" aria-controls="view-studio" aria-pressed="false">In Studio</button>
+        <button type="button" aria-controls="view-car" aria-pressed="true">Streamlines</button>
+        <button type="button" aria-controls="view-rocket" aria-pressed="false">Speed on a plane</button>
+        <button type="button" aria-controls="view-studio" aria-pressed="false">A car in Studio</button>
       </div>
       <div class="gallery">
         <figure id="view-car">
-          <a href="images/flow-car.webp" aria-label="Open the full-size picture of the car">
-            <img class="shot" src="images/flow-car.webp" alt="A dark sports car in thin glowing lines that follow the air around it, blue in the free stream and orange where the air speeds up over the roof." width="2000" height="1229" loading="lazy">
+          <a href="images/studio-ball-streamlines.webp" aria-label="Open the full-size screenshot of the streamlines">
+            <img class="shot" src="images/studio-ball-streamlines.webp" alt="FluidCraft Studio, 3D view: orange streamlines bend round a grey ball, coloured by speed." width="1400" height="580" loading="lazy">
           </a>
-          <figcaption>A coupé at 120 km/h on a moving road, with turning wheels. FluidCraft solved it with finite volumes and k-ω SST on about 370,000 cells. The lines follow the air, and their colour shows its speed.</figcaption>
+          <figcaption>Air that meets a ball in a 10 m/s wind, followed downstream, in Studio's 3D view. Lattice Boltzmann, Draft quality, about 530,000 cells on four CPU threads. The run had not settled, so read it as a picture of the flow, not as a result.</figcaption>
         </figure>
         <figure id="view-rocket" hidden>
-          <a href="images/flow-rocket.webp" aria-label="Open the full-size picture of the rocket">
-            <img class="shot" src="images/flow-rocket.webp" alt="A silver rocket with red bands, seen from the side. Thin blue shock waves spread from its nose and fins, and purple and red behind the fins mark heated air." width="2000" height="1229" loading="lazy">
+          <a href="images/studio-ball-section.webp" aria-label="Open the full-size screenshot of the speed on a plane">
+            <img class="shot" src="images/studio-ball-section.webp" alt="FluidCraft Studio, 3D view: speed on a plane through a ball, with a slow wake behind it in blue and green and fast air above and below it in red." width="1400" height="580" loading="lazy">
           </a>
-          <figcaption>A finned rocket at Mach 3, solved as inviscid flow with the density-based solver on about 1.7 million cells. The plane through it shows the shock waves from the nose and the fins, and warm colours mark where the air is heated.</figcaption>
+          <figcaption>The speed on a plane through the same ball: a slow wake behind it, and the air speeding up round its sides. It is the same Draft run.</figcaption>
         </figure>
         <figure id="view-studio" hidden>
           <a href="images/studio-car.webp" aria-label="Open the full-size screenshot of Studio">
             <img class="shot" src="images/studio-car.webp" alt="FluidCraft Studio with the car case open: the model tree on the left, and in the 3D view the car coloured by pressure, with streamlines coloured by air speed." width="1599" height="980" loading="lazy">
           </a>
-          <figcaption>The same car in FluidCraft Studio: pressure on the body, and streamlines coloured by the speed of the air.</figcaption>
+          <figcaption>A car in FluidCraft Studio: pressure on the body, and streamlines coloured by the speed of the air.</figcaption>
         </figure>
       </div>
       <dl class="features">
