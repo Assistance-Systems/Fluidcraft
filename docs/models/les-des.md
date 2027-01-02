@@ -300,9 +300,12 @@ A façade has to hold the strongest suction of a storm, not the mean of it. A
 has behind its gusts. At the corners of roofs single peaks go further than that.
 
 What the air carries has a mean too: **Mean temperature**, **Mean … concentration** of each gas, the
-mean of each scalar, and **Mean visibility** in the smoke of a fire. Where the density follows the
-temperature these are means weighted with the density (Favre's), so hot, light gas counts for less
-than cold air of the same volume.
+mean of each scalar, and **Mean visibility** in the smoke of a fire. The lattice keeps the mean of what
+a cell holds in its own volume, and the temperature, the gases' fractions and the visibility are worked
+out from that mean. So where the density follows the temperature they are means weighted with the
+density (Favre's): hot, light gas counts for less than cold air of the same volume. A scalar of your
+own is the amount in a cell as its own field shows it, and its mean is that field's mean over time,
+whatever the density does.
 
 Finer boxes that [move with the flow](lattice-refinement.md) take their means along; a cell that is
 divided hands its mean to the cells it becomes. The means are in the run's restart files. They take
