@@ -68,7 +68,7 @@ From one answer to a choice: runs side by side, studies of any number in the cas
 
 - **More parts that turn, against measurements.** A turbine of three blade rows joined by two mixing planes (`fv-utrc-turbine-stage`, measured for
   NASA): at three flows, on 238 000 cells, the force round the axis on each row is within 4 % of the measurement, and the air behind the rows
-  within 4 % in speed and 2.0° in direction. The stirred tank (`fv-stirred-tank-rushton`) now also has a turbine that really turns past the
+  within 4 % in speed and 1.5° in direction. The stirred tank (`fv-stirred-tank-rushton`) now also has a turbine that really turns past the
   baffles, on a sliding mesh: on the finer grid its power is 5 % under the measurement. NTNU's model wind turbine also runs without its blades in
   the grid, with the section's measured lift and drag: as a disk on its blade elements (`fv-blade-ntnu-bt1`: power +5 % and thrust +1 % at the
   design point) and as three turning lines of force (`fv-line-ntnu-bt1`: +10 and −7 %). A tank without baffles (`vof-stirred-tank-vortex`,

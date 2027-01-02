@@ -198,7 +198,7 @@ mesh, a zone without an axis, or thermal radiation.
 * `fv-utrc-turbine-stage` (partial): guide vanes, rotor and second vanes of UTRC's large-scale
   rotating rig, one passage of each between rotational periodic pairs, joined by two mixing planes.
   At the design flow the force on the three rows at midspan is −4, +3 and +1 % from the one
-  measured, and the pressures round their airfoils are 0.26 or less off on average between the
+  measured, and the pressures round their airfoils are 0.27 or less off on average between the
   edges, where they range over 5 to 7
   ([VALIDATION.md](../../VALIDATION.md#rotating-parts-a-turbine-of-three-blade-rows-utrc)). Tests:
   `cargo test --release -p fluidcraft-fv --test turbine_stage`.

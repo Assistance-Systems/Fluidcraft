@@ -11,7 +11,8 @@ use serde_json::{json, Value};
 /// The sides of the duct, one boundary each, for a free surface asks that a wall with slip is plane.
 const SIDES: [&str; 4] = ["left", "right", "floor", "lid"];
 
-/// A duct of 1 m × 0.2 m × 0.2 m between the boundaries `in` and `out`, on an imported mesh, and a folder to run in.
+/// A duct of 1 m × 0.2 m × 0.2 m between the boundaries `in` and `out`, on an imported mesh, and a folder of its own to run in (the tests run side by side, and two of
+/// them have the same kind of flow).
 struct Duct {
     s: Session,
     dir: std::path::PathBuf,
@@ -19,7 +20,9 @@ struct Duct {
 
 impl Duct {
     fn new(name: &str, shape: CellShape, method: Value) -> Duct {
-        let dir = std::env::temp_dir().join(format!("fluidcraft-balance-{}-{}", name.replace(' ', "-"), std::process::id()));
+        static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("fluidcraft-balance-{}-{}-{n}", name.replace(' ', "-"), std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let mesh = BlockMesh::new([15, 4, 4], [0.0; 3], [1.0, 0.2, 0.2]).shape(shape);
         let mesh = mesh.side(0, "in", PatchKind::Patch).side(1, "out", PatchKind::Patch);

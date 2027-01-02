@@ -3739,7 +3739,7 @@ a smoke test), and finer ones behind `--tier standard` and `--tier full`.
 | Wind turbine NTNU T1, tip speed ratio 6 | power, thrust (C_P, C_T) | 155 756 | 0.465, 0.782 | 0.462, 0.811 | +1, −4 % |
 | The same turbine as a disk on its blade elements | the same | 180 810 | 0.483, 0.819 | 0.462, 0.811 | +5, +1 % |
 | The same as three turning lines of force | the same | 346 320 | 0.508, 0.752 | 0.462, 0.811 | +10, −7 % |
-| Turbine of three blade rows (UTRC), C_x/U_m 0.78 | force round the axis on each row | 237 636 | 1.91, 2.42, 2.06 | 1.98, 2.34, 2.05 | −4, +3, +1 % |
+| Turbine of three blade rows (UTRC), C_x/U_m 0.78 | force round the axis on each row | 237 636 | 1.91, 2.42, 2.07 | 1.98, 2.34, 2.05 | −4, +3, +1 % |
 
 The last column is the difference that is left after grid and model together. The sections below
 take the two apart where runs on several grids allow it.
@@ -4189,25 +4189,25 @@ is from the axis, behind the rotor relative to it:
 | C_x/U_m | Row | Force round the axis | measured | | Pressures off by | Behind it: speed along the axis | measured | angle | measured |
 |---|---|---|---|---|---|---|---|---|---|
 | 0.68 | first vanes | 1.66 | 1.71 | −3 % | 0.11 | 0.70 | 0.69 | 66.7° | 67.6° |
-|  | rotor | 1.96 | 1.89 | +4 % | 0.20 | 0.75 | 0.76 | −58.1° | −59.7° |
-|  | second vanes | 1.65 | 1.68 | −2 % | 0.16 | 0.66 | 0.67 | 65.5° | 66.3° |
-| 0.78 (design) | first vanes | 1.91 | 1.98 | −4 % | 0.16 | 0.81 | 0.80 | 66.6° | 67.6° |
-|  | rotor | 2.42 | 2.34 | +3 % | 0.26 | 0.86 | 0.89 | −57.8° | −58.3° |
-|  | second vanes | 2.06 | 2.05 | +1 % | 0.20 | 0.74 | 0.76 | 65.8° | 66.3° |
+|  | rotor | 1.97 | 1.89 | +4 % | 0.20 | 0.75 | 0.76 | −58.4° | −59.7° |
+|  | second vanes | 1.66 | 1.68 | −1 % | 0.14 | 0.65 | 0.67 | 65.7° | 66.3° |
+| 0.78 (design) | first vanes | 1.91 | 1.98 | −4 % | 0.16 | 0.81 | 0.80 | 66.7° | 67.6° |
+|  | rotor | 2.42 | 2.34 | +3 % | 0.27 | 0.86 | 0.89 | −58.0° | −58.3° |
+|  | second vanes | 2.07 | 2.05 | +1 % | 0.19 | 0.75 | 0.76 | 65.6° | 66.3° |
 | 0.96 | first vanes | 2.35 | 2.43 | −3 % | 0.21 | 0.99 | 0.99 | 66.6° | 67.3° |
 |  | rotor | 3.24 | 3.13 | +3 % | 0.52 | 1.06 | 1.09 | −57.3° | −58.4° |
-|  | second vanes | 2.70 | 2.72 | 0 % | 0.16 | 0.89 | 0.91 | 66.2° | 66.7° |
+|  | second vanes | 2.71 | 2.72 | 0 % | 0.16 | 0.89 | 0.91 | 66.2° | 66.7° |
 
 | Cells | Force on the three rows | Their pressures off by | Angle behind the rotor |
 |---|---|---|---|
-| 34 406 | 1.88, 2.40, 2.15 | 0.11, 0.24, 0.20 | −62.2° |
-| 237 636 | 1.91, 2.42, 2.06 | 0.16, 0.26, 0.20 | −57.8° |
+| 34 406 | 1.88, 2.37, 2.10 | 0.11, 0.23, 0.20 | −60.8° |
+| 237 636 | 1.91, 2.42, 2.07 | 0.16, 0.27, 0.19 | −58.0° |
 | 735 616 | 1.91, 2.43, 2.15 | 0.09, 0.26, 0.25 | −58.1° |
 | Measured | 1.98, 2.34, 2.05 | | −58.3° |
 
 Behind the rows the air has the speed along the axis that the probe found within 4 % and its
-direction within 2.0° on 237 636 cells. Behind the rotor at the design flow it is 3 % too slow there
-and leaves 0.5° too near to the axis; the finest grid has it within 1 % and 0.2°. The pressures are
+direction within 1.5° on 237 636 cells. Behind the rotor at the design flow it is 3 % too slow there
+and leaves 0.3° too near to the axis; the finest grid has it within 1 % and 0.2°. The pressures are
 off in the same places each time:
 
 - The first vanes' suction side is 0.2 to 0.3 too weak behind the throat at the design flow, and 0.1
@@ -4216,7 +4216,7 @@ off in the same places each time:
   finest grid too, and up to 1.1 at the largest flow.
 - The second vanes' suction side is 0.2 to 0.5 too strong over the front 60 %. They have not settled
   on the grid either: from the middle one to the finest the force on them rises by 4 %, and the air
-  behind them leaves 2.3° nearer the axis.
+  behind them leaves 2.1° nearer the axis.
 - On the pressure side the computed suction peaks just ahead of the round trailing edges, by 0.3,
   0.4 and 1.0 more than the taps there show on the finest grid.
 - At the nose of the second vanes the suction is 1.4 to 1.5 too weak at the design flow. There it
@@ -4417,7 +4417,7 @@ since.
 | Ventilation | `fv-ventilation-annex20` | Nielsen (1990), IEA Annex 20; Restivo (1979) | Velocity profiles in a mechanically ventilated room | Not validated yet: data to be digitised |
 | Ventilation and comfort | `fv-ventilation-displacement-office` | Yuan, Chen, Glicksman, Hu & Yang (1999), ASHRAE Transactions 105(1) | Temperature, velocity and contaminant profiles in a displacement-ventilated office | Not validated yet: data to be digitised |
 | Mixing plane | `fv-mixing-plane-annulus` | Exact (Denton 1992, ASME J. Turbomach. 114) | Swirling flow passed unchanged, every band's mass kept, mixing loss | **Verified** (swirling flow unchanged to 1e-12, every band's mass to 1e-13) |
-| Mixing plane | `fv-utrc-turbine-stage` | Dring, Joslyn & Blair (1987), NASA CR-179469 (UTRC rotating rig) | Midspan pressures and the force round the axis on the three rows of a 1½-stage turbine | **Partial**: force −4, +3 and +1 % at the design flow, pressures 0.26 or less off on average where they range over 5 to 7 (237 636 cells) |
+| Mixing plane | `fv-utrc-turbine-stage` | Dring, Joslyn & Blair (1987), NASA CR-179469 (UTRC rotating rig) | Midspan pressures and the force round the axis on the three rows of a 1½-stage turbine | **Partial**: force −4, +3 and +1 % at the design flow, pressures 0.27 or less off on average where they range over 5 to 7 (237 636 cells) |
 | Mixture (drift-flux) | `fv-mixture-batch-settling` | Exact: Kynch (1952) with Richardson & Zaki (1954) hindered settling | The falling top of the suspension and the bed that rises to meet it, solids conserved, bed at the packing limit | **Verified** (25 to 400 cells, 10 % and 30 % of sand: the top comes to the theory at first order, the whole column with orders 0.6 to 1; the settled bed to 6 digits) |
 | Mixture (drift-flux) | `fv-mixture-bubble-plume` | Milgram (1983), J. Fluid Mech. 133 | Centreline water velocity and gas fraction of round bubble plumes | Not validated yet: data to be digitised |
 | Mixture (drift-flux) | `fv-mixture-bubble-column` | Deen, Solberg & Hjertager (2001), Chem. Eng. Sci. 56 | Time-averaged velocity and gas fraction profiles in a square bubble column | Not validated yet: data to be digitised |

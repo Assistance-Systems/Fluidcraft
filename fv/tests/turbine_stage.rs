@@ -485,7 +485,7 @@ fn a_coarse_turbine_loads_its_rows_about_as_measured() {
     held(1, COARSE, 200, Closure::Sst, [0.2, 0.4, 0.4], 0.12, None);
 }
 
-/// Behind the rotor the stream along the axis at midspan is 3 % slower than the probe found it and leaves half a degree nearer to the axis. The finest grid has
+/// Behind the rotor the stream along the axis at midspan is 3 % slower than the probe found it and leaves 0.3° nearer to the axis. The finest grid has
 /// it within 1 % and 0.2° ([`the_design_flow_on_three_grids`]).
 #[test]
 #[ignore = "about ten minutes on four processors"]
