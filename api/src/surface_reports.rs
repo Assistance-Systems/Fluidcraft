@@ -563,7 +563,8 @@ impl Recorder {
             None => at,
         };
         match samplers.iter().find(|(f, _)| f == field).map(|(_, s)| s) {
-            Some(Ok(s)) => Ok(s.nearest(p).filter(|_| by_cell).or_else(|| s.at(p)).map_or(f64::NAN, |v| v[0])),
+            // the nearest centre is looked for among all the cells, so only for the points that ask for it
+            Some(Ok(s)) => Ok(by_cell.then(|| s.nearest(p)).flatten().or_else(|| s.at(p)).map_or(f64::NAN, |v| v[0])),
             Some(Err(e)) => Err(e.clone()),
             None => Err("the solution's fields are not available".into()),
         }
