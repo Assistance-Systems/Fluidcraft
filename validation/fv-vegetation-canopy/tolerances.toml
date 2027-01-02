@@ -1,7 +1,7 @@
 # Acceptance criteria. The quick runs are cargo tests that assert themselves (fv/tests/vegetation.rs):
 #   deep-forest (the_wind_dies_out_exponentially_into_a_deep_forest), five runs:
 #     U, k and omega in every cell of the downwind half: within 1 % of the exact solution
-#     (measured 0.08 %, 0.14 % and 0.12 % at worst)
+#     (measured 0.29 %, 0.30 % and 0.23 % at worst)
 #   far-inside (the_turbulence_far_inside_plants_is_the_balance_of_their_terms), six models:
 #     k / u^2: within 0.5 % (measured 0.06 % at worst); pressure gradient: within 0.2 % of C_d a u^2
 #   across-a-channel (trees_across_a_channel_take_their_pressure_drop_and_cool_the_air), a case file's zone:

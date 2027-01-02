@@ -45,10 +45,10 @@ Laminar, Re 50, against f = 1.28:
 
 | Cells over the automatic size | Along the axes: cells | f | Off by | Askew: cells | f | Off by |
 |---|---|---|---|---|---|---|
-| 2 | 4 416 | 1.28599 | +0.47 % | 4 538 | 1.28992 | +0.78 % |
-| 1.4 | 10 404 | 1.28293 | +0.23 % | 10 620 | 1.27959 | −0.03 % |
-| 1 (automatic) | 28 416 | 1.28165 | +0.13 % | 29 168 | 1.28037 | +0.03 % |
-| 0.7 | 68 544 | 1.28214 | +0.17 % | 70 737 | 1.28157 | +0.12 % |
+| 2 | 4 416 | 1.28319 | +0.25 % | 4 538 | 1.29139 | +0.89 % |
+| 1.4 | 10 404 | 1.28187 | +0.15 % | 10 620 | 1.28038 | +0.03 % |
+| 1 (automatic) | 28 416 | 1.28131 | +0.10 % | 29 168 | 1.28080 | +0.06 % |
+| 0.7 | 68 544 | 1.28203 | +0.16 % | 70 737 | 1.28193 | +0.15 % |
 
 The friction comes to within 0.2 % of the exact one and stays there. It need not go to zero: the bore is
 drawn with 96 flat sides, whose smaller section alone adds 0.07 %, and the flow may still be settling a
@@ -58,23 +58,21 @@ Turbulent, Re 10⁵, k-ω SST, against f = 0.017992 (a correlation good to about
 
 | Cells over the automatic size | Along the axes: cells | f | Off by | Askew: cells | f | Off by |
 |---|---|---|---|---|---|---|
-| 2 | 27 520 | 0.019019 | +5.7 % | 26 021 | 0.020819 | +15.7 % |
-| 1.4 | 96 992 | 0.017294 | −3.9 % | 100 568 | 0.018949 | +5.3 % |
-| 1 (automatic) | 235 520 | 0.017580 | −2.3 % | 215 536 | 0.018359 | +2.0 % |
-| 0.7 | | | | 504 916 | 0.017978 | −0.1 % |
+| 2 | 27 520 | 0.018991 | +5.6 % | 26 024 | 0.019440 | +8.0 % |
+| 1.4 | 96 992 | 0.017286 | −3.9 % | 100 568 | 0.017828 | −0.9 % |
+| 1 (automatic) | 235 520 | 0.017647 | −1.9 % | 215 536 | 0.017800 | −1.1 % |
+| 0.7 | | | | 504 916 | 0.017651 | −1.9 % |
 
 The turbulent friction needs the automatic mesh or a finer one: with cells twice the size, and wall
-functions, it is 6 to 16 % too high. From there on the pipe that lies askew comes nearer with every finer
-mesh. The numbers on cells 2 and 1.4 times the size, and the askew one on the automatic mesh, stand still after
-900 iterations. The tests stop at 400: the pipe along the axes on the automatic mesh is from there, and the
-askew one is then at 0.018309 (+1.8 %) and still moves by 2 % in 100 iterations. The finest mesh had 600
-iterations, and its friction moved by 0.9 % over the last 100.
+functions, it is 6 to 8 % too high. On the meshes that resolve the sublayer both pipes are 1 to 4 % under the
+correlation. The runs on cells 2 and 1.4 times the size went on until the friction stood still. The tests stop
+at 400 iterations, where the friction on the automatic mesh still moves by 0.4 % in 100 iterations along the
+axes and by 2.0 % askew. The finest mesh had 600 iterations, and its friction moved by 0.9 % over the last 100.
 
-23 to 26 December 2026, 64-bit numbers on the CPU. With two threads the laminar runs on the automatic
-mesh take about a minute each, the turbulent ones 25 (askew) and 43 minutes. The finest mesh took 76 minutes on
-four threads of a busy computer. The flow of the pipe that
-lies askew enters and leaves through cells the openings cut, and its wall cuts the octree's cubes at every
-angle: that its friction is as near the reference as the straight pipe's is what the case is for.
+1 January 2027, 64-bit numbers on the CPU. On the four cores of GitHub's machines the laminar runs on the automatic
+mesh take a quarter of a minute each, the turbulent ones 6 (askew) and 10 minutes, and the finest mesh 19. The
+flow of the pipe that lies askew enters and leaves through cells the openings cut, and its wall cuts the octree's
+cubes at every angle: that its friction is as near the reference as the straight pipe's is what the case is for.
 
 ## Tolerances
 Laminar 1.5 % on the automatic mesh: the error of 16 cells across the pipe with margin. In the grid study

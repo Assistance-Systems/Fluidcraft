@@ -133,14 +133,18 @@ have to find them by trial. Each one is checked against the code or the docs of 
   ([VALIDATION.md](../VALIDATION.md#rotating-parts)). Run a sector from 0.13.0 again if its grid is coarse.
 * Round a sharp edge the drag depends on cells far smaller than those of an automated mesh, since a thin layer
   of slow air at the wall decides where the stream leaves it. A turbulent stream up a ramp 1 m high, on cells of
-  0.125 m, pushes on it with 11 % too little force at 30°, 4 to 5 % too much at 45° and 60°, 12 to 16 % too much at 75°
+  0.125 m, pushes on it with 12 % too little force at 30°, 4 to 6 % too much at 45° and 60°, 12 to 16 % too much at 75°
   and 85°, and 9 % too much at 20°, against cells that resolve that layer (0.02 mm at the wall and 0.2 mm along it).
-  On cells half as long it is within 2 % from 45° to 85°. Down a ramp of 35° or 55° the force is right within 1 %,
-  and 11 % too low down one of 25°. Up to 0.14.0 the ramps up of 30° and 45° had 28 and 42 % too little. A plate square
-  to the stream is within 1 % with 16 cells in its height, and has 4 % too little with eight.
+  On cells half as long it is within 2 % from 45° to 85°. Down a ramp of 35° or 55° the force is right within 1 %. It is
+  11 % too low down one of 25° and 22 % too high down one of 80°, where cells half as long have 8 %. Up to 0.14.0 the
+  ramps up of 30° and 45° had 28 and 42 % too little. A plate square to the stream is within 1 % with 16 cells in its
+  height, and has 4 % too little with eight.
 * Something round has too much drag on coarse cells. A ball 1 m wide in a wind of 17 m/s, with cells of 0.1 m on it
-  (40 608 in all), has a drag coefficient of 0.25, and 0.13 on finer cells. Up to 0.14.0 it had 0.16 on the coarse ones:
-  errors in the flow along its wall stirred the slow air there, and the stream left the ball later. Compare two meshes.
+  (40 608 in all), has a drag coefficient of 0.26, and 0.18 with cells of 0.04 m (141 752). Up to 0.14.0 it had 0.16 on the
+  coarse ones: errors in the flow along its wall stirred the slow air there, and the stream left the ball later. Compare
+  two meshes.
+* Tetrahedra more than about a hundred times as wide as they are high can lose a run. Layers along a wall that are made of
+  tetrahedra alone may be that flat. Use a mesh with layers of prisms there, as FluidCraft's own meshers make them.
 * Fluids a hundred times as heavy as each other, cell by cell (a cloud of dust that breaks up in air, a gas that mixes with
   a far heavier one), are followed in time on every usual cell. Small disturbances still grow in tetrahedra far out of shape
   where one fluid is a thousand times as heavy as the other and friction is strong (up to 90 times in twenty steps; 0.14.0
@@ -168,8 +172,8 @@ have to find them by trial. Each one is checked against the code or the docs of 
   over the measured one.
 * A grid that needs more memory than the computer has left, page file included, is refused before it
   is made, with the size that fits; one that fits only with the disk's help gets a warning, since it
-  is many times slower. The estimate is 3.0 to 4.9 kB a cell for the pressure-based solver and 2.0 to
-  3.8 kB for the density-based one, from steady k-ω SST runs: many species or scalars take more.
+  is many times slower. The estimate is 3.4 to 6.6 kB a cell for the pressure-based solver and 2.0 to
+  5.1 kB for the density-based one, from steady k-ω SST runs: many species or scalars take more.
   macOS has no page file of a fixed size: the free space of the startup disk counts there.
 * Boundary values that follow a [function](models/boundary-functions.md) of the position and time are
   for the pressure-based finite-volume solver. One that changes with time runs on the CPU, and so do
@@ -218,18 +222,17 @@ have to find them by trial. Each one is checked against the code or the docs of 
   Do not base safety or design-approval decisions on FluidCraft results.
 * On a car with a slanted tail of about 25° to 35°, small things decide whether the flow stays on the slant,
   and the lift follows from that. Look at the lift and at the flow over the slant, not only at the drag, and
-  compare two meshes. At 25° the Standard mesh gives 30 % too little lift and 11 % too little drag.
-  To find out which of two shapes has the lower drag, use *Final*: on Standard a slant of 12.5° has more drag
-  than one of 25°, and in the wind tunnel it has a fifth less.
+  compare two meshes. At 25° the Standard mesh gives 6 % too much drag and 10 % too much lift. At 35° it gives
+  21 % too much drag, and a lift of 0.24 where the wind tunnel had next to none; cells half the size take that
+  to 8 % and 0.14. So the two slants come in the wrong order by drag. A slant of 12.5°, which should
+  have a fifth less drag than one of 25°, has the same on the Standard mesh, and 5 % less on cells half the size.
   [The Ahmed body](../validation/fv-ahmed-body/README.md) has the numbers.
 * The mesh the program makes for a wing section is a quick one. Its lift is within 3 % up to 15°, and its drag is
-  too high: by 5 % at no angle, 12 % at 8° and 40 % at 15°. More points hardly help. With the wind at an
+  too high: by 7 % at no angle, 18 % at 8° and 40 % at 15°. More points hardly help. With the wind at an
   angle a circle further out does, which the command `mesh.airfoil` can make (`radius_chords`).
   [The case](../validation/fv-naca0012-lift/README.md) has the curve.
-* A long wing gets 5 % to 10 % too much lift on the Standard mesh, and too much drag: 13 % at 8° and
-  31 % at 4°. *Final*, with cells half the size, is 5 % over and 1 % under, and *Draft* 53 % over at 8°.
-  From about 12° the flow may let go too early. [The case](../validation/fv-rectangular-wing/README.md) has
-  the numbers.
-* The suction on a flat roof comes out far too weak in a steady run: by 41 % on the
+* A long wing has its lift within 2 % on the Standard mesh, and too much drag: 34 % at 4°, 15 % at 8° and 7 % at
+  12°. On *Draft* the drag is 75 % too high at 8°. [The case](../validation/fv-rectangular-wing/README.md) has the numbers.
+* The suction on a flat roof comes out far too weak in a steady run: by 37 % on the
   [6 m cube at Silsoe](../validation/fv-silsoe-cube/README.md) with k-ω SST, and finer cells do not help. Do not
   size a roof by it.

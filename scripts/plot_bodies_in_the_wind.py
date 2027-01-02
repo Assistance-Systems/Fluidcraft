@@ -54,10 +54,8 @@ def cells(n):
 # the runs with the Ahmed body from the top of the figure down: the mesh, what differs from the case, and the name
 CARS = [
     ("Standard", "", "Standard mesh"),
-    ("10 mm", "", "Cells of 10 mm"),
     ("6.5 mm", "", "Cells of 6.5 mm"),
     ("Standard", "ground stands still", "Standard mesh, still ground"),
-    ("6.5 mm", "ground stands still", "Cells of 6.5 mm, still ground"),
     ("Standard", "ground stands still, realizable k-epsilon", "Standard mesh, still ground,\nrealizable k-ε"),
 ]
 
@@ -67,7 +65,7 @@ def ahmed():
         return
     ref = measured("fv-ahmed-body")
     runs = {(r["slant_deg"], r["mesh"], r["variant"]): r for r in read(out / "ahmed.csv")}
-    fig, axes = plt.subplots(2, 2, figsize=(10, 6), dpi=150, sharex="col")
+    fig, axes = plt.subplots(2, 2, figsize=(10, 5), dpi=150, sharex="col")
     for row, slant in zip(axes, ("25", "35")):
         mine = [(name, "still" in variant, runs[(slant, mesh, variant)]) for mesh, variant, name in CARS if (slant, mesh, variant) in runs]
         for ax, key, metric, what in zip(row, ("drag_without_legs", "lift"), ("drag_coefficient_without_legs", "lift_coefficient"), ("drag", "lift")):
@@ -78,14 +76,15 @@ def ahmed():
                 ax.hlines([y for _, y in at], [m] * len(at), [x for x, _ in at], color=GRID, lw=2, zorder=1)
                 ax.scatter(*zip(*at), s=46, color=color, zorder=3, label=name)
                 for x, y in at:
-                    ax.annotate(f"{x:.3f}".replace("-", "−"), (x, y), textcoords="offset points", xytext=(0, 7), ha="center", fontsize=8, color=TEXT,
+                    # (a five at the end goes up, as in the texts)
+                    ax.annotate(f"{x + 1e-9:.3f}".replace("-", "−"), (x, y), textcoords="offset points", xytext=(0, 7), ha="center", fontsize=8, color=TEXT,
                                 bbox={"facecolor": "white", "edgecolor": "none", "pad": 0.6}, zorder=4)
             ax.set_yticks([-y for y in range(len(mine))], [n for n, _, _ in mine] if what == "drag" else [""] * len(mine))
             ax.set_ylim(0.4 - len(mine), 0.8)
             style(ax, f"{slant}° slant, {what} (measured: {m:.3f})", f"{what.capitalize()} coefficient" if slant == "35" else "")
             ax.grid(axis="y", visible=False)
-    axes[0][0].set_xlim(0.24, 0.34)
-    axes[0][1].set_xlim(-0.15, 0.45)
+    axes[0][0].set_xlim(0.26, 0.39)
+    axes[0][1].set_xlim(-0.05, 0.5)
     fig.tight_layout(rect=(0, 0.05, 1, 1))
     fig.legend(*axes[0][0].get_legend_handles_labels(), loc="lower center", ncol=3, frameon=False, fontsize=8.5, labelcolor=TEXT)
     fig.savefig(out / "ahmed.png")

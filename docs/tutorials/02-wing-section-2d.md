@@ -54,20 +54,20 @@ transient wake above Reynolds number 190.
 
 The box above the tree says how many cells the mesh has and how long the run can take. Press **Run**,
 and it shows the drag coefficient as it comes down. The run stops by itself when that stays within
-0.2 % over 100 iterations, here after about 880 of them, and after 2000 at the latest (both are under
+0.2 % over 100 iterations, here after about 960 of them, and after 2000 at the latest (both are under
 **Stopping criteria**).
 
 ## 4. Read the answer
 
-The box says that the drag coefficient has settled at about **0.0085**. The lift coefficient is 0
+The box says that the drag coefficient has settled at about **0.0086**. The lift coefficient is 0
 but for rounding (below 0.00001), as it must be for a symmetric section in a flow without an angle.
 
 NASA's [Turbulence Modeling Resource](https://tmbwg.github.io/turbmodels/naca0012_val_sst.html) gives
 **0.0081** for the same flow and the same turbulence model, from three programs on a mesh of about
-230 000 cells. This run is 5 % above that. How much of it is the mesh? The quickest way to find out is
+230 000 cells. This run is 6 % above that. How much of it is the mesh? The quickest way to find out is
 a mesh with half the points: make it as in step 1, with **Points around** 120, and run it. It has
 22 000 cells, and its run takes a few minutes. The box then says how far its drag is from that of
-the run before: about 7 % higher.
+the run before: about 5 % higher.
 
 The reports can also show which part of the drag the mesh changes. Right-click *Drag coefficient*, pick
 **Duplicate**, and set **Part of the force** of the copy to *Shear*: its value is the friction alone, and
@@ -75,11 +75,11 @@ The reports can also show which part of the drag the mesh changes. Right-click *
 
 | Drag coefficient | Friction | Pressure | Together |
 |---|---|---|---|
-| Half as many, 120 points around | 0.0071 | 0.0020 | 0.0091 |
-| This mesh, 240 points around | 0.0070 | 0.0015 | 0.0085 |
+| Half as many, 120 points around | 0.0069 | 0.0022 | 0.0091 |
+| This mesh, 240 points around | 0.0069 | 0.0017 | 0.0086 |
 | [Flow360](https://docs.flexcompute.com/projects/flow360/en/latest/caseStudies/NACA0012/NACA0012.html), k-ω SST, on a mesh of NASA's | 0.0067 | 0.0013 | 0.0080 |
 
-Three times as many cells took 7 % off the drag, so the answer still depends on the mesh, and the next
+Three times as many cells took 5 % off the drag, so the answer still depends on the mesh, and the next
 step would take less off it than this one did. The friction hardly moves. The pressure drag does: it is
 the small difference between large forces that push the section back and forwards, which is why the drag
 of a thin section needs a finer mesh than its lift or the pressure along it.
@@ -105,16 +105,16 @@ run is along its own flow and the lift square to it:
 | Angle of attack | Lift coefficient | Drag coefficient |
 |---|---|---|
 | 0° | 0 | 0.0091 |
-| 5° | 0.54 | 0.0100 |
-| 10° | 1.03 | 0.0153 |
+| 5° | 0.56 | 0.0107 |
+| 10° | 1.05 | 0.0168 |
 | 10°, NASA's three programs | 1.08 | 0.0125 |
 
-At 10° the lift is 5 % below NASA's and the drag a good fifth above it, where at 0° it was an eighth:
+At 10° the lift is 3 % below NASA's and the drag a third above it, where at 0° it was an eighth:
 the higher the angle, the more the drag asks of the mesh. Take the lift from a mesh like this one, and
 make a finer one for the drag.
 
 Close to the angle where the flow lets go of the section, a steady run finds its answer slowly. At 15°
-this mesh has a lift of 1.20 after 2000 iterations, 1.30 after 4000 and 1.33 after 6000. The table puts
+this mesh has a lift of 1.31 after 2000 iterations and 1.41 after 4000. The table puts
 a star on a value that still changed when its run ended, and **Run it twice as long** under it makes
 that run again with twice the iterations and keeps the others. NASA's programs have 1.51 there, so that
 angle needs a finer mesh as well.

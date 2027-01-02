@@ -112,7 +112,7 @@ cells it was given, so it has none, and a steady run on it goes on as long as at
 base size and stopping criteria; Fluent: mesh sizing and number of iterations.)
 
 **What it costs** stands beside the fidelity: the cells, the time and the device, such as "about
-221 k cells, 2 to 23 min on the CPU". The span is for a steady run that stops when its answer has
+221 k cells, 3 to 29 min on the CPU". The span is for a steady run that stops when its answer has
 settled: from the first iteration at which that can be told to the most it may take. The mouse on
 it shows the memory, the time of an iteration and what ends the run. The speed is a rough figure
 until a run on this computer has measured it, and Studio remembers what the runs measured. When a
@@ -156,8 +156,8 @@ just that set-up.
 
 **Which of two designs is better.** Run both at **Final** before you pick one; the box says so where a run
 is beside another design's. Larger cells can turn two designs round. In a wind tunnel a simple car has a fifth
-less drag with a slant of 12.5° at its back than with one of 25°. At Standard it has 6 % more here, and at
-Final 11 % less ([the Ahmed body](../validation/fv-ahmed-body/README.md)).
+less drag with a slant of 12.5° at its back than with one of 25°. At Standard the two are alike here, and at
+Final the first has 5 % less ([the Ahmed body](../validation/fv-ahmed-body/README.md)).
 
 **How far the mesh decides it.** A Draft and a Standard run of the same set-up differ only in their
 cells, so what the answer moved by between them says how far a finer mesh may still move it. The box
@@ -2049,8 +2049,8 @@ surface, and where it is little for their length
   where the parts would get more cells than a cube as long as they are;
 * gives them finer cells where they curve, as at the nose of a wing (12 points per circle).
 
-That wing at 8.2° in a wind of 47 m/s gets 1470 N of drag on 86 000 cells that go by its length, and the run settles. A
-wind tunnel gave 260 N, and 4950 N of lift. On the 362 000 cells that Standard gives it, it gets 300 and 5370 N. The drag
+That wing at 8.3° in a wind of 47 m/s gets about 1500 N of drag on 86 000 cells that go by its length, and the run settles.
+A wind tunnel gave 260 N, and 4990 N of lift. On the 364 000 cells that Standard gives it, it gets 300 and 4990 N. The drag
 of a wing asks for more cells still: run it at Final too, and the numbers under the run say
 [how far the mesh decides it](#a-run-from-start-to-answer).
 

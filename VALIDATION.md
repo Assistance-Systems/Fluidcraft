@@ -86,10 +86,10 @@ Then we made the cells smaller still. At 25° the lift came within 0.4%. At 35°
 on the slant and gave a lift of 0.324, while the drag was only 2.9% high. The drag alone would
 have let the wrong flow pass.
 
-The program has changed since, and so has the mesh it makes. Now the air stays on the slant at 25° and lets go at 35°
-on all three meshes. At 25° the program's own mesh gives 11% too little drag and 30% too little lift, and cells half
-the size 3% and 19%. The template's ground has no friction, and the one in the wind tunnel stood still.
-With such a ground and the smaller cells they are 3% and 6% low.
+The program has changed since, and so has the mesh it makes. At 25° the program's own mesh now gives 6% too much
+drag and 10% too much lift, and cells half the size 3% too little and 11% too much. At 35° the air lets go of the
+slant on both meshes, but it leaves too much suction there. The lift is 0.24 on the program's own mesh and 0.14 on
+cells half the size, and the drag 21% and 8% too high. By drag alone the two slants now come in the wrong order.
 [Meshes, parts of the drag and how long to run](validation/fv-ahmed-body/README.md)
 
 ## Reading the results
@@ -140,11 +140,11 @@ redraws the charts.
 | Flat plate, finite-volume RANS (NASA TMR) | Turbulent skin friction with four RANS models and three wall treatments, against NASA's codes (k-ε, which TMR lacks, against TMR's SST and SA) | C_f at x = 0.97 with the sublayer resolved: k-ω SST −0.04 to −1.05 % (y+ 0.05 to 2; +1.4 % on the plate from the inlet), Spalart–Allmaras +0.3 to +2.3 %, realizable k-ε −1.3 to −3.4 %, Wilcox k-ω −0.6 to −2.8 %. First cell in the log layer (all y+, wall functions): SST +1.0 and +1.5 %, k-ε 0.0 to −2.4 %, k-ω +0.6 to +2.8 %, Spalart–Allmaras +0.7 to +0.9 %. In the buffer layer (first cell at y+ 3–10) up to +8 % for Spalart–Allmaras. k-ω SST validated since 2026-12-19 (the cell mean of its ω sources next to walls, section below); the other three partial |
 | Backward-facing step, Re_H = 36 000, finite-volume solver | k-ω SST on separated flow: reattachment, C_f, C_p, velocity profiles (TMR case) | x_r/H 6.38 (coarse) to 6.41 (fine): 2.0–2.6 % short of CFL3D SST, 1.8–2.4 % past the experiment (CFL3D: 4.5 % past); C_f within 4 % of CFL3D on the attached walls (within 0.3 % ahead of the step) |
 | Flat plate transition, ERCOFTAC T3A and T3A− (finite-volume RANS) | k-ω SST with Menter's γ transition model under decaying free-stream turbulence: transition against the measured places, skin friction against the station data (not shipped; the user fetches them) | T3A: transition ends at Re_x 2.6e5 (measured 2.7e5), starts 13 % late; turbulent C_f within 3 %, laminar C_f up to 12 % high. T3A−: starts 7 % early, then turns turbulent far quicker than measured. Partial |
-| Ahmed body (a simple car) with slants of 25° and 35°, finite-volume RANS | The wind tunnel template and the automated mesh as they come, k-ω SST, against Meile et al. | Drag −1.4 and +1.9 %. Lift 15 % low at 25° (3 % with half the base size) and right at 35°, but on the finest mesh the flow stays on the 35° slant. **Partial** |
-| Disc, half balls and cubes in the wind, finite-volume RANS | The same against Hoerner's handbook, with 2 and 5 lengths of room | With 5 lengths +2 to +7 %, and −23 % for half a ball with its round side first. With the template's 2 lengths a cube has 37 % too much drag. **Partial** |
-| 6 m cube at Silsoe, finite-volume RANS | Wind over rough ground on a real building in real wind | Pressure on the front +7 %; suction 42 % too weak on the roof and 34 % on the back. **Partial** |
-| Section NACA 0012, Re 6 million, finite-volume RANS | Lift and drag on the program's own mesh for a section, against Ladson (NASA) | Lift within 4.3 % up to 10°, drag −9 to +25 %. Stalls at 12°, in the tunnel after 17°. **Partial** |
-| Heated cavity, Ra 10³–10⁶ (de Vahl Davis), finite-volume solver | Energy equation and Boussinesq buoyancy in natural convection | Mean Nusselt number +0.01 % (Ra 10³), +0.23 % (10⁴), +0.08 % (10⁵), +0.36 % (10⁶; +0.07 % against Le Quéré's spectral solution) |
+| Ahmed body (a simple car) with slants of 25° and 35°, finite-volume RANS | The wind tunnel template and the automated mesh as they come, k-ω SST, against Meile et al. | At 25° drag +6 % and lift +10 %. At 35° drag +21 % and a lift of 0.24 where 0.004 was measured (+8 % and 0.14 with half the base size). **Partial** |
+| Disc, half balls and cubes in the wind, finite-volume RANS | The same against Hoerner's handbook | +6 to +14 %, +24 % for a cone, and −19 % for half a ball with its round side first. **Partial** |
+| 6 m cube at Silsoe, finite-volume RANS | Wind over rough ground on a real building in real wind | Pressure on the front +11 %; suction 37 % too weak on the roof and on the back. **Partial** |
+| Section NACA 0012, Re 6 million, finite-volume RANS | Lift and drag on the program's own mesh for a section, against Ladson (NASA) | Lift within 3.3 % up to 15°. Drag +7 % at 0°, +14 % at 4°, +22 % at 10° and +40 % at 15°. **Partial** |
+| Heated cavity, Ra 10³–10⁶ (de Vahl Davis), finite-volume solver | Energy equation and Boussinesq buoyancy in natural convection | Mean Nusselt number +0.01 % (Ra 10³), +0.24 % (10⁴), +0.08 % (10⁵), +0.36 % (10⁶; +0.07 % against Le Quéré's spectral solution) |
 | Heated flat plate, turbulent (Kays & Crawford), finite-volume solver | Turbulent heat transfer with k-ω SST, resolved sublayer and thermal wall function | Stanton number +3.4 to +9.5 % (resolved) and +0.7 to +5.5 % (wall function) against Kays & Crawford, Re_x 2.5·10⁶–7.5·10⁶ (+3 to +7 % and +1 to +3 % up to its range, 5·10⁶); wall function within 0.7 % of Reynolds' analogy |
 | Heated plane channel, Re_Dh 2·10⁴–5·10⁵ (Gnielinski, Dittus–Boelter, Dean), finite-volume solver | Turbulent internal heat transfer and friction, resolved sublayer and thermal wall function | Fully developed Nu 0.0 to +5.7 % against Gnielinski (with the run's own f), −0.7 to +8.7 % against Dittus–Boelter; f −0.6 to +8.5 % against Dean (within 1 % with the sublayer resolved) |
 | Round turbulent buoyant plume (Shabbir & George), finite-volume solver | Boussinesq buoyancy driving a free turbulent flow with k-ω SST | **Partial.** Self-similar, but too narrow: half-widths 14–22 % small, centreline buoyancy +45 to +51 %; finer mesh further off (SST lacks buoyancy terms) |
@@ -1227,24 +1227,24 @@ meshes up to Ra 10⁴, meshes clustered towards the walls (tanh, strength 1.2) a
 
 | Ra | Mesh | Iterations | Nu (ref) | Nu error | u_max error | v_max error |
 |---|---|---|---|---|---|---|
-| 10³ | 20² | 145 | 1.1230 (1.118) | +0.44 % | +1.67 % | +1.37 % |
-| 10³ | 40² | 483 | 1.1191 | +0.10 % | +0.22 % | +0.53 % |
-| 10³ | 80² | 1 710 | 1.1181 | +0.01 % | +0.13 % | +0.12 % |
-| 10⁴ | 20² | 120 | 2.2983 (2.243) | +2.47 % | +0.68 % | +4.82 % |
-| 10⁴ | 40² | 361 | 2.2583 | +0.68 % | +0.40 % | +0.61 % |
-| 10⁴ | 80² | 1 197 | 2.2482 | +0.23 % | +0.12 % | +0.11 % |
-| 10⁵ | 40² | 279 | 4.5359 (4.519) | +0.37 % | +0.73 % | +0.85 % |
-| 10⁵ | 80² | 922 | 4.5253 | +0.14 % | +0.22 % | +0.23 % |
-| 10⁵ | 160² | 3 141 | 4.5226 | +0.08 % | +0.09 % | +0.17 % |
-| 10⁶ | 40² | 221 | 8.9258 (8.800) | +1.43 % | +2.34 % | +3.93 % |
-| 10⁶ | 80² | 684 | 8.8495 | +0.56 % | +0.67 % | +1.26 % |
-| 10⁶ | 160² | 2 254 | 8.8314 | +0.36 % | +0.39 % | +0.74 % |
+| 10³ | 20² | 141 | 1.1232 (1.118) | +0.46 % | +1.78 % | +1.46 % |
+| 10³ | 40² | 483 | 1.1191 | +0.10 % | +0.24 % | +0.55 % |
+| 10³ | 80² | 1 713 | 1.1181 | +0.01 % | +0.13 % | +0.12 % |
+| 10⁴ | 20² | 114 | 2.2995 (2.243) | +2.52 % | +0.92 % | +4.88 % |
+| 10⁴ | 40² | 361 | 2.2588 | +0.70 % | +0.45 % | +0.64 % |
+| 10⁴ | 80² | 1 199 | 2.2483 | +0.24 % | +0.14 % | +0.12 % |
+| 10⁵ | 40² | 279 | 4.5359 (4.519) | +0.37 % | +0.93 % | +0.83 % |
+| 10⁵ | 80² | 922 | 4.5253 | +0.14 % | +0.27 % | +0.22 % |
+| 10⁵ | 160² | 3 139 | 4.5225 | +0.08 % | +0.10 % | +0.17 % |
+| 10⁶ | 40² | 221 | 8.9248 (8.800) | +1.42 % | +2.72 % | +3.87 % |
+| 10⁶ | 80² | 684 | 8.8495 | +0.56 % | +0.76 % | +1.25 % |
+| 10⁶ | 160² | 2 251 | 8.8312 | +0.36 % | +0.41 % | +0.74 % |
 
 Every quantity converges towards the benchmark at about second order; up to Ra 10⁵ the
 finest meshes are within de Vahl Davis's own accuracy (about 0.1 %). At Ra 10⁶ the remaining
 +0.36 % is mostly the benchmark's: de Vahl Davis extrapolated from 81² at most, and the later
 pseudo-spectral solution of Le Quéré (1991), Comput. Fluids 20, gives Nu = 8.825, u_max = 64.83
-and v_max = 220.6, from which FluidCraft's 160² result differs by +0.07 %, +0.08 % and +0.17 %. The hot and cold walls'
+and v_max = 220.6, from which FluidCraft's 160² result differs by +0.07 %, +0.10 % and +0.17 %. The hot and cold walls'
 Nusselt numbers agree to four digits (energy is conserved). Status: validated.
 
 ### Heat: turbulent flat plate (Kays & Crawford)
@@ -2923,67 +2923,66 @@ section](validation/fv-naca0012-lift/README.md) (`fv-naca0012-lift`). The first 
 gets a speed, and the run starts. The section gets the mesh the program makes for it. Cell sizes, wall layers, room and numerics
 are the program's own (the building has 15 heights of room behind it). Only the turbulence model is picked by hand: k-ω SST, as
 tutorial 1 has it, where the template itself adds a model for transition. All runs are steady, and the numbers are means over the
-last quarter of the iterations on 26 December 2026 with the code of the version after 0.14.0. `python3 scripts/plot_bodies_in_the_wind.py` draws
-the figures from `results/bodies-in-the-wind/*.csv`.
+last quarter of the iterations on 1 January 2027 with the code of the version after 0.14.0. `python3
+scripts/plot_bodies_in_the_wind.py` draws the figures from `results/bodies-in-the-wind/*.csv`.
 
 | Case | Mesh | Quantity | Computed | Measured | Difference |
 |---|---|---|---|---|---|
-| Ahmed body, slant 25° | Standard, 139 674 cells | Drag without the legs | 0.265 | 0.299 | −11 % |
-| | | Lift | 0.243 | 0.345 | −30 % |
-| Ahmed body, slant 35° | Standard, 138 588 cells | Drag without the legs | 0.286 | 0.279 | +2.5 % |
-| | | Lift | 0.038 | 0.004 | +0.034 |
-| Disc | Standard, 254 580 cells | Drag | 1.184 | 1.17 | +1.2 % |
-| Half ball, flat side first | Standard, 298 805 cells | Drag | 1.210 | 1.17 | +3.5 % |
-| Cube on the floor | Standard, 519 639 cells | Drag | 1.114 | 1.05 | +6.1 % |
-| Cube on edge on the floor | Standard, 280 343 cells | Drag | 0.847 | 0.80 | +5.8 % |
-| Cone of 60°, point first | Standard, 296 524 cells | Drag | 0.596 | 0.50 | +19 % |
-| Half ball, round side first | Standard, 299 086 cells | Drag | 0.307 | 0.42 | −27 % |
-| 6 m cube at Silsoe | Standard, 637 871 cells | Mean pressure coefficient on the front | 0.761 | 0.705 | +0.056 |
-| | | On the roof | −0.472 | −0.797 | +0.325 |
-| | | On the back | −0.247 | −0.374 | +0.127 |
-| Wing with a span of 6 chords, 8.28° | Standard, 363 756 cells | Lift | 0.661 | 0.610 | +8.4 % |
-| | | Drag | 0.0361 | 0.0319 | +13 % |
-| NACA 0012 in 2D, 4.04° | 73 746 cells | Lift | 0.443 | 0.432 | +2.6 % |
-| | | Drag | 0.0091 | 0.0082 | +11 % |
-| NACA 0012 in 2D, 10.12° | 73 746 cells | Lift | 1.071 | 1.071 | +0.0 % |
-| | | Drag | 0.0140 | 0.0120 | +17 % |
-| NACA 0012 in 2D, 15.26° | 73 746 cells | Lift | 1.480 | 1.513 | −2.2 % |
+| Ahmed body, slant 25° | Standard, 139 674 cells | Drag without the legs | 0.317 | 0.299 | +6.1 % |
+| | | Lift | 0.380 | 0.345 | +10 % |
+| Ahmed body, slant 35° | Standard, 138 588 cells | Drag without the legs | 0.338 | 0.279 | +21 % |
+| | | Lift | 0.237 | 0.004 | +0.233 |
+| Disc | Standard, 254 580 cells | Drag | 1.242 | 1.17 | +6.2 % |
+| Half ball, flat side first | Standard, 298 805 cells | Drag | 1.288 | 1.17 | +10 % |
+| Cube on the floor | Standard, 519 639 cells | Drag | 1.138 | 1.05 | +8.4 % |
+| Cube on edge on the floor | Standard, 279 615 cells | Drag | 0.915 | 0.80 | +14 % |
+| Cone of 60°, point first | Standard, 296 524 cells | Drag | 0.622 | 0.50 | +24 % |
+| Half ball, round side first | Standard, 299 086 cells | Drag | 0.341 | 0.42 | −19 % |
+| 6 m cube at Silsoe | Standard, 637 871 cells | Mean pressure coefficient on the front | 0.780 | 0.705 | +0.075 |
+| | | On the roof | −0.502 | −0.797 | +0.295 |
+| | | On the back | −0.236 | −0.374 | +0.138 |
+| Wing with a span of 6 chords, 8.28° | Standard, 363 756 cells | Lift | 0.610 | 0.610 | −0.1 % |
+| | | Drag | 0.0366 | 0.0319 | +15 % |
+| NACA 0012 in 2D, 4.04° | 73 746 cells | Lift | 0.446 | 0.432 | +3.3 % |
+| | | Drag | 0.0094 | 0.0082 | +14 % |
+| NACA 0012 in 2D, 10.12° | 73 746 cells | Lift | 1.077 | 1.071 | +0.6 % |
+| | | Drag | 0.0147 | 0.0120 | +22 % |
+| NACA 0012 in 2D, 15.26° (26 December 2026) | 73 746 cells | Lift | 1.480 | 1.513 | −2.2 % |
 
-**The Ahmed body.** The flow is the right one at both slants: it stays on the slant at 25° and gives lift, and it leaves the slant
-at 35°. The drag comes out 11 % too low and 3 % too high, and the lift at 25° is a third too low. The template's ground has no
-friction, as a road under a car that drives, and in the wind tunnel it stood still. With a ground that stands still the drag at
-25° is 5 % too low and the lift 17 %. With cells half the size, over the template's ground, the drag at 25° is 3 % and the lift
-19 % too low. With both, a ground that stands still and cells half the size, they are 3 % and 6 % too low, and at 35° the drag is
-within 1 %. The turbulence model matters as much: realizable k-ε has 14 % too much lift at 25°, and keeps the flow on the slant at
-35° too, where it should leave. A slant of 12.5° should have the lowest drag. There it is 23 % too high on the Standard mesh and
-12 % with cells half the size.
+**The Ahmed body.** At 25° the flow stays on the slant, as it should, and the drag is 6 % and the lift 10 % too high. With cells
+half the size the drag is 3 % too low and the lift 11 % too high. **At 35° the answer is wrong:** the flow leaves the slant, but
+the slant keeps too much suction, so the body has 21 % too much drag and a lift of 0.24 where there should be next to none. Half
+the cell size takes that to 8 % and 0.14, and so do smaller cells in the gap under the body alone. Version 0.14.0 was nearer there
+(0.286 and 0.038) by an error at the sharp rear edge of the floor that drew more air under the body. So the two slants now come in
+the wrong order by drag. A slant of 12.5° should have the lowest drag of all, 19 % under 25° in the wind tunnel of Ahmed and
+his colleagues. On the Standard mesh it has 0.317, as much as 25°, and with half the cell size 0.275, 5 % less than 25°.
 
 ![Ahmed body](results/bodies-in-the-wind/ahmed.png)
 
-**Simple shapes.** Where a sharp edge decides where the flow leaves the body, the drag is 1 to 6 % too high for the disc, the
-cubes and the half ball with its flat side first, and 19 % for the cone. A part of it comes from the room round the body. Half a
-ball with its round side first is 27 % under the measurement, which is from another kind of flow: below the critical Reynolds
+**Simple shapes.** Where a sharp edge decides where the flow leaves the body, the drag is 6 to 14 % too high for the disc, the
+cubes and the half ball with its flat side first, and 24 % for the cone. A part of it comes from the room round the body. Up to
+version 0.14.0 they came out nearer, by an error at the sharp edges that hid the rest. Half a ball with its round side first is 19 %
+under the measurement, which is from another kind of flow: below the critical Reynolds
 number, where the air along the wall is laminar and lets go early.
 
 ![Simple shapes](results/bodies-in-the-wind/simple_bodies.png)
 
-**A building.** The pressure on the front comes out 8 % too high, and the suction is too weak on the roof by 41 % and on the back
-by 34 %. Finer cells do not mend it. With RNG k-ε on the same mesh the roof is 35 % off. Do not take the suction on a roof from a
+**A building.** The pressure on the front comes out 11 % too high, and the suction is 37 % too weak on the roof and on the back.
+Finer cells do not mend it, and nor does RNG k-ε. Do not take the suction on a roof from a
 steady run for a design load.
 
 ![Silsoe cube](results/bodies-in-the-wind/silsoe.png)
 
-**A long wing.** The lift is 10 % too high at 4.11°, 8 % at 8.28° and 5 % at 12.36°, and the drag 31 %, 13 % and 13 %. At the
-small angles the excess comes from the wall: the cells along the sharp tail are too large, and the friction is too high. With
-cells of 9.4 mm along the tail the drag at 4.11° is 22 % too high. With cells half the size all over (the level *Final*, 1.0
-million cells) the lift is 1 % too high at 4.11° and 4 % at 8.28°, and the drag 1 % too low and 5 % too high.
+**A long wing.** The lift is within 2 % at 4.11°, 8.28° and 12.36°, and the drag 34 %, 15 % and 7 % too high: the same 0.004 to
+0.005 at all three. It is there at no angle too. The cells round the nose are too large for the suction there, which should draw
+the wing forward.
 
 ![Rectangular wing](results/bodies-in-the-wind/wing.png)
 
 **The section NACA 0012.** The lift is within 3 % of the measured up to 15°. Version 0.13.0 let the flow go at 12°, five degrees
-too early; the same 240 points now lie closer where the nose is round. The drag is too high, by 11 % at 4.04°, 17 % at 10.12° and
+too early; the same 240 points now lie closer where the nose is round. The drag is too high, by 14 % at 4.04°, 22 % at 10.12° and
 40 % at 15.26°, and a part of that is the model's. Another part is the outer circle, 100 chords away: at 500 chords the drag at
-10.12° is 11 % too high.
+10.12° was 5 % lower. A third is the pressure on the faces between the cells round the nose, as the page of the case tells.
 
 ![NACA 0012](results/bodies-in-the-wind/naca0012.png)
 
@@ -2991,22 +2990,23 @@ What this says to someone who sets up a case:
 
 * **The room round the body is right by itself now.** Up to version 0.13.0 the template put the sides of the tunnel 2 lengths of
   the body away. That is enough for a car, which fills little of the tunnel, and too close for a blunt body: it gives the cube
-  39 % and the disc 11 % too much drag. The template now gives a blunt body more, and they are 6 % and 1 % too high.
-* **Wait for the lift as well as the drag.** Over a ground that stands still the lift of the Ahmed body at 35° falls from 0.56 to
-  0.02 between iterations 100 and 350, and at 25° it creeps from 0.39 at iteration 150 to 0.29 at 600. A run that ends early has
-  the wrong flow.
+  39 % and the disc 11 % too much drag. The template now gives a blunt body more, and they are 8 % and 6 % too high.
+* **Wait for the lift as well as the drag.** Over a ground that stands still the lift of the Ahmed body at 35° is 0.59 after 100
+  iterations, 0.12 after 250 and 0.26 from 550 on. A run that ends early has the wrong flow.
 * **Set the ground as it is.** The template's ground has no friction, much like a road under a car that drives. To compare with a
-  wind tunnel whose floor stands still, set the boundary *Tunnel sides −Z* to *Wall*: at 25° it moves the lift by 0.05.
-* **Do not trust the lift of a slanted tail from one mesh or one turbulence model.** At 25° k-ω SST gives 0.288 and realizable k-ε
-  0.393 on the same mesh, and at 35° only SST has the right flow.
-* **Use *Final* to find out which of two shapes has the lower drag.** In the wind tunnel the Ahmed body has a fifth less drag with
-  a slant of 12.5° than with one of 25°. On the Standard mesh it has 6 % more, and with cells half the size, as *Final* has them,
-  11 % less.
-* **Run a wing at *Final*.** The drag at 8.28° is 53 % too high on *Draft*, 13 % on Standard and 5 % with cells half the size, as
-  *Final* has them, and at 4.11° 31 % on Standard, and 1 % too low with cells half the size. Smaller cells along the sharp tail
-  alone, from a *Refinement zone*, are not enough: they take the Standard mesh from 31 % to 22 %.
+  wind tunnel whose floor stands still, set the boundary *Tunnel sides −Z* to *Wall*: at 25° it moves the lift by 0.03.
+* **Do not trust the lift of a slanted tail from one mesh or one turbulence model.** At 35° the lift of the Ahmed body is 0.24 on the
+  Standard mesh and 0.14 with cells half the size, where next to none was measured. Realizable k-ε gives 0.39 there.
+* **Give the gap under a car finer cells.** The stream through it decides the lift. Cells half the size there alone do as much for
+  the Ahmed body at 35° as half the size everywhere, with half as many cells.
+* **Use *Final* to find out which of two shapes has the lower drag, and do not take a small difference for an answer.** The
+  Ahmed body should have 19 % less drag with a slant of 12.5° than with one of 25°. On Standard the two are alike, and with
+  cells half the size, as *Final* has them, the first has 5 % less. The slant of 35° comes last on both, where the wind tunnel
+  has it 7 % under 25°.
+* **Run a wing at *Final*.** The drag at 8.28° is 75 % too high on *Draft* and 15 % on Standard, and falls on with the size of the
+  cells.
 * **Take the lift of a wing section from the mesh the program makes, and its drag with care.** The lift is within 3 % up to 15°,
-  and the drag 5 % to 40 % too high.
+  and the drag 7 % to 40 % too high.
 
 ### Runs in time over thin wall layers, crushed layers and folded cells
 
@@ -3045,7 +3045,7 @@ had false forces for some tens of steps. There were three causes, and a fourth i
 
 | Small meshes (the tests) | Up to 0.13.0 | Now |
 |---|---|---|
-| Air at 1 m/s over a ridge with six thin layers, 40 steps of 20 ms | 3e13 m/s after one step | at most 1.9 m/s |
+| Air at 1 m/s over a ridge with six thin layers, 40 steps of 20 ms | 3e13 m/s after one step | at most 2.4 m/s |
 | Water at 0.5 m/s over it | 4.2 m/s after one step, lost in the seventh | at most 1.03 m/s |
 | Noise of 3 mm/s in a closed box with layers of 0.1 mm and 10 µm, 60 steps of 0.3 µs, 10 µs or 1 ms: twelve cases | grows until the run is lost in six of them | its energy is never above that of the first step |
 | Iterations that a step over crushed layers takes when they hold back 0.1 and 0.5 | 240 to 260, lost | 10 to 12, 26 to 30 |
@@ -4327,7 +4327,7 @@ since.
 | Radiation (discrete ordinates, P-1) | `fv-radiation-slab` | Exact grey slab 1 − 2E₃(τ); Heaslet & Warming (1965), Int. J. Heat Mass Transfer 8 | Wall heat flux against optical thickness | **Verified** (S8, 40 cells: +1.9 % at τ = 0.1, −0.95 % at 1, −0.49 % at 2; radiative equilibrium, 320 cells: −0.2 to +0.9 % from τ = 0.1 to 5, the error halving with the cells) |
 | Radiation (P-1, S4, S8) | `fv-radiation-cube` | Fiveland (1984), J. Heat Transfer 106; Kim & Huh (2000), Int. J. Heat Mass Transfer 43 | Wall heat flux of a cube of hot gas | Not validated yet: reference to be digitised |
 | Radiation with natural convection | `fv-radiation-cavity` | Wang, Xin & Le Quéré (2006), C. R. Mécanique 334, Table 1 | Hot-wall convective, radiative and total Nusselt numbers | **Validated**: all 21 numbers of the table (Ra = 10⁴ to 10⁶, emissivity 0, 0.2 and 0.8) within 0.4 % from 64 × 64 cells on |
-| The fluid inside a part (pipe flow) | `fv-pipe-inside-part` | Exact laminar friction f = 64/Re; Petukhov (1970), Adv. Heat Transfer 6, for smooth turbulent pipes | Friction factor on the automated mesh of an imported pipe, along the axes and askew to them | **Validated** (laminar, Re 50: +0.13 % along the axes and +0.03 % askew, and within 0.23 % on cells 1.4 and 0.7 times the size; k-ω SST, Re 10⁵: −2.3 % and +2.0 %, and −0.1 % askew on cells 0.7 times the size, against a correlation good to 5 %; on cells twice the size the mesh goes over to wall functions and the friction is 6 to 16 % too high) |
+| The fluid inside a part (pipe flow) | `fv-pipe-inside-part` | Exact laminar friction f = 64/Re; Petukhov (1970), Adv. Heat Transfer 6, for smooth turbulent pipes | Friction factor on the automated mesh of an imported pipe, along the axes and askew to them | **Validated** (laminar, Re 50: +0.10 % along the axes and +0.06 % askew, and within 0.16 % on cells 1.4 and 0.7 times the size; k-ω SST, Re 10⁵: −1.9 % and −1.1 %, and −1.9 % askew on cells 0.7 times the size, against a correlation good to 5 %; on cells twice the size the mesh goes over to wall functions and the friction is 6 to 8 % too high) |
 | Boundary values as functions of position and time | `fv-boundary-functions` | Exact: Womersley's pulsating flow between plates (1955, J. Physiol. 127); Carslaw & Jaeger (1959), sec. 2.6 and 2.9 | Amplitude and phase of the speed across the channel, and of the temperature under a surface whose temperature or heat flux swings | **Verified** (worst error, amplitude and phase together: 0.69 % of the scale with 40 cells across and 100 time steps to the period, 0.30 % and 0.14 % for the heat; order 1.7 to 1.9) |
 | Periodic pair with a held flow | `fv-periodic-poiseuille` | Exact plane Poiseuille flow, Δp/L = 12 μ U / H² | Bulk velocity and pressure gradient along the period | **Verified** (8 to 64 cells across: order 2.00 for the pressure gradient and the velocity, 0.05 % off on 64) |
 | Mesh interface (non-matching faces) | `fv-interface-mms` | Manufactured solution (Roache 2002, J. Fluids Eng. 124) | Error and its order across the interface | **Verified** (five meshes: order 1.98 for diffusion and 1.91 for convection–diffusion on the finest) |
@@ -4336,7 +4336,7 @@ since.
 | Trees and other vegetation | `fv-vegetation-canopy` | Exact: the wind in a deep forest from the k-ε and k-ω equations with the plants' terms, U = U_h exp(b z) as in Inoue (1963), J. Meteorol. Soc. Japan 41; balances over a zone | Wind, k and ω down into the forest; k/u² far inside plants; pressure drop and cooling across a channel | **Verified** (deep forest: U within 0.08 %, k 0.14 %, ω 0.12 % with three models and three sets of constants; far inside within 0.06 % with six models; pressure drop and cooling within 0.2 %) |
 | Porous media and plants on the lattice | `lbm-zones-media` | Exact: a filter's own law; Brinkman's porous channel (1949), Appl. Sci. Res. A 1; the wind that dies out below the treetops as in Inoue (1963), J. Meteorol. Soc. Japan 41 | Pressure drop and force of filters on and off the cells and on two grids, velocity profiles, the graphics card against the processor | **Verified** (filter within 0.01 %, with the slightly compressible cumulant collision within 1 %; the porous channel second order, 0.02 % with 32 cells across; plants within 0.12 %; the card within 0.0001 % of the stream) |
 | Propeller disks and fans on the lattice | `lbm-zones-disks` | Momentum theory (Rankine 1865, Froude 1889; Glauert 1947), the disks' own curves, and the finite volumes with the same zones | Thrust, torque, speed at the disk, the point on open-water and fan curves; the same crown and fan in both solvers | **Verified** (thrust and torque as told, speed at the disk 2.4 % under momentum theory with 4 cells along the radius, fans within 0.5 % of their curves; both solvers' fan 2.6 % apart on coarse cells and 0.2 % on cells half as large) |
-| Wind comfort round buildings | `fv-wind-tower` | Tominaga & Shirzadi (2021), Data in Brief 39: a tower among low blocks in a wind tunnel | The mean wind at 105 places a tenth of a block's height above the ground | **Partial** (10 and 15 cells along a block: mean over the places −0.1 % and +7.9 %, in front of the tower +2 % and +7 %, beside it −11 % and −4 %, behind it +7 % and +21 %; 99 % of the places within a factor of two with both, 56 % and 55 % within 25 % where VDI 3783 part 9 asks for 66 %) |
+| Wind comfort round buildings | `fv-wind-tower` | Tominaga & Shirzadi (2021), Data in Brief 39: a tower among low blocks in a wind tunnel | The mean wind at 105 places a tenth of a block's height above the ground | **Partial** (10 and 15 cells along a block: mean over the places +5 % and −6 %, in front of the tower +7 % and +6 %, beside it −16 % and −27 %, behind it +21 % and −7 %; 95 % and 93 % of the places within a factor of two, 51 % and 57 % within 25 % where VDI 3783 part 9 asks for 66 %) |
 | Wind comfort round buildings on the lattice, with gusts | `lbm-wind-tower` | Tominaga & Shirzadi (2021), Data in Brief 39: the same tower | The mean of the speed and its standard deviation at the 105 places, as an anemometer has them | **Partial** (8 cells along a block, with the law of the wall: mean over the places −19 %, in front of the tower −5 %, beside it −25 %, behind it −33 %; 95 % of the places within a factor of two and 47 % within 25 %, where VDI 3783 part 9 asks for 66 %; standard deviation −22 %. With walls that hold the air and the same gusts −27 % over the places, 79 % of them within a factor of two, and the standard deviation −41 %) |
 | Heat in the lattice's stream | `lbm-heated-cavity` | de Vahl Davis (1983), Int. J. Numer. Methods Fluids 3: a square room; Tric, Labrosse & Betrouni (2000), Int. J. Heat Mass Transf. 43: a cube | The heat across the middle of the room | **Verified** (the Nusselt number within 0.8 % in the square room and 1.5 % in the cube, at the Rayleigh numbers 10⁴ and 10⁵) |
 | Gas in the wind on the lattice, with gusts | `lbm-prairie-grass` | Project Prairie Grass, run 57 (Barad 1958, Geophysical Research Papers 59) | What the gas adds up to across the wind, at nine heights 100 m down the wind | **Partial** (cells of 1 m: 1.10 to 1.39 times the measured up to 10.5 m, 0.60 to 0.66 times above; mean height 3.8 m, measured 3.9) |

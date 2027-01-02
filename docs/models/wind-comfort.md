@@ -134,8 +134,8 @@ What a run tells of the gusts depends on the solver. The lattice shows the large
 [gusts come in with the wind](gusts.md). The steady finite-volume solver has all of them in the energy k of its turbulence
 model: σ = √(2k/3). Over open land that is 1.5 times the friction velocity, where a real wind swings by 2.4 times that along
 itself: the slow swings, over minutes, are not in the model. Nor is the swaying of the wake behind a tall building. Held
-against [the measured tower](#how-good-it-is) the finite volumes have the wind with its gusts 4 % too weak in front of it, 12 %
-beside it and 36 % behind it, so a calm place in the lee of a tower may be gustier than its class says. Spalart-Allmaras
+against [the measured tower](#how-good-it-is) the finite volumes have the wind with its gusts 4 % too weak in front of it, 18 %
+beside it and 32 % behind it, so a calm place in the lee of a tower may be gustier than its class says. Spalart-Allmaras
 has no k, and a steady run with it does not tell the gusts.
 
 ### The wind of the place
@@ -211,16 +211,17 @@ the two are close, 0.72 and 0.68.
 
 | | Measured | 10 cells along a cube | 15 cells along a cube |
 |---|---|---|---|
-| All 105 points | 0.453 | 0.453 (0 %) | 0.489 (+8 %) |
-| In front of the tower | 0.568 | 0.578 (+2 %) | 0.605 (+7 %) |
-| Beside the tower | 0.482 | 0.430 (−11 %) | 0.465 (−4 %) |
-| Behind the tower | 0.320 | 0.341 (+7 %) | 0.387 (+21 %) |
-| Points within a factor of two | | 99 % | 99 % |
-| Points within 25 % | | 56 % | 55 % |
+| All 105 points | 0.453 | 0.477 (+5 %) | 0.426 (−6 %) |
+| In front of the tower | 0.568 | 0.610 (+7 %) | 0.600 (+6 %) |
+| Beside the tower | 0.482 | 0.406 (−16 %) | 0.352 (−27 %) |
+| Behind the tower | 0.320 | 0.388 (+21 %) | 0.299 (−7 %) |
+| Points within a factor of two | | 95 % | 93 % |
+| Points within 25 % | | 51 % | 57 % |
 
-  The wind of the whole place is right within a tenth, and the windy streets are where they were measured. A single
-  point is often a quarter off or more. Finer cells do not by themselves come closer: from the one grid to the other the
-  wind gets 8 % stronger. At Draft a building 18 m tall has 15 cells along its height, at Standard 30. See
+  The wind of the whole place is right within a tenth, and the windy streets are where they were measured. In the
+  passages beside the tower it is too weak, so a windy one may be windier than its class says. A single point is often a
+  quarter off or more. Finer cells do not by themselves come closer: from the one grid to the other the wind gets 11 %
+  weaker. At Draft a building 18 m tall has 15 cells along its height, at Standard 30. See
   [the validation case](../../validation/fv-wind-tower/README.md).
 * **Round the same tower on the lattice, with the gusts of the wind**, the run has the mean of the speed, as an
   anemometer does. In a wake that is far higher than the speed of the mean above: 0.53 behind the tower, where the

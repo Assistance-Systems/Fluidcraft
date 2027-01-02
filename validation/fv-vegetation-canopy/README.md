@@ -40,11 +40,11 @@ The largest error in any cell of the downwind half of the deep forest:
 
 | Model and constants | b/(C_d a), exact | k/U², exact | u*/U_h | U | k | ω |
 |---|---|---|---|---|---|---|
-| Standard k-ε, Katul et al. | 6.989 | 0.3105 | 0.267 | 0.06 % | 0.13 % | 0.12 % |
-| Standard k-ε, Liu et al. | 17.10 | 0.1596 | 0.171 | 0.06 % | 0.13 % | 0.11 % |
-| Standard k-ε, Green | 0.988 | 1.2328 | 0.711 | 0.06 % | 0.14 % | 0.12 % |
-| k-ω SST, Katul et al. | 9.239 | 0.2515 | 0.233 | 0.08 % | 0.14 % | 0.05 % |
-| k-ω (2006), Katul et al. | 6.666 | 0.2734 | 0.274 | 0.08 % | 0.13 % | 0.08 % |
+| Standard k-ε, Katul et al. | 6.989 | 0.3105 | 0.267 | 0.27 % | 0.14 % | 0.12 % |
+| Standard k-ε, Liu et al. | 17.10 | 0.1596 | 0.171 | 0.26 % | 0.19 % | 0.23 % |
+| Standard k-ε, Green | 0.988 | 1.2328 | 0.711 | 0.11 % | 0.14 % | 0.12 % |
+| k-ω SST, Katul et al. | 9.239 | 0.2515 | 0.233 | 0.29 % | 0.25 % | 0.08 % |
+| k-ω (2006), Katul et al. | 6.666 | 0.2734 | 0.274 | 0.29 % | 0.30 % | 0.10 % |
 
 k/u² far inside plants:
 
@@ -56,10 +56,10 @@ k/u² far inside plants:
 | k-ω (2006) | 0.060393 | 0.060393 |
 | k-ω SST, and EARSM | 0.079545 | 0.079545 |
 
-Trees across a channel: a force of 5.758 N against 5.76 N, and the pressure drop of 14.4 Pa and the
+Trees across a channel: a force of 5.760 N against 5.76 N, and the pressure drop of 14.4 Pa and the
 temperature drop of 1.25 K within 0.2 %.
 
-23 December 2026, on the CPU; all of it takes about half a minute.
+1 January 2027, on the CPU; all of it takes about half a minute.
 
 ## Tolerances
 1 % for the forest and 0.5 % far inside, which leaves room for other computers' rounding and not for a

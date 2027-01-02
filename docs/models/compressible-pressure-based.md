@@ -165,16 +165,17 @@ scalars besides the temperature, turbulence models other than k-ω SST, rough wa
 flux, a convective heat transfer or a backflow temperature.
 
 It agrees with the CPU on a software Vulkan device (every linear solve of both sides taken to the
-same tight tolerance, 21 tests): in 64-bit numbers the fields agree to 1·10⁻¹¹ or better for a
-heated duct, a nozzle from Mach 0.3 to 0.8 with a boundary layer, Sutherland's law and the power
-law, Couette flow with friction heating, the pseudo-time term, a duct from rest and a closed tube's
-sound wave, and to 7·10⁻¹³ for the turbulent nozzle (steady and in time, with a heated wall; k, ω and
-the eddy viscosity to 6·10⁻¹¹). The temperature's law of the wall (all y⁺ and wall functions, on a
-mesh with a first-cell y⁺ of 600 and on one with 0.7 to 8) agrees to 4·10⁻¹². A whole laminar case
-through the run engine gives the CPU's fields to 2·10⁻¹³; a turbulent one agrees to the tolerance
-of the k and ω solves (2.5·10⁻³), which the two sides set apart. In 32-bit numbers the fields agree
-to 2·10⁻⁴ (turbulent nozzle) and 3·10⁻⁴ (the laminar cases), to 1·10⁻³ for the wall law on the
-mesh stretched a thousand to one, and the sound wave only to 3·10⁻³: **use 64-bit numbers for
+same tight tolerance, 23 tests): in 64-bit numbers the fields agree to 1·10⁻¹¹ or better for a
+nozzle from Mach 0.3 to 0.8 with a boundary layer, Sutherland's law and the power law, the density's
+relaxation, a channel with crushed wall layers, a duct of leaning cells, a duct from rest and a closed
+tube's sound wave, to 1.5·10⁻¹⁰ for the first iterations of a heated duct and for Couette flow with
+friction heating, and to 7·10⁻¹³ for the turbulent nozzle (steady and in time, with a heated wall; k, ω
+and the eddy viscosity to 7·10⁻¹¹). The temperature's law of the wall (all y⁺ and wall functions, on a
+mesh with a first-cell y⁺ of 600 and on one with 0.7 to 8) agrees to 6·10⁻¹². A whole laminar case
+through the run engine gives the CPU's fields to 1·10⁻¹³; a turbulent one agrees to the tolerance
+of the k and ω solves (3·10⁻³), which the two sides set apart. In 32-bit numbers the fields agree
+to 2·10⁻⁴ (turbulent nozzle) and 4·10⁻⁴ (the laminar cases), to 8·10⁻⁴ for the wall law on the
+mesh stretched a thousand to one, and the sound wave only to 2·10⁻³: **use 64-bit numbers for
 acoustics.**
 
 **Speed.** On an RTX 4070 Ti (Vulkan over Direct3D 12) against the CPU's 32 threads, a heated duct

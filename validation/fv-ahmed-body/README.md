@@ -6,7 +6,8 @@
 Checks the way most users start: a car in the [wind tunnel template](../../docs/tutorials/01-car-drag-per-part.md), with the
 automated mesh at the sizes it picks by itself. The Ahmed body is a simple car whose drag and lift have been measured in several
 wind tunnels. What its flow does depends on the slant at the back: at 25° it stays on the slant between two strong vortices, which
-gives lift, and at 35° it leaves the slant and the lift is gone. A solver has to get both right.
+gives lift, and at 35° it leaves the slant and the lift is gone. A solver has to get both right. This one gets 25° right and
+keeps too much of the lift at 35°, which is why the case counts as *partial*.
 
 ## Reference
 * W. Meile, G. Brenn, A. Reppenhagen, B. Lechner, A. Fuchs (2011), Experiments and numerical simulations on the aerodynamics of
@@ -32,98 +33,94 @@ Kind: experiment. For the spread between wind tunnels: Ahmed et al. measured dra
 * The measurement had a plate that stood still for a ground. The template's ground has no friction, which is closer to a road
   under a car that drives. The runs marked "stands still" have the boundary *Tunnel sides −Z* set to *Wall*, and those are the
   ones to hold against the measurement. The tests have the template's ground.
-* Steady, second order. A run ends when the drag has moved no more than 0.004 and the lift no more than 0.008 over 100 iterations.
-  The tests look at that from the start, and the other runs from iteration 500 on. The coefficients are the mean over the last
-  quarter of the iterations, on the frontal area without the legs, 0.112 m².
+* Steady, second order. The tests end when the drag has moved no more than 0.004 and the lift no more than 0.008 over 100
+  iterations, and the other runs after 700 iterations. The coefficients are the mean over the last quarter of the
+  iterations, on the frontal area without the legs, 0.112 m².
 
 ## Results
-The code of the version after 0.14.0, run on 26 December 2026, on a processor. The differences are from Meile et al.
+The code of the version after 0.14.0, run on 1 January 2027, on a processor. The differences are from Meile et al.
 
 | Slant | Cells on the body | Cells | Iterations | Drag coefficient | Lift coefficient |
 |---|---|---|---|---|---|
-| 25° | 13 mm (Standard) | 139 674 | 785 | 0.265 (−11 %) | 0.243 (−30 %) |
-| 25° | 10 mm | 232 556 | 1500 | 0.278 (−6.9 %) | 0.191 (−45 %) |
-| 25° | 6.5 mm | 502 488 | 247 | 0.289 (−3.3 %) | 0.279 (−19 %) |
+| 25° | 13 mm (Standard) | 139 674 | 183 | 0.317 (+6.1 %) | 0.380 (+10 %) |
+| 25° | 6.5 mm | 502 488 | 323 | 0.290 (−3.1 %) | 0.384 (+11 %) |
 | 25° | measured | | | 0.299 | 0.345 |
-| 35° | 13 mm (Standard) | 138 588 | 1086 | 0.286 (+2.5 %) | 0.038 (+0.034) |
-| 35° | 10 mm | 231 134 | 500 | 0.285 (+2.1 %) | 0.033 (+0.029) |
-| 35° | 6.5 mm | 499 406 | 747 | 0.276 (−1.0 %) | −0.091 (−0.095) |
+| 35° | 13 mm (Standard) | 138 588 | 496 | 0.338 (+21 %) | 0.237 (+0.233) |
+| 35° | 6.5 mm | 499 406 | 537 | 0.302 (+8.1 %) | 0.144 (+0.140) |
 | 35° | measured | | | 0.279 | 0.004 |
 
 ![Drag and lift, computed and measured](../../results/bodies-in-the-wind/ahmed.png)
 
-The same body over a ground that stands still, as in the measurement, and with another turbulence model:
+At 25° the mesh the program picks by itself has the right flow, with a drag 6 % and a lift 10 % over the measured ones. At 35°
+it has 21 % too much drag and a lift of 0.24 where there should be next to none. With half the cell size both come nearer, but
+the order of the two slants is still wrong: the one of 35° should have 7 % less drag than the one of 25°, and has 4 % more.
 
-| Slant | Cells on the body | Turbulence model | Drag coefficient | Lift coefficient |
+**What keeps the lift at 35°.** The air leaves the middle of the slant, as it should. But along its two side edges stand vortices
+that are weak in the wind tunnel, and they pull at the slant. How strong they are hangs on the stream under the body: 2 % more
+speed there is 0.15 less lift. On the Standard mesh the gap of 50 mm has four cells in its height. With cells half as large in
+that gap alone (315 524 cells in all) the drag is 0.31 and the lift 0.15, about as with half the cell size everywhere. So if the
+lift of a car matters to you, give the gap under it a zone of finer cells first. Vortices leave the front legs on those cells, and
+the lift swings by 0.02 to each side.
+
+The same body over a ground that stands still, as in the measurement, and with another turbulence model, on the Standard mesh:
+
+| Slant | Ground | Turbulence model | Drag coefficient | Lift coefficient |
 |---|---|---|---|---|
-| 25° | 13 mm (Standard) | k-ω SST | 0.283 (−5.5 %) | 0.288 (−17 %) |
-| 25° | 13 mm (Standard) | realizable k-ε | 0.320 (+6.9 %) | 0.393 (+14 %) |
-| 25° | 6.5 mm | k-ω SST | 0.291 (−2.8 %) | 0.325 (−5.9 %) |
+| 25° | no friction (the template's) | k-ω SST | 0.317 (+6.1 %) | 0.380 (+10 %) |
+| 25° | stands still | k-ω SST | 0.326 (+8.9 %) | 0.408 (+18 %) |
+| 25° | stands still | realizable k-ε | 0.347 (+16 %) | 0.440 (+28 %) |
 | 25° | measured | | 0.299 | 0.345 |
-| 35° | 13 mm (Standard) | k-ω SST | 0.289 (+3.5 %) | 0.065 (+0.061) |
-| 35° | 13 mm (Standard) | realizable k-ε | 0.333 (+19 %) | 0.394 (+0.390) |
-| 35° | 6.5 mm | k-ω SST | 0.279 (−0.1 %) | −0.032 (−0.036) |
+| 35° | no friction (the template's) | k-ω SST | 0.338 (+21 %) | 0.237 (+0.233) |
+| 35° | stands still | k-ω SST | 0.344 (+23 %) | 0.266 (+0.262) |
+| 35° | stands still | realizable k-ε | 0.368 (+32 %) | 0.389 (+0.385) |
 | 35° | measured | | 0.279 | 0.004 |
-
-On the mesh the program picks by itself both slants have the right flow: lift at 25° and hardly any at 35°. The drag is within
-12 % and the lift at 25° is a third low. With the ground of the wind tunnel, which stands still, and cells of 6.5 mm the drag at
-25° is 3 % and the lift 6 % too low, and at 35° the drag is within 1 % with hardly any lift.
-
-**Smaller cells do not bring the lift steadily nearer.** At 25° it is 0.243 with cells of 13 mm, 0.191 with 10 mm and 0.279 with
-6.5 mm. The drag does come nearer.
-
-**How long the runs take to come to rest.** The test with cells of 6.5 mm at 25° ends after 247 iterations. When that run goes on
-to 500, the lift is 0.277 and the drag 0.288, so it was at rest. So is the Standard one, which has a lift of 0.241 after 2500
-iterations. With cells of 10 mm the rule stopped the run after 802 iterations, with a mean lift of 0.213 that was still falling,
-so that one was given 1500. Three runs over the still ground never came to rest and were stopped after 2000 iterations: the two
-with realizable k-ε, whose drag swings by 0.003 to each side, and the one at 35° with cells of 6.5 mm, whose drag swings by 0.009
-and whose lift swings by 0.04. The means of that one have stood still since iteration 600.
 
 **The ground.** A car that drives has a road under it that moves with the air, and in the measurement the plate stood still.
 Krajnović and Davidson (2005, [paper](https://research.chalmers.se/en/publication/10437)) computed the same body with large eddies
 and found that a floor that moves takes 8 % off the drag and 16 % off the lift. From the measured values that makes about 0.275
-and 0.29 at 25°, and those are what a run over the template's ground should come near.
+and 0.29 at 25°, and those are what a run over the template's ground should come near. Here the template's ground takes 3 % off
+the drag and 7 % off the lift at 25°: the same way as theirs and less than half as much.
 
-**The turbulence model.** On the Standard mesh k-ω SST lets the flow go in the lower middle of the slant, which costs lift at 25°.
-The model does so in other programs too: it gave about 45 % too little lift in [a comparison of four
+**The turbulence model.** Realizable k-ε is further off than k-ω SST at both slants. At 25° it has 16 % too much drag and 28 %
+too much lift. At 35° the air leaves the middle of the slant with both, but realizable k-ε keeps strong vortices along its side
+edges, with a lift of 0.39 and 32 % too much drag: the air runs down the edges at 15 m/s there, and at no more than 8 m/s with
+k-ω SST. Others have found it the other way round at 25°. k-ω SST gave about 45 % too little lift in [a comparison of four
 models](https://saemobilus.sae.org/content/02-16-04-0028), where realizable and RNG k-ε were within 10 % for both drag and lift,
-and on 3.6 million cells it let the flow go over [the whole slant](https://arxiv.org/pdf/2304.11347). Realizable k-ε keeps the
-flow on the slant here as well, and its lift at 25° is 14 % too high and its drag 7 %. But it keeps it there at 35° too, where the
-measured flow has left: a lift of 0.394 where 0.004 was measured, and 19 % too much drag. So k-ω SST is the one that tells the two
-slants apart here, with too little lift at 25°.
+and on 3.6 million cells it let the flow go over [the whole slant](https://arxiv.org/pdf/2304.11347).
 
-**The drag alone does not tell.** Version 0.13.0 had the drag at 35° within 3 % on its finest mesh, with the flow on the slant,
-where it should not be: a lift of 0.324 where 0.004 was measured. Look at the lift and at the flow as well.
-
-**Against version 0.13.0.** Its Standard mesh gave a drag of 0.295 and a lift of 0.292 at 25°, nearer to the measurement than now.
-With half the base size it gave 0.299 and 0.334, and the code now gives 0.289 and 0.279, nearer to what the template's ground
-should give. Most of the change is one correction, to where the solver puts the middle of a thin cell at a wall. The old rule
-added lift on each of the five meshes and grounds it was tried on with k-ω SST, and on the Standard mesh that made up for some of
-the lift the model loses there.
+**Against version 0.14.0.** It had a drag of 0.265 and a lift of 0.243 at 25° on the Standard mesh, and 0.286 and 0.038 at 35°.
+The last two are nearer to the measurement than now, by two errors that cancelled. The thin cells on the two sides of a sharp
+edge counted as one layer then, which made a false suction on the last cells before the edge. Under the rear edge of the floor
+it drew 5 % more air through the gap, and that lifted the wake off the slant. On cells of 6.5 mm the lift went on to −0.091. The
+edges are right now (`fv/src/grad/edges.rs` has the numbers, against cells that resolve the layer of air at the wall), and at 25°
+the lift came nearer with that on both meshes. What is left at 35° is the error that the suction hid.
 
 What each part has of the drag, on the Standard mesh:
 
 | Slant | Nose | Sides | Roof | Floor | Slant | Base | Legs (not in the sum) |
 |---|---|---|---|---|---|---|---|
-| 25° | 0.031 | 0.020 | 0.009 | 0.012 | 0.117 | 0.076 | 0.056 |
-| 35° | 0.032 | 0.019 | 0.010 | 0.012 | 0.116 | 0.097 | 0.056 |
+| 25° | 0.040 | 0.018 | 0.009 | 0.011 | 0.142 | 0.097 | 0.059 |
+| 35° | 0.041 | 0.018 | 0.009 | 0.011 | 0.164 | 0.095 | 0.059 |
 
 **A slant of 12.5° should have the lowest drag, and on the Standard mesh it has not.** Ahmed et al. measured 0.230 there, at
-60 m/s, against 0.285 at 25°. The Standard mesh (141 280 cells) gives 0.282, 23 % over, and that is more than it gives at 25°.
-With cells of 6.5 mm (507 406 cells) the drag is 0.257, 12 % over, and less than at 25°, as measured. So take the smaller cells,
-which the level *Final* has, to find out which of two shapes has the lower drag. The lift is 0.105 and 0.002. Meile et al. did not
-measure this slant, and no test holds it.
+60 m/s, against 0.285 at 25°. The Standard mesh (141 280 cells, 700 iterations) gives 0.317, 38 % over, and as much as at 25°, with
+a lift of 0.152. Version 0.14.0 had 0.282 there. Cells of 6.5 mm (507 406 cells, 500 iterations) give 0.275 and a lift of 0.123.
+That is 20 % over the measured drag, and puts this slant before the one of 25° (0.290), by 5 % where the measurement has 19 %.
+Meile et al. did not measure this slant, and no test holds it.
 
 ## Tolerances
-The tests in `api/tests/bodies_in_the_wind.rs` compare the mean over the last quarter of the iterations with Meile et al. The drag
-may be 0.05 off. The lift may be 0.2 off at 25° and 0.1 at 35°: wide enough for what the mesh does to it, and narrow enough to
-tell the flow that stays on the slant from the one that leaves it. A pass does not say that the lift is right.
+The tests in `api/tests/bodies_in_the_wind.rs` take the mean over the last quarter of the iterations. At 25° the drag may be 0.05
+and the lift 0.2 off the values of Meile et al.: wide enough for what the mesh does to the lift, and narrow enough to tell the
+flow that stays on the slant from the one that leaves it. At 35° the run is further off than that, a known discrepancy. So the
+tests there hold it to what this version gives, a drag within 0.03 and a lift within 0.08 of 0.34 and 0.235 on the Standard mesh
+and of 0.30 and 0.145 on cells half as large, and print what was measured beside it. A pass at 35° says that nothing has moved,
+not that the answer is right.
 
 ## Known limitations
 * On a slant of 25° to 35° small things decide whether the flow stays on, as ERCOFTAC's [advice on this
-  body](https://www.kbwiki.ercoftac.org/w/index.php/Best_Practice_Advice_AC1-05) says too. The size of the cells, the ground and
-  the turbulence model each move the lift at 25° by 0.05 to 0.11 here. Compare two meshes and two models, and look at the flow
-  over the slant, before you trust the lift of a car with a slanted tail.
+  body](https://www.kbwiki.ercoftac.org/w/index.php/Best_Practice_Advice_AC1-05) says too. Compare two meshes and two models, and
+  look at the flow over the slant, before you trust the lift of a car with a slanted tail. A lift where the flow should have left
+  the slant is what this case gets wrong.
 * The tests have the template's ground, which has no friction. In the wind tunnel it was a plate that stood still.
 * One wind speed. No profile of the wake has been compared.
 

@@ -88,7 +88,7 @@ From one answer to a choice: runs side by side, studies of any number in the cas
 - **The advice on a small domain says how much too high the drag comes out**, and counts how far the inlet is from the part, not only how much of the flow's way it fills. It said "a few per cent" where a cube had 37 % too much, and offers the room the part needs. It is told of the lattice Boltzmann solver's own tunnel as well, where a cube had 30 % more drag than in a wide one.
 - **A mesh that is fit to run on says so.** After *Generate mesh* the box above the tree said "Against best practice" and asked for a look at a few checks on every part tried, a ball and tutorial 1's car among them. What failed was how even the mesh is at edges and in the thin layers at the walls, and such meshes run to a settled answer. The box now asks for a look at an automated mesh only when something in it can stop or spoil a run. Every check stands in the mesh's panel with its limit as before, under the line *Fit to run on*, and agents get `fit_to_run` beside `quality_ok`. An imported mesh and a block are judged as before.
 - **What the mesh scene writes over the mesh can be read.** How many cells are in view, that small ones are drawn as dark areas, the colour bar and the axes stood in light grey on light cells. They have a plate behind them now.
-- **The mesh of a wing section has its points where the wall turns fastest**, round the nose, and the drag is better for the same number of cells: 0.0085 for a NACA 0012 at Reynolds number 6 million, before 0.0101, where NASA's programs give 0.0081. A section you have made already keeps its mesh.
+- **The mesh of a wing section has its points where the wall turns fastest**, round the nose, and the drag is better for the same number of cells: 0.0086 for a NACA 0012 at Reynolds number 6 million, before 0.0101, where NASA's programs give 0.0081. A section you have made already keeps its mesh.
 - **A run that was cut short has to have stood still for longer to be called settled.** By its last fifth alone, a run stopped after 60 iterations could be: the drag of a wing section rested for a dozen iterations at 0.0117 and ends at 0.0091. A steady run that you stop, or that comes to its number of iterations, is now judged over at least its last 100 iterations, as its stopping criterion judges it, or over its second half.
 - **A run made for how hot a part gets goes on until that temperature has settled.** It ended when the drag had, which comes first: for a heat sink in a slow wind after 271 iterations, with the temperature still on its way. The criterion follows the answer: it moves to the temperature when a part makes heat and the case reports how hot it gets, and back to the drag when not. One you have set yourself stays. A criterion named after its report gets the report's new name when you rename that.
 - **The answer also says when a value swings, and when it is about zero**: a side force that is next to nothing beside the drag reads "about zero" and is not called unsettled. And when the value a run was made for has settled while a force beside it swings by less than a fifth of the drag, the advice says so and leaves the answer as it is. It said that the flow never settles, right after "Settled".
@@ -103,7 +103,7 @@ From one answer to a choice: runs side by side, studies of any number in the cas
   moved it many cells at a time. In the second iteration a ventilated room of 5 × 4 × 3 m with a heater of 600 W had 292 m/s, a closed room with the warm
   air on top 252 m/s, a closed room with a heater in its floor 12 800 m/s, and a hall 22 300 m/s. Some of them calmed down later, others swung for ever. Now
   the air goes no further in an iteration than its lift takes it across a cell, and the pressure carries air that lies still in layers. The ventilated room
-  never has more than 0.5 m/s and comes to rest at 18.5 °C at the floor and 21.4 °C under the ceiling. It goes for hexahedra, prisms, tetrahedra and
+  never has more than 0.7 m/s and comes to rest at 18.4 °C at the floor and 21.4 °C under the ceiling. It goes for hexahedra, prisms, tetrahedra and
   polyhedra, for gases that change with the temperature, for smoke and other gases that are lighter or heavier than air, and for water.
 - **Warm air lies still over cold air in runs in time too.** On cells that slant, the lift of the air and the pressure that holds it were worked out in two
   ways, and what was left between them set the air going. With 10 K between the floor and the ceiling of a closed room it drifted at 0.11 m/s after ten
@@ -119,7 +119,7 @@ From one answer to a choice: runs side by side, studies of any number in the cas
   outside, and its speed is paid with pressure now, ½ρu². It comes straight in, or the way the total-pressure inlet says, and without the swirl of the air
   inside: a jet that turns, as behind a fan, no longer sets an open room spinning. On tetrahedra such a room was lost.
 - **A draught between two openings has the speed that its pressure makes.** With 10 Pa between the ends of a duct the air went faster in every iteration. After
-  1500 it was at 14 m/s with a turbulence model and at 30 m/s without, where 4.1 m/s is right. It has 4.1 m/s now, from the start. And a run starts at the
+  1500 it was at 14 m/s with a turbulence model and at 30 m/s without, where 4.1 m/s is right without friction. It comes to 4.0 m/s now. And a run starts at the
   pressure of its outlets, not at zero: with an outlet at 5000 Pa the air first rushed in through it.
 - **The temperature given at an outlet is only that of the air that comes back in.** It was held at the outlet, so the reports and pictures said that air of
   21 °C left at 350 °C if that was given, and heat went back into the room from it. The same goes for smoke, gas shares and other scalars at outlets and
@@ -129,7 +129,7 @@ From one answer to a choice: runs side by side, studies of any number in the cas
   got up to 296 m/s on three of six meshes. The fastest is the jet itself now, on all six.
 - **Water keeps its pressure and its speed through bends and nozzles, whatever the cells and the relaxation.** What pushes a cell was worked out from the slope
   of the pressure in it, and not from the pressure on its faces. On prisms and tetrahedra, and where cells of two sizes meet, the flow won or lost speed
-  from nothing. A pipe bend gained 166 Pa with a velocity relaxation of 0.6 and lost 99 Pa with 0.9. It loses 141 Pa with both now. A nozzle of prisms was
+  from nothing. A pipe bend gained 166 Pa with a velocity relaxation of 0.6 and lost 99 Pa with 0.9. It loses 123 and 124 Pa now. A nozzle of prisms was
   6.9 % off, and 17 % in places. It is 0.1 % off now. In a straight channel of triangles the pressure fell 1.5 % wrong, no better with finer cells. That
   known limitation is gone: it is within 0.1 %.
 - **Narrow cells beside wide ones no longer stir the flow.** Where cells next to each other are more than about five times as wide as one another, small
@@ -144,11 +144,13 @@ From one answer to a choice: runs side by side, studies of any number in the cas
   resolve the layer at the wall give a force of 0.75, the cells of an automated mesh gave 0.43 and give 0.78 now. Up one of 30° it was 0.30 and is 0.37 (0.42 is
   right), and down one of 35°, as steep as the back of a car, 0.25 and 0.32 (0.32). A beam of a square section across a stream has a drag of 1.94 on 8 and on 16
   cells in its height, where it was 1.83 and 1.87. Parts with sharp edges get more drag with that: cubes, a disc, half a ball and a cone in the wind 2 to 8 %, and
-  the Ahmed car body 18 to 20 % on cells of 13 mm. **Their drags are not to be compared with those from older versions.**
+  the Ahmed car body 18 to 20 % on cells of 13 mm. **Their drags are not to be compared with those from older versions.** The false suction cooled the
+  front edges of fins too well. A thin fin in a stream, on the cells of the start page's chip, gave off 10 to 12 % more heat than on cells eight times
+  finer, and gives off 3 to 5 % less now. The chip itself gets 58 °C hot where it was 54 °C.
 - **The pressure on a curved wall turns the whole flow beside it.** The cells on a wall got half of the push that keeps them on its curve. Water that goes
   round a shaft lost 17 to 27 % of its speed in less than half a turn, and in very thick oil the pressure on the wall was off by up to a tenth. Now the
   pressure on the wall is the one that the flow through the cell asks for. A plate across a stream has a drag within 1 % of that on fine cells already
-  with 16 cells in its height, also on triangles, where it was 12 % too low to 8 % too high.
+  with 16 cells in its height, on boxes and on triangles.
 - **A turbulent flow keeps its speed where it turns, and its answer no longer hangs on how the axes lie.** With a turbulence model the velocity is
   carried from cell to cell by a scheme that turns coarse where a value has a peak, so that no ripples grow there. It judged the three components
   of the velocity one by one, and where a stream turns, the component along it has its peak just there. So in a vortex, in a bend or beside a
@@ -159,7 +161,7 @@ From one answer to a choice: runs side by side, studies of any number in the cas
   wind turbine and a turbine stage move by 0.5 to 3 %, and the drag of a ramp by 4 %. Laminar flows, LES and DES are as before.
 - **Single cells no longer swing for ever in a steady run on coarse, flat cells.** With a turbulence model the flow came to rest, but for some cells whose
   speed went up and down by more than 0.5 m/s from one iteration to the next: 136 of the 19 829 cells round a turned cogwheel on an automated mesh, still after
-  120 iterations, and 63 of 26 214 at a coarse car after 80. Now there are three and one. For one thing, the slopes that take the velocity to the faces were
+  120 iterations, and 63 of 26 214 at a coarse car after 80. Now there are six and none. For one thing, the slopes that take the velocity to the faces were
   held back twice in the first iterations and in cells out of shape. *Robust start iterations*, which hold them back first, count only in steady runs without
   a turbulence model now, and the row is greyed in the others.
 - **Water in a box that turns or is pushed goes with the box.** In a closed box that turns with its walls the water was up to 4 % of the speed of its corners
@@ -193,9 +195,8 @@ From one answer to a choice: runs side by side, studies of any number in the cas
 - **Filters, heat exchangers, honeycombs and nets take the pressure they should.** What holds the flow back was put on the cells alone, so the cells at both
   sides of a tight filter had 44 % the wrong speed on boxes and up to 35 times the stream's on prisms, and the pressure fell by 4 to 43 % too little. Both are
   exact now, on every shape of cell and however tight the filter is. A gas through a filter was lost on prisms and tetrahedra, and is not.
-- **A steady gas comes to rest in a third of the iterations.** Sound went to and fro in the domain, fed by the inlet, and the relaxation in use was 0.9 where the
-  window said 0.6. The friction on a plate at Mach 0.8 swung by 1 % for ever, and stands still after 1400 iterations now. A heated duct at Mach 0.8 is done
-  after 1330 iterations and not 4000.
+- **A steady gas at high speed comes to rest.** Sound went to and fro in the domain, fed by the inlet, and the relaxation in use was 0.9 where the window
+  said 0.6. The friction on a plate at Mach 0.8 swung by 1 to 2 % for ever, and stands still after 1400 iterations now.
 - **A gas over a hot floor, and light gas in a closed box, hold.** The air in a steady room with a floor of 400 K was at 227 m/s
   after 20 iterations and at 16 m/s after 400. Now it goes at 1.7 m/s after 20 and at 1.75 from the 60th on.
 - **A gas or a liquid in a closed box keeps its mass when it gets warmer or mixes.** In a run in time what had no room any more went out through one cell of the
@@ -209,7 +210,7 @@ From one answer to a choice: runs side by side, studies of any number in the cas
   speed it had. The age of the air in a room was 30 % off on 12 × 10 cells and is 11 % off now, and the force on the floor of a channel with a bump, 5 %
   too low on 24 × 9 cells, is right to 1 %. A box whose lid drags its water round at a Reynolds number of 1000 is the other way round: on 32 × 32 cells its
   strongest backflow is 8 % too weak now and was 3 % too weak, though the velocity in the single cells is three times nearer the right one. On 64 × 64 both
-  are within 1.5 %.
+  are within 2 %.
 - **A number of prism layers of your own fills its part of the wall cell.** Five layers on an automated mesh of a car started at y⁺ = 1 and were 0.18 mm high
   together, under cells of 53 mm. The friction at the wall came out at a fourth to a third of what it is. Now the first layer moves out until the layers
   fill 45 % of the wall cell, at a y⁺ of 30 to 300, as they do when FluidCraft picks the number. A y⁺, a first layer or a total thickness of your own stays
@@ -227,9 +228,9 @@ From one answer to a choice: runs side by side, studies of any number in the cas
   total pressure* is a field of its own.
 - **Air along walls keeps its speed on tetrahedra and triangles.** Beside a wall the slope of the velocity across a cell was carried along the wall to the next
   cell. In a duct of tetrahedra with 4 m/s coming in the fastest cell got up to 7.9 m/s and never came to rest, and in some meshes it grew without end. It is
-  4.1 m/s now. Cells of wall layers, as an automated mesh has, give the same as before.
-- **A channel with heated walls gets a better flow on the same mesh.** The heat took a part of what is left in the balance of the flow, and gave it back as
-  lift. The error of the speed across the channel is half of what it was, on every mesh.
+  4.05 m/s now. Cells of wall layers, as an automated mesh has, give the same as before.
+- **A channel between a warm and a cold wall gets a better flow on triangles.** With 32 of them across, the speed was up to 1.9 % off, and is 0.6 % off now.
+  What a steady run has left in the balance of the flow no longer warms or cools the cells.
 - **On the graphics card k-ε models give what they give on the processor on cells that slant.** The equation for ε got a part of its terms twice there.
 - **On the graphics card the turbulence of a free surface is right beside openings and slip sides where cells slant.** The shear there was up to 0.5 % off.
 - **Water in a closed box that turns with its mesh goes with the box** (one fluid, a mesh that moves). A wall that turned let a little
@@ -362,6 +363,9 @@ From one answer to a choice: runs side by side, studies of any number in the cas
 - *Clear* empties the Output window. The line of the latest run stayed in it.
 - **A pressure drop starts at every kind of inlet.** With a mass flow, a volume flow or a total pressure at the inlet of a pipe or a pump the report had no value, and the case was said to have no inlets. An outflow is an outlet for it too.
 - **A mesh too large for the computer's memory is told before the run starts.** *Final* on a large part can take 100 GB, and with the finite-volume solver that was found out only when the mesh had been made. The box above the tree and the check before a run now say what the run takes and what the computer has left, with a button for the fidelity that fits, and a run that cannot fit does not start.
+- **The memory and the time told before a finite-volume run are what it takes.** The memory was told too low: a run on 70 000 to 389 000 cells holds 6.0 to 6.6 kB
+  a cell, and 4.9 kB was told (5.1 kB and 3.8 kB with the density-based solver). An iteration of the pressure-based solver takes 30 % more of the processor's
+  time than before the corrections above, and a cell 0.6 kB more memory. The time told before the first run on a computer goes by that.
 - **Runs on a car with a prism stack pinched shut no longer diverge, as they did in 0.14.0 (DrivAer, simplified, 293 k cells: it 42; 0.13.x ran 150).** The rule for the centres of thin cells (0.14.0) moved the centre of a cell with only three faces a sixth of its size, and that one cell sent the run to 1e6 m/s. Cells with fewer than four faces keep the pyramids' centroid again.
 - **An LES counts the thin cells at walls for its Courant number.** The largest Courant number a run in time shows, its advice afterwards and adaptive time steps left out the cells at walls (those closer than their own longest edge). That is right for RANS, where the flow goes along thin wall cells, but a wall-resolved LES has its eddies there, and a mesh with finer streamwise cells at the wall than away from it could run above Courant 1 there unnoticed. The automatic LES time step already used every cell; now the reported and adaptive Courant number does too. DES keeps the rule (its attached layers are RANS).
 

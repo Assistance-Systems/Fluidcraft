@@ -186,11 +186,11 @@ checked in an example, not yet a case that `cargo xtask validate` reruns.
 | Turbulent flat plate (NASA TMR), four turbulence models | FV RANS | C_f within 3.4 % of NASA's codes with the first cell at y⁺ ≈ 1 or in the log layer (k-ω SST within 1.5 %); up to 8 % off in the buffer layer (y⁺ 3–10) | k-ω SST validated, three models partial |
 | Backward-facing step, Re_H = 36 000 (NASA TMR) | FV RANS, SST | Reattachment 1.6–2.2 % past the experiment (NASA's CFL3D with the same model: 4.5 %), 0.15–0.18 H short of CFL3D's; C_f within 4 % of CFL3D | Partial |
 | Transition, ERCOFTAC T3A | FV RANS, γ model | Transition ends at Re_x 2.6e5 (measured 2.7e5) but starts 13 % late; the low-turbulence T3A− misses | Partial |
-| Ahmed body (a simple car), slants of 25° and 35° | FV RANS, SST, automated mesh | Drag −11 % and +2.5 % on the mesh the program picks by itself. Lift at 25° −30 %. With half the base size and the wind tunnel's still ground −2.8 % and −5.9 % there. Hardly any lift at 35°, as measured | Partial |
-| Simple shapes in the wind (Hoerner): disc, half balls, cone, cubes | FV RANS, SST, automated mesh | Drag 1 to 6 % too high for the disc, the cubes and the half ball with its flat side first, +19 % for the cone and −27 % for the half ball with its round side first | Partial |
-| Wind on the 6 m cube at Silsoe | FV RANS, SST, automated mesh | Front +8.0 %; the suction on the roof 41 % too weak and on the back 34 % | Partial |
-| Rectangular wing, span 6 chords, NACA 0012, Re = 3.2 million (NACA, 1931) | FV RANS, SST, automated mesh | Lift +8.4 % and drag +13 % at 8°, +10 % and +31 % at 4°. With half the base size +3.9 % and +5.3 %, +0.7 % and −0.5 % | Partial |
-| Wing section NACA 0012, Re = 6 million (Ladson) | FV RANS, SST | Lift within 3 % up to 15°. Drag +5.1 % at 0°, +17 % at 10° and +40 % at 15° | Partial |
+| Ahmed body (a simple car), slants of 25° and 35° | FV RANS, SST, automated mesh | On the mesh the program picks by itself, 25°: drag +6 %, lift +10 %. 35°: drag +21 %, and a lift of 0.24 where hardly any was measured (+8 % and 0.14 with half the base size) | Partial |
+| Simple shapes in the wind (Hoerner): disc, half balls, cone, cubes | FV RANS, SST, automated mesh | Drag 6 to 14 % too high for the disc, the cubes and the half ball with its flat side first, +24 % for the cone and −19 % for the half ball with its round side first | Partial |
+| Wind on the 6 m cube at Silsoe | FV RANS, SST, automated mesh | Front +11 %; the suction on the roof and on the back 37 % too weak | Partial |
+| Rectangular wing, span 6 chords, NACA 0012, Re = 3.2 million (NACA, 1931) | FV RANS, SST, automated mesh | Lift within 2 % at 4°, 8° and 12°. Drag +34 %, +15 % and +7 % there | Partial |
+| Wing section NACA 0012, Re = 6 million (Ladson) | FV RANS, SST | Lift within 3 % up to 15°. Drag +7 % at 0°, +22 % at 10° and +40 % at 15° | Partial |
 | Natural convection, Ra 10³–10⁶ (de Vahl Davis) | FV, energy | Mean Nusselt number within 0.4 % on the finest grids (the suite reruns Ra 10³–10⁵) | Validated |
 | Turbulent heat transfer: heated plate (Kays & Crawford), heated channel (Gnielinski, Dean) | FV RANS, energy | Stanton number +3 to +7 % (resolved) and +1 to +3 % (wall function) up to the correlation's range, Nusselt number within 6 % of Gnielinski, friction factor −1 to +8.5 % of Dean; the references are textbook correlations, good to about 5–10 % | Validated |
 | Turbulent buoyant plume (Shabbir & George) | FV RANS, buoyancy | Self-similar, but 14–22 % too narrow | Partial |
@@ -238,7 +238,7 @@ or the macOS build for Apple silicon or Intel (untested). No compilation is need
 | macOS | Apple silicon or Intel (Metal); untested |
 | No GPU | It runs on the CPU, more slowly |
 | Memory, lattice Boltzmann | Studio's estimate is 160 bytes per cell (TRT, single precision; 224 with cumulant collision). By that estimate alone about 50 million cells fit in 8 GB of graphics memory and about 100 million in 16 GB (about 35 and 70 million with cumulant collision). Approximate: the system and display need memory too, and the driver limits one buffer, which typically caps a grid at a few tens of millions of cells. *Before you run* says whether a grid fits |
-| Memory, finite volume | Studio's estimate is 5 kB per cell: about 1.5 million cells in 8 GB. Measured on the CPU only, on meshes of 42 000 to 1 million cells; graphics cards are not measured systematically yet. *Before you run* says what a case needs |
+| Memory, finite volume | Studio's estimate is 6.6 kB per cell: about 1.2 million cells in 8 GB. Measured on the CPU only, on meshes of 70 000 to 389 000 cells; graphics cards are not measured systematically yet. *Before you run* says what a case needs |
 
 **Windows**
 
