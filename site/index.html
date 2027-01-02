@@ -56,24 +56,16 @@
       <figure class="example" aria-label="FluidCraft simulation of flow over a NACA 2412 airfoil">
         <div class="fields" role="group" aria-label="Choose a simulation view" hidden>
           <button type="button" aria-pressed="true" data-field="speed">Speed</button>
-          <button type="button" aria-pressed="false" data-field="pressure">Pressure</button>
           <button type="button" aria-pressed="false" data-field="mesh">Mesh</button>
         </div>
-        <img class="scene" src="images/naca2412-speed.png" alt="Speed contours and streamlines from FluidCraft. Air accelerates over the upper surface of the wing." width="1920" height="1080" fetchpriority="high">
+        <img class="scene" src="images/studio-naca2412-speed.webp" alt="A screenshot of FluidCraft Studio: speed of the air round a wing section, fastest over the upper surface." width="1392" height="523" fetchpriority="high">
         <figcaption aria-live="polite" aria-atomic="true">
           <div class="case"><b>NACA 2412</b> <span>α = 4°</span> <span>Re = 10⁶</span></div>
-          <div id="speed" class="legend">
-            <span>Speed (m/s)</span>
-            <div class="scale"><span>0</span><span>6</span><span>12</span><span>18</span><span>24</span></div>
-          </div>
-          <div id="pressure" class="legend gauge" hidden>
-            <span>Gauge pressure (Pa)</span>
-            <div class="scale"><span>−200</span><span>−130</span><span>−60</span><span>10</span><span>80</span><span>150</span></div>
-          </div>
-          <div id="mesh" class="legend" hidden>28,014 cells in 174 layers</div>
-          <a class="inspect" href="images/naca2412-speed.png" aria-label="Inspect NACA 2412 plot and run details">
+          <div id="speed" class="legend"><span>Speed of the air, 0 to 20 m/s, scale in the picture</span></div>
+          <div id="mesh" class="legend" hidden>34,293 cells, 160 points around the wing</div>
+          <a class="inspect" href="images/studio-naca2412-speed.webp" aria-label="Inspect NACA 2412 plot and run details">
             <svg class="icon" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24"><path d="M8 4H4v4m12-4h4v4M4 16v4h4m12-4v4h-4"/></svg>
-            Iteration 2,000 · Drag criterion not met
+            Screenshot from Studio · Iteration 2,000
           </a>
         </figcaption>
       </figure>
@@ -88,8 +80,8 @@
       </form>
     </div>
     <figure></figure>
-    <p>FluidCraft solved steady RANS with k–ω SST on a 28,014-cell O-grid. The 1 m wing section sits in a 14.6 m/s air stream. The plots use the exported mesh and fields at iteration 2,000.</p>
-    <p>The run hit its iteration limit with drag still varying by more than the 0.20% target. No grid study was performed.</p>
+    <p>Both pictures are screenshots of FluidCraft Studio (dark theme) from one run on a CPU: steady RANS with k–ω SST on a 34,293-cell O-grid made by Studio's NACA airfoil mesher. The 1 m wing section sits at 4° in a 14.6 m/s air stream (Reynolds number 10⁶). Nothing is redrawn or touched up.</p>
+    <p>The run stopped at its limit of 2,000 iterations with the drag moving 0.7% over the last fifth of the run, more than the 0.20% target, and no grid study was made, so read it as a picture of the flow, not a validated result.</p>
   </dialog>
 
   <dialog id="film" aria-labelledby="film-title">

@@ -110,15 +110,14 @@ const fields = document.querySelector(".fields");
 const inspect = document.querySelector(".inspect");
 const descriptions = {
   speed: scene.alt,
-  pressure: "Pressure contours show lower pressure over the wing and higher pressure near the leading edge.",
-  mesh: "A quadrilateral O-grid wraps around the airfoil with closely spaced layers near the wall."
+  mesh: "A screenshot of FluidCraft Studio: the O-grid round the wing section, with closely spaced cells near the wall."
 };
 fields.hidden = false;
 fields.addEventListener("click", event => {
   const button = event.target.closest("button");
   if (!button) return;
   const field = button.dataset.field;
-  scene.src = "images/naca2412-" + field + ".png";
+  scene.src = "images/studio-naca2412-" + field + ".webp";
   scene.alt = descriptions[field];
   inspect.href = scene.src;
   for (const choice of fields.querySelectorAll("button")) {

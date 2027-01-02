@@ -102,7 +102,7 @@ h1 { font-size: clamp(3rem, 5.18vw, 4.85rem); font-weight: 720; line-height: 1.0
 .hero .download-link { background: #0d1a30bf; color: white; border-color: #46556d }
 .intro .systems { color: #a7b7ce; font-size: .87rem; max-width: 100%; font-weight: 500 }
 .systems span::before { content: "·"; margin: 0 8px 0 5px; color: #8497b9 }
-/* The field and mesh come from the same 28,014-cell run as the demo. */
+/* The two pictures are Studio screenshots from one run. */
 .example { align-self: stretch; flex: 1; color: #deebff; display: grid; grid-template-rows: auto 1fr auto; padding: clamp(42px, 4.5vw, 75px) 0 clamp(26px, 2.65vw, 50px); align-items: center }
 .example figcaption { display: contents }
 .inspect {
@@ -111,10 +111,8 @@ h1 { font-size: clamp(3rem, 5.18vw, 4.85rem); font-weight: 720; line-height: 1.0
 }
 .inspect:hover { text-decoration: underline; color: white }
 .scene {
-  position: absolute; z-index: -1; right: 0; top: 50%; transform: translateY(-50%);
-  width: min(62vw, 1120px); height: auto;
-  mask-image: linear-gradient(to right, transparent 6%, #0002 13%, #000 22%), linear-gradient(transparent 3%, #000 35%, #000 66%, transparent 97%);
-  mask-composite: intersect;
+  position: absolute; z-index: -1; right: max(24px, calc((100vw - 1252px) / 2)); top: 50%; transform: translateY(-50%);
+  width: min(45vw, 720px); height: auto; border-radius: 10px; border: 1px solid #ffffff2e; box-shadow: 0 18px 50px #0008;
 }
 .fields {
   grid-area: 1 / 1; justify-self: end; display: flex; padding: 3px;
@@ -136,7 +134,6 @@ h1 { font-size: clamp(3rem, 5.18vw, 4.85rem); font-weight: 720; line-height: 1.0
 .gauge .scale::before { background: linear-gradient(to right, #170852 0%, #2620bc 15.71%, #1758ef 31.43%, #0bbdfe 44.29%, #03dace 50.86%, #42d165 57.14%, #c2e63d 62.86%, #ffe739 68.57%, #ff8e37 77.14%, #ff3b22 91.43%, #aa0436 100%) }
 .scale span { width: 0; display: flex; justify-content: center }
 @media (min-width: 1800px) {
-  .scene { right: calc((100vw - 1800px) / 2); mask-image: linear-gradient(to right, transparent 6%, #0002 13%, #000 22%, #000 88%, transparent), linear-gradient(transparent 8%, #000 34%, #000 66%, transparent 92%) }
 }
 
 /* Full-size plot and product film */
@@ -416,7 +413,7 @@ footer .links a { margin-right: 16px; }
   .intro { width: 55%; padding-block: 42px }
   .intro p { font-size: 1rem; max-width: 88% }
   h1 { font-size: 5.65vw }
-  .scene { width: 59vw }
+  .scene { width: 50vw }
   .example { padding-block: 28px 21px; grid-template-rows: auto auto 1fr auto }
   .case { justify-self: center }
   .fields { grid-area: 2 / 1; justify-self: center; margin-top: 12px }
@@ -447,7 +444,7 @@ footer .links a { margin-right: 16px; }
   .intro .systems { font-size: clamp(.73rem, 3.05vw, .85rem) }
   .systems span::before { margin: 0 4px 0 2px }
   .example { position: relative; grid-template-rows: auto 1fr auto; height: clamp(330px, 80vw, 490px); padding: 24px 0 19px }
-  .scene { top: 47%; width: 100vw; right: calc(-1 * var(--gutter)); mask-image: linear-gradient(transparent, #000 29%, #000 71%, transparent) }
+  .scene { top: 47%; width: 92vw; right: 4vw; border-radius: 8px }
   .fields { grid-area: 1 / 1; justify-self: end; margin: 0 }
   .case { justify-self: start }
   .legend { grid-area: 3 / 1 }
