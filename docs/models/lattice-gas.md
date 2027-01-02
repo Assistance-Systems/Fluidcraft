@@ -44,7 +44,11 @@ In Studio: **+ Add to the set-up** > **Passive scalars**, then the boundary's ow
 pictures and the reports under the same names as in the finite volumes: *Smoke*, *Temperature*, *Methane mole fraction*,
 *Lower flammability fraction*.
 
-## How much of it for three seconds
+## In the mean, and for the worst three seconds
+
+A plume swings about, and a picture of it is one moment. The run has the mean over time as well, of all that it carries: *Mean
+Smoke*, *Mean temperature*, *Mean Methane concentration*, *Mean visibility*, and of the wind that carries it. It begins when the
+flow has settled, and the run says when that is ([time statistics](les-des.md#in-a-lattice-boltzmann-run)).
 
 A run in time knows not only the mean but also how bad it gets when the plume swings by. Limits are often given that way: a
 helideck should not get air more than 2 °C warmer than the surroundings as a mean over three seconds (CAP 437, 3.10).

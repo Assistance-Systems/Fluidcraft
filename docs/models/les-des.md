@@ -280,6 +280,38 @@ continues averaging.
 Average over at least about 5 to 10 flow-through times, or many vortex-shedding periods,
 after the start; RMS values and spectra need longer.
 
+### In a lattice Boltzmann run
+
+A run on the lattice resolves its eddies too, so it averages by default as well and gives the same
+fields. It does not take in every step: it looks at the flow whenever the fastest of it has gone two
+cells, which is every 20 to 40 steps, since eddies are larger than that. The automatic start is two
+passes of the wind through the tunnel, and half-way through the run at the latest. In still air no
+wind says how long a pass is, so there it is when what rises over a fire or a warm part could have
+gone the length of the domain ten times. The run says from when on its mean is. A `statistics_start`
+that you set stands, and the advisor says so where the run would end before it. For a longer mean, run
+longer under **Stopping criteria**: a run that has ended goes on with the mean it has.
+
+A **Point probe** report reads these fields too. With *Mean velocity* at a door it is the mean wind there so
+far, and its curve shows whether the mean has settled.
+
+A façade has to hold the strongest suction of a storm, not the mean of it. A
+[field function](../user-guide.md#parameters-and-expressions) gives an estimate in every cell:
+`${Mean pressure} - 3.5 * ${Pressure RMS}`, with the peak factor of 3.5 that Eurocode 1 (EN 1991-1-4)
+has behind its gusts. At the corners of roofs single peaks go further than that.
+
+What the air carries has a mean too: **Mean temperature**, **Mean … concentration** of each gas, the
+mean of each scalar, and **Mean visibility** in the smoke of a fire. The lattice keeps the mean of what
+a cell holds in its own volume, and the temperature, the gases' fractions and the visibility are worked
+out from that mean. So where the density follows the temperature they are means weighted with the
+density (Favre's): hot, light gas counts for less than cold air of the same volume. A scalar of your
+own is the amount in a cell as its own field shows it, and its mean is that field's mean over time,
+whatever the density does.
+
+Finer boxes that [move with the flow](lattice-refinement.md) take their means along; a cell that is
+divided hands its mean to the cells it becomes. The means are in the run's restart files. They take
+44 bytes of memory a cell and 8 more for each thing that the air carries. Where the computer or its
+graphics card has no room for them the run goes without, and says so.
+
 ## Best practice (advisor)
 
 The advisor checks LES and DES set-ups and runs (`advice.list`):

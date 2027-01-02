@@ -303,7 +303,9 @@ pub fn settings(case: &Case, part_size: Option<[f64; 3]>, nb: bool) -> Vec<Setti
         InitMode::Precursor => "precursor",
     };
     v.push(Setting::new(run, if nb { "Startfelt" } else { "Initial field" }, init, "", src_of(o.init.mode, d.init.mode)));
-    if matches!(case.solver.method, SolverMethod::Lbm { .. }) && o.init.disturbance > 0.0 {
+    // (a share of the wind's speed: where nothing blows there is none)
+    let blows = case.setup.regions.get(0).is_none_or(|r| !crate::still_air::nothing_blows(case, r));
+    if matches!(case.solver.method, SolverMethod::Lbm { .. }) && o.init.disturbance > 0.0 && blows {
         let (name, share) = (if nb { "Forstyrrelse ved start" } else { "Start disturbance" }, 100.0 * o.init.disturbance);
         v.push(Setting::new(run, name, num(share), "%", src_of(o.init.disturbance, fluidcraft::tunnel::START_DISTURBANCE)));
     }

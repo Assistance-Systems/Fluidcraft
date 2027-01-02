@@ -11,9 +11,10 @@ use crate::meshview::LatticeMesh;
 use crate::output;
 use crate::refine::{self, Refined, Region};
 use crate::sim::Sim;
-use crate::solver::{Collision, Face, Obstacle, Setup, Solver};
+use crate::solver::{Collision, Face, Obstacle, OverTime, Setup, Solver};
 use crate::stl;
-use fluidcraft_case::setup::WallTreatment;
+use fluidcraft_case::scene::Component;
+use fluidcraft_case::setup::{ScaleResolving, WallTreatment};
 use fluidcraft_case::wind::WindProfile;
 use fluidcraft_mesh::memory::{self, Fit, Left};
 use rayon::prelude::*;
@@ -100,6 +101,21 @@ pub struct TunnelOpts {
     /// [`crate::case::Case::tunnel_opts`] fills it in for a lattice run).
     #[serde(skip)]
     pub carries: crate::carried::Carries,
+    /// From when on the run keeps the mean of the flow in every cell, and how it swings about it (a full case's
+    /// [`crate::case::Case::tunnel_opts`] fills it in for a lattice run). `None`: it keeps none.
+    #[serde(skip)]
+    pub means: Option<MeansFrom>,
+}
+
+/// From when on a run takes the mean of the flow.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum MeansFrom {
+    /// The run decides: when the wind has gone through the tunnel twice, in still air when what rises could have gone its length ten times,
+    /// and half-way at the latest ([`TunnelCase::run_until`]).
+    #[default]
+    Settled,
+    /// This time, s.
+    Time(f64),
 }
 
 fn upwards() -> [f64; 3] {
@@ -236,7 +252,7 @@ pub struct InitOpts {
     /// wind's speed (0.02: 2 %; 0: none; 0.2 at most). It leaves with the wind in the first flow-through. A part that is the
     /// same on both sides, such as a ball, a mast or a box, lies evenly on the lattice, and without anything uneven its wake
     /// takes more than thirty of its lengths before it swings and sheds vortices. New cases have 2 %; a case file that
-    /// says nothing has none.
+    /// says nothing has none, and neither has air that no wind blows through.
     pub disturbance: f64,
 }
 
@@ -349,6 +365,7 @@ impl Default for TunnelOpts {
             rough: Vec::new(),
             wall_treatment: WallTreatment::default(),
             carries: Default::default(),
+            means: None,
         }
     }
 }
@@ -808,19 +825,53 @@ pub(crate) fn most_across(across: usize, fits: impl Fn(usize) -> bool) -> usize 
 }
 
 /// The memory a run on `cells` cells takes, bytes ([`bytes_per_cell`], and what each cell keeps of
-/// the zones in the flow, of its eddies and of what the fluid carries).
+/// the zones in the flow, of its eddies, of the mean of the flow and of what the fluid carries).
 pub fn memory_of(cells: usize, o: &TunnelOpts) -> u64 {
     let zones = if crate::zones::any(o) { 4 } else { 0 };
     // (the mean of the strain, six numbers)
     let eddies = if eddies_over_the_mean(o) { 24 } else { 0 };
-    (cells as u64).saturating_mul((bytes_per_cell(o.collision, o.precision) + zones + eddies + crate::carried::bytes_per_cell(o)) as u64)
+    let means = if o.means.is_some() { 4 * (crate::solver::means::OF_THE_FLOW + 2 * o.carries.things.len()) } else { 0 };
+    (cells as u64).saturating_mul((bytes_per_cell(o.collision, o.precision) + zones + eddies + means + crate::carried::bytes_per_cell(o)) as u64)
+}
+
+/// Whether there is room for the mean of the flow besides a grid of `cells` in all in what is `left` of the computer's memory. (A system that
+/// does not tell has room.)
+fn room_beside_the_grid(cells: usize, o: &TunnelOpts, left: Option<Left>) -> bool {
+    left.is_none_or(|left| left.fit(memory_of(cells, o)) == Fit::Ram)
+}
+
+/// Whether a run keeps the mean of its flow on a card that has `room` for some numbers of bytes and not for others. The grid takes `with`
+/// it, or `without` it. An error where there is no room for that either.
+#[cfg(any(feature = "gpu", test))]
+fn room_for_means(with: u64, without: u64, room: impl Fn(u64) -> Result<bool, String>) -> Result<bool, String> {
+    if room(with)? {
+        return Ok(true);
+    }
+    if with > without && room(without)? {
+        return Ok(false);
+    }
+    Err(format!("the graphics card has no room for the {} that the grid takes", memory::size(without)))
+}
+
+/// Whether a run keeps the mean of its flow on a card that binds at most `most` bytes in one buffer, where the largest level's mean takes
+/// `biggest` of them. The grid takes `with` the mean, or `without` it, of the memory that `room` answers for.
+#[cfg(any(feature = "gpu", test))]
+fn keeps_means_on_card(with: u64, without: u64, biggest: u64, most: u64, room: impl Fn(u64) -> Result<bool, String>) -> Result<bool, String> {
+    if biggest > most {
+        // (a level keeps its mean in one buffer, where its populations are split over as many as they need: with five things that the air
+        // carries the mean of a cell is larger than its populations, so the mean alone can be too large to bind on a grid that runs)
+        return room_for_means(without, without, room).map(|_| false);
+    }
+    room_for_means(with, without, room)
 }
 
 /// What is wrong when the grid of `o` around a part of `size` (m) takes more memory than is
 /// `left`, with the largest grid that fits, in words: that it cannot run ([`Fit::No`]), or only
 /// with the disk as memory ([`Fit::Swap`]). `None` when it fits, and for a grid that cannot be laid
-/// out ([`level_grids`] says why).
+/// out ([`level_grids`] says why). The mean of the flow over time is not counted: a run does without it where it has no room
+/// ([`room_beside_the_grid`]).
 pub fn memory_problem(size: [f64; 3], o: &TunnelOpts, left: Left) -> Option<(Fit, String)> {
+    let o = &TunnelOpts { means: None, ..o.clone() };
     let need = |cells: usize| level_grids(size, &TunnelOpts { cells, ..o.clone() }).ok().map(|g| memory_of(level_cells(&g).0, o));
     let takes = need(o.cells)?;
     let fit = left.fit(takes);
@@ -940,11 +991,17 @@ pub struct FieldProbe {
 enum Reads {
     Flow(crate::case::ProbeQuantity),
     Carried(crate::carried::Shown),
+    /// A part of a field of the flow over time.
+    OverTime(OverTime, Component),
+    /// What the fluid carries, in the mean over time.
+    CarriedOverTime(crate::carried::Shown),
 }
 
 /// A wind tunnel that is set up and ready to run.
 pub struct TunnelCase {
     pub sim: Sim,
+    /// From when on it takes the mean of the flow, and after how many steps the flow should have settled. None: it takes none.
+    means: Option<(MeansFrom, usize)>,
     pub dims: [usize; 3],
     /// Part size, m.
     pub size: [f64; 3],
@@ -1309,6 +1366,23 @@ impl TunnelCase {
             solver.set_carried(&carried.what, &carried.sources, &carried.comes);
             warnings.extend(o.carries.placed(&carried.whose, &solver.sources_on(), dx)?);
         }
+        let total_steps = (o.flow_throughs * dims[0] as f64 / u) as usize;
+        // (nobody asks for the mean of the simplified run)
+        let asked = o.means.filter(|_| re_cap.is_none());
+        let cells: usize = solver.levels.iter().map(|l| l.solver.grid.n()).sum();
+        let room = asked.is_none() || room_beside_the_grid(cells, o, Left::now());
+        if !room {
+            warnings.push("this computer's memory has no room for the mean of the flow over time, so the run goes without it. It has room with fewer cells".into());
+        }
+        #[cfg_attr(not(feature = "gpu"), allow(unused_mut))]
+        let mut means = asked.filter(|_| room).map(|from| {
+            let fastest = to_lattice * o.speed.hypot(o.carries.peak);
+            let longest = dims[0].max(dims[1]).max(dims[2]) as f64;
+            let settled = if faces.still() { 10.0 * longest / fastest } else { ScaleResolving::WASH_OUT_FLOW_THROUGHS * dims[0] as f64 / u } as usize;
+            // a look for every other cell that the fastest of it goes: an eddy is larger than that
+            solver.keep_means(crate::solver::Looks { from: 0, every: (2.0 / fastest).round().clamp(1.0, 50.0) as usize });
+            (from, settled)
+        });
         if o.init.disturbance > 0.0 && seed.is_none() {
             let middle = std::array::from_fn(|a| 0.5 * (mesh_lo[a] + mesh_hi[a]));
             let closed = closed_sides(solver.levels[0].solver.room(), &faces.kinds);
@@ -1349,10 +1423,23 @@ impl TunnelCase {
             let loads = zones.start(&solver.zone_loads());
             solver.set_disk_loads(loads);
         }
+        #[cfg(feature = "gpu")]
+        if gpu {
+            let takes = |means| memory_of(cells, &TunnelOpts { means, ..o.clone() });
+            let each = 4 * (crate::solver::means::OF_THE_FLOW + 2 * o.carries.things.len()) as u64;
+            let biggest = each * solver.levels.iter().map(|lv| lv.solver.grid.n()).max().unwrap_or(0) as u64;
+            let most = if means.is_some() { crate::gpu::most_in_one_buffer().map_err(SetupError::Device)? } else { u64::MAX };
+            if !keeps_means_on_card(takes(means.map(|m| m.0)), takes(None), biggest, most, crate::gpu::room_for).map_err(SetupError::Device)? {
+                solver.keep_means(crate::solver::Looks::default());
+                means = None;
+                warnings.push("the graphics card has no room for the mean of the flow over time, so the run goes without it. It has room with fewer cells".into());
+            }
+        }
         // the one step that needs the device: when it fails on the GPU, the same case may still work on the CPU
         let sim = Sim::with_levels(solver, gpu).map_err(|e| if gpu { SetupError::Device(e) } else { SetupError::Case(e) })?;
-        Ok(TunnelCase {
+        let mut case = TunnelCase {
             sim,
+            means,
             dims,
             size,
             length: l,
@@ -1366,7 +1453,7 @@ impl TunnelCase {
             wall_law,
             u_lat: u,
             picture_speed: u.max(o.picture_top() / 1.6 * to_lattice) as f32,
-            total_steps: (o.flow_throughs * dims[0] as f64 / u) as usize,
+            total_steps,
             step: 0,
             collected: 0,
             planes: Default::default(),
@@ -1394,7 +1481,20 @@ impl TunnelCase {
             rho: o.rho,
             // forces are measured on the finest level, in its lattice units
             force_scale: o.rho * dx_fine * dx_fine * (o.speed / u).powi(2),
-        })
+        };
+        case.run_until(Some(total_steps));
+        Ok(case)
+    }
+
+    /// The criteria end the run after `end` steps at the latest. As long as it has not looked at the flow for its mean yet, that says from
+    /// when on it does.
+    pub fn run_until(&mut self, end: Option<usize>) {
+        let Some((from, settled)) = self.means.filter(|_| self.sim.looks() == 0) else { return };
+        let from = match from {
+            MeansFrom::Settled => settled.min(end.map_or(usize::MAX, |end| end / 2)),
+            MeansFrom::Time(t) => (t / self.dt).ceil() as usize,
+        };
+        self.sim.look_from(from.max(self.step + 1));
     }
 
     /// Cells of the coarsest level (the whole tunnel); its fields are what VTK files and
@@ -1495,6 +1595,16 @@ impl TunnelCase {
         if let Some(loads) = self.zones.ask(self.step, k) {
             self.sim.set_disk_loads(loads);
         }
+    }
+
+    /// The time from which on the case asks for the mean of the flow, s. `None`: the run decides, or takes none.
+    pub(crate) fn asked_means_from(&self) -> Option<f64> {
+        self.means.and_then(|(from, _)| if let MeansFrom::Time(t) = from { Some(t) } else { None })
+    }
+
+    /// The time from which on the run takes the mean of the flow, s ([`TunnelOpts::means`]). `None`: it takes none.
+    pub fn means_from(&self) -> Option<f64> {
+        self.sim.setup().looks_at().map(|when| when.from as f64 * self.dt)
     }
 
     /// The physics zones in the flow, and what they have done to it.
@@ -1738,14 +1848,17 @@ impl TunnelCase {
         self.probes.truncate(crate::case::MAX_PROBES);
     }
 
-    /// Read `probes` too at the end of every chunk from now on, as many as they are: the velocity, the pressure and what
-    /// the fluid carries. Of a field that the run does not have there is no value.
+    /// Read `probes` too at the end of every chunk from now on, as many as they are: the velocity, the pressure, what the fluid
+    /// carries, and all that in the mean over time. Of a field that the run does not have there is no value.
     pub fn set_field_probes(&mut self, probes: Vec<FieldProbe>) {
         let reads = |p: &FieldProbe| {
             let flow = crate::case::ProbeQuantity::ALL.into_iter().find(|q| q.as_field() == p.field).map(Reads::Flow);
-            flow.or_else(|| self.carries.field(&p.field.name).map(Reads::Carried))
+            let over_time = || OverTime::ALL.into_iter().find(|f| f.name().0 == p.field.name).map(|f| Reads::OverTime(f, p.field.component));
+            let carried_over_time = || self.carries.over_time().into_iter().find(|f| f.1 == p.field.name).map(|f| Reads::CarriedOverTime(f.0));
+            flow.or_else(|| self.carries.field(&p.field.name).map(Reads::Carried)).or_else(over_time).or_else(carried_over_time)
         };
         self.field_probes = probes.iter().filter_map(|p| Some((p.key, p.at, reads(p)?))).collect();
+        self.sim.tell_means(self.field_probes.iter().any(|p| matches!(p.2, Reads::OverTime(..) | Reads::CarriedOverTime(_))));
     }
 
     /// Fill [`Sample::loads`] with the reports on named surfaces `specs` from now on (at most
@@ -1850,15 +1963,24 @@ impl TunnelCase {
 
     /// The values of the fields that are read at points, by their keys, from the last chunk.
     fn field_values(&self) -> Vec<(u64, f64)> {
-        let levels = self.sim.levels_cached();
-        let value = |&(key, at, reads): &(u64, [f64; 3], Reads)| match reads {
-            Reads::Flow(q) => (key, self.flow_at(q, at)),
-            Reads::Carried(shown) => {
-                let has: Vec<f64> = (0..self.carries.things.len()).map(|k| levels.sample_amount(k, at)).collect();
-                (key, self.carries.value(shown, &has))
+        let (levels, things) = (self.sim.levels_cached(), self.carries.things.len());
+        let value = |&(_, at, reads): &(u64, [f64; 3], Reads)| {
+            let finest = &levels.levels[levels.level_read_at(at)].solver;
+            match reads {
+                Reads::Flow(q) => self.flow_at(q, at),
+                Reads::Carried(shown) => self.carries.value(shown, &(0..things).map(|k| finest.sample_amount(k, at)).collect::<Vec<_>>()),
+                Reads::OverTime(field, part) => finest.sample_mean(field, at, self.speed / self.u_lat, self.rho).map_or(f64::NAN, |v| match part.vector_index() {
+                    Some(axis) => v[axis],
+                    None if field.is_vector() => crate::geometry::dot(v, v).sqrt(),
+                    None => v[0],
+                }),
+                Reads::CarriedOverTime(shown) => {
+                    let has = |k: usize| finest.sample_mean_amount(k, at).unwrap_or(f64::NAN);
+                    self.carries.value(shown, &(0..things).map(has).collect::<Vec<_>>())
+                }
             }
         };
-        self.field_probes.iter().map(value).collect()
+        self.field_probes.iter().map(|p| (p.0, value(p))).collect()
     }
 
     fn level_plane_cells(&self, planes: Planes) -> Vec<Vec<u32>> {
@@ -2285,7 +2407,9 @@ pub fn run_from(c: &crate::case::Case, resume: Option<&str>) -> io::Result<RunSu
     }
     let (dt, pass) = (case.dt, case.pass_time());
     let ctx = case.report_context();
-    case.total_steps = step_limit(&c.stopping, dt, pass).unwrap_or(usize::MAX / 2);
+    let end = step_limit(&c.stopping, dt, pass);
+    case.run_until(end);
+    case.total_steps = end.unwrap_or(usize::MAX / 2);
     println!("{}", case.summary());
     if case.sim.is_gpu() {
         eprintln!("   running on {}", case.sim.device_name());
@@ -2524,6 +2648,72 @@ mod tests {
                 assert_eq!((c.sim.levels_cached().finest().steady_strain().len(), memory - less), (0, 24_000));
             }
         }
+    }
+
+    /// The mean of the flow begins when the wind has gone through the tunnel twice, in still air when what rises could have gone its
+    /// length ten times, and half-way through the run at the latest. A time that the case gives stands. Once it has begun, it goes on
+    /// however long the run becomes.
+    #[test]
+    fn the_mean_of_the_flow_begins_when_the_flow_has_settled() {
+        let still = TunnelFaces { kinds: [[Face::Pressure; 2]; 3], free_stream: [0.0; 3], ..TunnelFaces::legacy(1.0) };
+        let case = |faces: &TunnelFaces, means: Option<MeansFrom>| {
+            let ball = crate::geometry::TriMesh::new(crate::stl::icosphere([0.0; 3], 0.5, 1));
+            let carries = crate::carried::Carries { peak: 2.0, ..Default::default() };
+            let o = TunnelOpts { cells: 8, speed: 1.0, nu: 1e-3, faces: Some(faces.clone()), carries, means, flow_throughs: 10.0, ..TunnelOpts::default() };
+            TunnelCase::new(ball, &o, false).unwrap()
+        };
+        let from = |c: &TunnelCase| c.sim.setup().looks_at().map(|when| when.from);
+        for (faces, passes) in [(TunnelFaces::legacy(1.0), 2.0), (still, 10.0 / 5f64.sqrt())] {
+            let mut c = case(&faces, Some(MeansFrom::Settled));
+            let settled = passes * c.dims[0] as f64 / c.u_lat;
+            let near = |c: &TunnelCase, steps: f64| assert!((from(c).unwrap() as f64 - steps).abs() <= 1.0, "{:?} and not {steps}", from(c));
+            near(&c, settled);
+            c.run_until(Some(settled as usize));
+            near(&c, 0.5 * settled);
+            c.run_until(None);
+            near(&c, settled);
+            // (one look, and then a longer run)
+            c.run_until(Some(20));
+            near(&c, 10.0);
+            let when = c.sim.setup().looks_at().unwrap();
+            c.advance(when.from + when.every - 1);
+            assert_eq!(c.sim.looks(), 1);
+            c.run_until(None);
+            near(&c, 10.0);
+            let mut c = case(&faces, Some(MeansFrom::Time(1.0)));
+            for end in [None, Some(20)] {
+                c.run_until(end);
+                near(&c, 1.0 / c.dt);
+                assert!((c.means_from().unwrap() - 1.0).abs() < 1.5 * c.dt);
+            }
+            assert_eq!(from(&case(&faces, None)), None);
+        }
+    }
+
+    /// A card with little room leaves the mean of the flow out rather than the run. One with no room for the grid says so, and one that
+    /// cannot be asked says why.
+    #[test]
+    fn a_full_card_leaves_the_mean_of_the_flow_out() {
+        let asks = |with, without, has: u64| room_for_means(with, without, |bytes| Ok(bytes <= has));
+        assert_eq!([asks(5 << 30, 4 << 30, 6 << 30), asks(5 << 30, 4 << 30, 9 << 29), asks(4 << 30, 4 << 30, 4 << 30)], [Ok(true), Ok(false), Ok(true)]);
+        for (with, without) in [(5 << 30, 4 << 30), (4 << 30, 4 << 30)] {
+            let said = asks(with, without, 3 << 30).unwrap_err();
+            assert!(said.contains(&memory::size(4 << 30)), "{said}");
+        }
+        assert_eq!(room_for_means(5, 4, |_| Err("no adapter".to_string())), Err("no adapter".to_string()));
+    }
+
+    /// A level keeps the mean of its flow in one buffer, and a card says how large one of those may be. Where the mean of the largest level
+    /// is over that, the run goes without the mean, though there is memory enough for it.
+    #[test]
+    fn a_mean_too_large_to_bind_is_left_out_as_well() {
+        let asks = |biggest, most, has: u64| keeps_means_on_card(5 << 30, 4 << 30, biggest, most, |bytes| Ok(bytes <= has));
+        assert_eq!(asks(1 << 27, 1 << 28, 6 << 30), Ok(true));
+        // (the card has memory enough, and binds less in one buffer than the mean of the largest level takes)
+        assert_eq!(asks((1 << 28) + 4, 1 << 28, 6 << 30), Ok(false));
+        // (and where even the grid without the mean has no room, that is still what it says)
+        let said = asks((1 << 28) + 4, 1 << 28, 3 << 30).unwrap_err();
+        assert!(said.contains(&memory::size(4 << 30)), "{said}");
     }
 
     /// The colours of the quick pictures end at 1.6 times the wind, and at the speed of the plume where that is more: in still air the wind
@@ -3330,6 +3520,11 @@ mod tests {
         let most: usize = words.split("up to ").nth(1).and_then(|w| w.split(' ').next()).unwrap().parse().unwrap();
         assert!(takes(most) <= left.ram && takes(most + 1) > left.ram, "{words}");
         assert_eq!(memory_problem(size, &TunnelOpts { cells: most, ..o.clone() }, left), None);
+        // (the mean of the flow would be too much for it, and the run goes without that)
+        let averages = TunnelOpts { cells: most, means: Some(MeansFrom::Settled), ..o.clone() };
+        assert_eq!(memory_problem(size, &averages, left), None);
+        let cells = cells_in(layout(size, most, None, None).0);
+        assert_eq!([Some(left), Some(Left { ram: 11_000_000_000, ..left }), None].map(|left| room_beside_the_grid(cells, &averages, left)), [false, true, true]);
         // a little more: only with the disk
         assert_eq!(memory_problem(size, &TunnelOpts { cells: most + 1, ..o.clone() }, left).unwrap().0, Fit::Swap);
         // refinement has the same cells across in far fewer

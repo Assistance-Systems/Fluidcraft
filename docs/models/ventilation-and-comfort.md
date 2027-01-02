@@ -300,8 +300,9 @@ Validation cases (folders under `validation/`; the last two wait for their full 
 
 ## Limitations
 
-* **Time averages**: a run's time statistics average the velocity and the pressure only, so the
-  age and comfort fields of a transient run are those of its last step, not means over time.
+* **Time averages**: the time statistics of a finite-volume run average the velocity and the pressure
+  only, so the age and comfort fields of a transient run are those of its last step, not means over
+  time.
 * **Mean radiant temperature without a radiation model**: the surfaces are black and nothing
   hides anything (furniture and people cast no radiant shadow, there are no reflections). With
   surface-to-surface radiation the radiosity takes care of emissivity and reflections, but not

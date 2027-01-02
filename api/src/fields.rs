@@ -83,16 +83,21 @@ pub fn lbm_reference(case: &TunnelCase, nu: f64) -> Reference {
 pub fn lbm_snapshot(case: &mut TunnelCase, nu: f64) -> FieldSet {
     let reference = lbm_reference(case, nu);
     let carries = case.carries().clone();
-    let shown = carries.shown();
+    let (shown, over_time) = (carries.shown(), carries.over_time());
     let zone = |l: fluidcraft::lbm::LevelFields| {
         let flow = [Field::new("Velocity", "m/s", FieldKind::Vector, l.velocity), Field::new("Pressure", "Pa", FieldKind::Scalar, l.pressure)];
         let carried = shown.iter().zip(l.carried).map(|((_, name, unit), v)| Field::new(name, *unit, FieldKind::Scalar, v));
+        let means = l.means.into_iter().flat_map(|m| {
+            let carried = over_time.iter().zip(m.carried).map(|((_, name, unit), v)| Field::new(name, *unit, FieldKind::Scalar, v));
+            let flow = fluidcraft::solver::OverTime::ALL.map(crate::scenes::over_time).into_iter().zip(m.flow).map(|((name, unit, kind), v)| Field::new(name, unit, kind, v));
+            flow.chain(carried)
+        });
         Zone {
             name: l.name,
             mesh: ZoneMesh::Lattice { dims: l.dims, origin: l.origin, spacing: l.spacing },
             transform: Transform::default(),
             mask: Arc::new(l.mask),
-            fields: flow.into_iter().chain(carried).collect(),
+            fields: flow.into_iter().chain(carried).chain(means).collect(),
         }
     };
     let zones = fluidcraft::lbm::tunnel_fields(case).into_iter().map(zone).collect();

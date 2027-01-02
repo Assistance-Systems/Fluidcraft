@@ -41,7 +41,11 @@ pub fn extra_fields(case: &Case) -> Vec<PlannedField> {
         },
         // every density-based run writes it (a free surface runs on the two-phase solver whatever the method says)
         SolverMethod::FvDensity { .. } if !p.free_surface() => vec![scalar("Absolute total pressure", "Pa")],
-        SolverMethod::Lbm { .. } => case.carried_on_lattice().shown().into_iter().map(|(_, name, unit)| scalar(name, unit)).collect(),
+        SolverMethod::Lbm { .. } => {
+            let carries = case.carried_on_lattice();
+            let over_time = if case.means_from().is_some() { carries.over_time() } else { vec![] };
+            carries.shown().into_iter().chain(over_time).map(|(_, name, unit)| scalar(name, unit)).collect()
+        }
         _ => vec![],
     }
 }

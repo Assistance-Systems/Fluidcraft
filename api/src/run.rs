@@ -1282,10 +1282,11 @@ fn run(spec: RunSpec, sink: &dyn Fn(RunEvent), mut rx: Requests) {
     }
     let (dt, pass) = (case.dt, case.pass_time());
     // the lattice gives no values on boundary faces or derived parts
-    let has = case.carries().at_points();
+    let has = case.carries().at_points(case.means_from().is_some());
     let on_faces: Vec<String> = crate::surface_reports::normalised(&reports).iter().filter(|r| r.needs_finite_volume(&has)).map(|r| format!("\"{}\"", r.name)).collect();
     if !on_faces.is_empty() {
-        sink(RunEvent::Note(format!("{} need the finite-volume solver: the lattice Boltzmann solver gives no values on boundary faces and derived parts, no volume statistics, no probes of other fields than the velocity, the pressure and what the fluid carries, and only the total force (not its pressure and shear shares or one per surface), so they have none in this run", on_faces.join(", "))));
+        let (need, they) = if on_faces.len() == 1 { ("needs", "it has") } else { ("need", "they have") };
+        sink(RunEvent::Note(format!("{} {need} the finite-volume solver: the lattice Boltzmann solver gives no values on boundary faces and derived parts, no volume statistics, no probes of other fields than the velocity, the pressure and what the fluid carries (now and in the mean over time), and only the total force (not its pressure and shear shares or one per surface), so {they} none in this run", on_faces.join(", "))));
     }
     read_at_points(&mut case, &reports);
     case.set_surface_reports(specs);
@@ -1318,6 +1319,9 @@ fn run(spec: RunSpec, sink: &dyn Fn(RunEvent), mut rx: Requests) {
         written(&mut r.w, "run.json", m, sink);
     }
 
+    // from when on the mean of the flow is, as the run has said it
+    let mut mean_from = None;
+    begin_means(&mut case, &stopping, &mut mean_from, sink);
     let mut pump = Pump::new(&mut case, &scenes, live_slices, live_nu);
     pump.set_reports(&reports);
     pump.read = normalisation;
@@ -1375,6 +1379,7 @@ fn run(spec: RunSpec, sink: &dyn Fn(RunEvent), mut rx: Requests) {
                             if ending.is_none() {
                                 let limit = end(budget, from, &stopping);
                                 case.total_steps = limit.unwrap_or(UNBOUNDED);
+                                begin_means(&mut case, &stopping, &mut mean_from, sink);
                                 sink(RunEvent::Limit(limit));
                             }
                         }
@@ -1510,11 +1515,23 @@ fn run(spec: RunSpec, sink: &dyn Fn(RunEvent), mut rx: Requests) {
         let limit = end(budget, from, &stopping);
         reopen(rec.as_mut().map(|r| &mut r.w), sink);
         case.total_steps = limit.unwrap_or(UNBOUNDED);
+        begin_means(&mut case, &stopping, &mut mean_from, sink);
         // the speed is measured afresh: the pause is not part of it
         pump.rate = Throughput::default();
         sink(RunEvent::Continued { total: limit });
         let _ = reply.send(Ok(limit));
     }
+}
+
+/// The mean of the flow begins where it would in the whole run that `stopping` ends, also when only a few steps of it are asked for. `said`
+/// is from when on it is as the run has said it already.
+fn begin_means(case: &mut TunnelCase, stopping: &ObjectList<StopCriterion>, said: &mut Option<f64>, sink: &dyn Fn(RunEvent)) {
+    case.run_until(step_limit(stopping, case.dt, case.pass_time()));
+    let from = case.means_from();
+    if let Some(from) = from.filter(|_| from != *said) {
+        sink(RunEvent::Note(format!("the mean of the flow over time is from {from:.4} s on")));
+    }
+    *said = from;
 }
 
 /// Keep what a chunk of the full run brought: the sample, with its row and residuals in the run's

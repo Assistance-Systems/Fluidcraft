@@ -66,6 +66,16 @@ From one answer to a choice: runs side by side, studies of any number in the cas
   run then says how warm it is and how fast the air rises over the fire, and not the force on the part. Agents:
   `case.still_air`. The advice on fires finds a domain that is still closed as a wind tunnel's is, and, in a wind too, one
   that is lower than the flames, with a button that makes it higher.
+- **The mean over time in lattice Boltzmann runs.** The lattice follows every gust and eddy, and its pictures showed one moment of
+  them. What a person on a square meets over minutes, what a façade has to hold and what a wind tunnel measures is the mean, and how
+  far the flow swings about it. A run now has both in every cell: the mean velocity and pressure, how much they swing, the
+  turbulence they carry and its stresses, under the same names as in the finite volumes, and the mean temperature, gas, smoke and
+  visibility. The mean begins when the flow has settled, or at the time that you set under **Time statistics**. It goes on when a run
+  is made longer or taken up again, and moves with the finer boxes that follow the flow. On the processor and the graphics card.
+  See [Time statistics](docs/models/les-des.md#in-a-lattice-boltzmann-run). Held against two measured buildings: the mean wind at 105
+  places round a tower in a wind tunnel, and the mean pressures on the 6 m cube at Silsoe in England, which is a new validation case
+  ([`lbm-silsoe-cube`](validation/lbm-silsoe-cube/README.md)): the front is right to 5 %, and the suction over the roof a third too
+  weak, where a steady run is two fifths too weak.
 
 - **More parts that turn, against measurements.** A turbine of three blade rows joined by two mixing planes (`fv-utrc-turbine-stage`, measured for
   NASA): at three flows, on 238 000 cells, the force round the axis on each row is within 5 % of the measurement, and the air behind the rows

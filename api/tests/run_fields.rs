@@ -106,7 +106,20 @@ fn a_lattice_run_sends_saves_and_answers_with_its_fields() {
     let f = execute(&mut s, "results.fields", json!({})).unwrap().json;
     assert_eq!(steps_of(&f["saved_fields"]), saved, "{f}");
     assert_eq!(f["zones"][0], json!({"name": "Tunnel", "cells": z.n_cells()}), "{f}");
-    assert_eq!(names(&f["fields"]), [("Velocity", "m/s", "vector"), ("Pressure", "Pa", "scalar")]);
+    // (a lattice run keeps the mean of the flow by itself, so the means and the swings are saved beside the flow of the moment)
+    assert_eq!(
+        names(&f["fields"]),
+        [
+            ("Velocity", "m/s", "vector"),
+            ("Pressure", "Pa", "scalar"),
+            ("Mean velocity", "m/s", "vector"),
+            ("Mean pressure", "Pa", "scalar"),
+            ("Velocity RMS", "m/s", "vector"),
+            ("Reynolds shear stresses (u'v', u'w', v'w')", "m²/s²", "vector"),
+            ("Resolved turbulent kinetic energy", "m²/s²", "scalar"),
+            ("Pressure RMS", "Pa", "scalar"),
+        ]
+    );
     assert_same_fields(&end, &s.load_fields(1, None).unwrap());
     let first = s.load_fields(1, Some(saved[0])).unwrap();
     assert_eq!((first.step, first.zones.len()), (saved[0], end.zones.len()));

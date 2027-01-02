@@ -1830,6 +1830,7 @@ force is 1.7 to 1.8 times the measurement), so the panel pressures are for infor
 | Physics zones | [Trees, porous media, fans and propeller disks](models/lattice-zones.md) as forces in the cells they cover (Guo, Zheng & Shi 2002), with resistances solved for in the step (Guo & Zhao 2002) |
 | Smoke, gas and heat | [Carried](models/lattice-gas.md) with the fluid that the lattice's own populations take from cell to cell, so nothing of it is lost: a finite volume whose faces are the links of the lattice, of the third order between limits (Leonard 1991). Its lift is a force in the cells |
 | Geometry | Analytic shapes and STL meshes (binary or ASCII). Voxelised by winding number, so parts, bodies and shells that overlap make their union and a surface with [small faults](known-limits.md#importing-geometry-parts) still holds, with wall distances from exact segment–triangle intersection |
+| The flow over time | The mean of the velocity, the pressure and what the air carries, and how far velocity and pressure swing about it ([time statistics](models/les-des.md#in-a-lattice-boltzmann-run)) |
 | Output | Force history (CSV), PNG slices, legacy VTK for ParaView; photo-realistic pictures and videos through Blender (Studio: Tools > Render in Blender) |
 | Parallelism | Multithreaded on the CPU (rayon), or on the GPU with wgpu (`--features gpu`) |
 
@@ -1923,7 +1924,8 @@ wind's speed in a new case). A real wind is never quite even. A ball, a mast or 
 both sides, though, and lies evenly on the lattice, and without anything uneven its wake stays even
 for more than thirty lengths of the part, longer than most runs: no vortices show, and the drag is
 lower than that of the developed flow. The swirl leaves with the wind in the first flow-through. 0
-turns it off, and a case file from before this setting, which says nothing of it, has none.
+turns it off, and a case file from before this setting, which says nothing of it, has none. Where
+nothing blows there is none either.
 
 ```toml
 [tunnel.init]

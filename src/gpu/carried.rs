@@ -33,7 +33,7 @@ pub(crate) struct Pass {
 }
 
 /// The workgroups of a pass over a list of `n` (`number` in `carried.wgsl`).
-fn over(n: usize) -> (u32, u32) {
+pub(super) fn over(n: usize) -> (u32, u32) {
     let groups = (n as u32).div_ceil(64);
     (groups.min(65535), groups.div_ceil(65535))
 }

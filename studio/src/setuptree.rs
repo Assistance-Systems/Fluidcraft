@@ -1494,7 +1494,7 @@ fn setup_folders_in(ui: &mut egui::Ui, cx: &mut Cx, case: &Case) {
                     model_on(c, m) || cx.st.selected == &n || cx.st.filtering() || !issues_at(cx.st.issues, &SetupNode::Model(name.clone(), m)).is_empty()
                 };
                 let (models, off): (Vec<Model>, Vec<Model>) = Model::ALL.into_iter().filter(fits).partition(|m| keep(*m));
-                let models: Vec<(Model, String)> = models.into_iter().map(|m| (m, model_text(c, m))).collect();
+                let models: Vec<(Model, String)> = models.into_iter().map(|m| (m, model_row(case, c, m))).collect();
                 branch(
                     ui,
                     cx,
@@ -1924,6 +1924,16 @@ fn turn_on_menu(ui: &mut egui::Ui, cx: &mut Cx, physics: &str, off: &[Model]) {
     });
 }
 
+/// [`model_text`] in this case. The lattice Boltzmann solver has a time and a turbulence model of its own, whatever the physics has for the
+/// finite volumes.
+pub fn model_row(case: &Case, c: &fluidcraft_case::setup::Continuum, m: Model) -> String {
+    match m {
+        Model::Time if case.lattice_runs(&c.name) => "Time model: always in time (lattice)".into(),
+        Model::Turbulence if case.lattice_runs(&c.name) => "Turbulence: large eddies, the lattice's own".into(),
+        _ => model_text(c, m),
+    }
+}
+
 pub fn model_text(c: &fluidcraft_case::setup::Continuum, m: Model) -> String {
     let word = |v: Value| v.as_str().map(choice_label).unwrap_or_default();
     match m {
@@ -2173,6 +2183,19 @@ mod tests {
     pub fn lifeboat() -> Case {
         let t: TemplateInputs = serde_json::from_value(json!({"template": "free_fall_lifeboat", "hull": "hull.stl", "scale": 1.0, "mass": 14000.0, "cg": [4.0, 0.0, 1.2], "inertia": [2e4, 1e5, 1e5], "drop_height": 32.0, "ramp_angle": 0.61, "slide_length": 6.0, "hull_length": 8.0})).unwrap();
         Case::from_template(&t)
+    }
+
+    /// A case that the lattice runs shows the models that the lattice has, and those of the physics once the finite volumes run it.
+    #[test]
+    fn a_lattice_run_shows_its_own_time_and_turbulence() {
+        let mut s = fluidcraft_api::Session::default();
+        let mut rows = |method: Value| {
+            fluidcraft_api::execute(&mut s, "solver.set", json!({"method": method})).unwrap();
+            let c = &s.case.setup.physics.0[0];
+            [Model::Time, Model::Turbulence].map(|m| model_row(&s.case, c, m))
+        };
+        assert_eq!(rows(json!({"method": "lbm", "collision": "trt"})), ["Time model: always in time (lattice)", "Turbulence: large eddies, the lattice's own"]);
+        assert_eq!(rows(json!({"method": "fv_rans", "time": "steady", "turbulence": "k_omega_sst"})), ["Time model: steady", "Turbulence: k-ω SST"]);
     }
 
     /// One click after another on "Tree" in front of a house 12 m wide that stands at z = 2.

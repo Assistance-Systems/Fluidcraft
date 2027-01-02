@@ -66,7 +66,7 @@ use crate::geometry::{add, dot, Grid, TriMesh, V3};
 use crate::moving::side;
 use crate::reference::part_geometry;
 use crate::solver::carried::LIGHTEST;
-use crate::solver::{Behind, Carried, Face, OfWall, Place, Source};
+use crate::solver::{Behind, Carried, Face, OfWall, OverTime, Place, Source};
 use crate::tunnel::{TunnelFaces, TunnelOpts, U_LAT, WIND_PEAK_LAT};
 use fluidcraft_case::fire::with_products;
 use fluidcraft_case::setup::{Boundary, BoundaryKind, Continuum, InletGiven, Material, ThermalBc, ZoneShape};
@@ -884,9 +884,26 @@ impl Carries {
         v
     }
 
-    /// The fields that a run with all this can read at a point: the velocity, the pressure and these.
-    pub fn at_points(&self) -> Vec<String> {
-        ["Velocity", "Pressure"].map(String::from).into_iter().chain(self.shown().into_iter().map(|s| s.1)).collect()
+    /// Those of them that are shown in the mean over time too, as they are then called: one for each thing, and how far one can see through
+    /// the smoke of a fire. They are those of what a cell has in the mean, so that a gas or heat counts by how dense the fluid is.
+    pub fn over_time(&self) -> Vec<(Shown, String, &str)> {
+        self.shown().into_iter().filter_map(|(shown, name, unit)| {
+            let name = match shown {
+                Shown::Temperature(_) => "Mean temperature".to_string(),
+                Shown::Smoke(InSmoke::Visibility) => "Mean visibility".to_string(),
+                Shown::PartsPerMillion(_) | Shown::Scalar(_) => format!("Mean {name}"),
+                _ => return None,
+            };
+            Some((shown, name, unit))
+        }).collect()
+    }
+
+    /// The fields that a run with all this can read at a point: the velocity, the pressure and these, and what they are `over_time` in one
+    /// that keeps that.
+    pub fn at_points(&self, over_time: bool) -> Vec<String> {
+        let now = ["Velocity", "Pressure"].map(String::from).into_iter().chain(self.shown().into_iter().map(|s| s.1));
+        let mean = OverTime::ALL.map(|f| f.name().0.to_string()).into_iter().chain(self.over_time().into_iter().map(|s| s.1));
+        now.chain(mean.filter(|_| over_time)).collect()
     }
 
     /// The field called `name`.
@@ -932,6 +949,11 @@ impl Carries {
 
     /// All of these fields in `cells` cells, where `amount` tells how much a cell has of a thing.
     pub fn fields(&self, cells: usize, amount: impl Fn(usize, usize) -> f64 + Sync) -> Vec<Vec<f64>> {
+        self.fields_of(self.shown().into_iter().map(|s| s.0), cells, amount)
+    }
+
+    /// The fields `shown` in `cells` cells.
+    pub fn fields_of(&self, shown: impl Iterator<Item = Shown>, cells: usize, amount: impl Fn(usize, usize) -> f64 + Sync) -> Vec<Vec<f64>> {
         let n = self.things.len();
         let field = |shown: Shown| {
             let at = |has: &mut Vec<f64>, cell: usize| {
@@ -941,7 +963,7 @@ impl Carries {
             };
             (0..cells).into_par_iter().map_init(Vec::new, at).collect()
         };
-        self.shown().into_iter().map(|s| field(s.0)).collect()
+        shown.map(field).collect()
     }
 }
 

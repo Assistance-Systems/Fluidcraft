@@ -9,6 +9,8 @@ use fluidcraft::mean_wind::WindMean;
 use fluidcraft_api::run::{RunRequest, RunState};
 use fluidcraft_api::{execute, Session};
 use fluidcraft_case::wind_comfort::gust_equivalent;
+use fluidcraft_post::interp::Sampler;
+use fluidcraft_post::FieldSet;
 use serde_json::{json, Value};
 use std::path::Path;
 use std::sync::Arc;
@@ -121,8 +123,8 @@ fn blocks(dir: &Path, method: Value, x: [f64; 2], side: f64, above: f64) -> Sess
     s
 }
 
-/// Run it, and take the mean wind at the points. What the run was comes with it.
-fn wind_at(mut s: Session, points: &[Point]) -> (WindMean, String) {
+/// Run it, and take the mean wind at the points. The run's last fields and what it was come with it.
+fn wind_at(mut s: Session, points: &[Point]) -> (WindMean, Arc<FieldSet>, String) {
     run(&mut s, "run.start", json!({}));
     let r = s.run.as_ref().unwrap();
     r.request(RunRequest::MeasureWind(Arc::new(points.iter().map(|p| [H * p.at[0], H * p.at[1], 0.1 * H]).collect())));
@@ -130,17 +132,34 @@ fn wind_at(mut s: Session, points: &[Point]) -> (WindMean, String) {
     while r.progress(|p| p.state.active()) {
         watch.wait_end(Duration::from_secs(1));
     }
-    let (state, step, reason, error, wind, seconds) = r.progress(|p| (p.state, p.step, p.reason.clone(), p.error.clone(), p.wind.clone(), p.elapsed_s));
+    let (state, step, reason, error, wind, fields, seconds) = r.progress(|p| (p.state, p.step, p.reason.clone(), p.error.clone(), p.wind.clone(), p.fields.clone(), p.elapsed_s));
     assert!(state == RunState::Finished, "{state:?}: {error:?}");
     let wind = wind.expect("the run measures the wind");
     let told = format!("{step} steps in {seconds:.0} s ({}); the two halves of the mean differ by {:.1} %", reason.unwrap_or_default(), 100.0 * wind.drift.unwrap());
-    ((*wind).clone(), told)
+    ((*wind).clone(), fields.expect("the run has fields"), told)
+}
+
+/// The flow at the points in the mean fields of a run in time, as [`Point::steady`] has the measured one: the speed of the mean velocity
+/// over U_H, and the standard deviation of a wind that swings as much in every direction with the same energy. The second half of the
+/// points are the images of the first on the other side of the tower, where the wind goes across it the other way, and both count.
+fn flow_at(fields: &FieldSet, points: &[Point]) -> Vec<[f64; 2]> {
+    let of = ["Mean velocity", "Velocity RMS"].map(|name| Sampler::vector(fields, fields, name).unwrap());
+    let read = |p: &Point| [0, 1].map(|i| of[i].at([H * p.at[0], H * p.at[1], 0.1 * H]).expect("the point lies in the wind"));
+    let (here, there) = points.split_at(points.len() / 2);
+    let both = |(a, b): (&Point, &Point)| {
+        let ([u, s], [mut v, t]) = (read(a), read(b));
+        v[1] = -v[1];
+        let mean: [f64; 3] = std::array::from_fn(|a| 0.5 * (u[a] + v[a]));
+        let energy: f64 = (0..3).map(|a| 0.5 * (s[a].powi(2) + t[a].powi(2)) + (0.5 * (u[a] - v[a])).powi(2)).sum();
+        [mean[0].hypot(mean[1]).hypot(mean[2]) / U_H, (energy / 3.0).sqrt() / U_H]
+    };
+    here.iter().zip(there).map(both).collect()
 }
 
 /// The mean wind at the measured points, m/s, and what the run was: the steady solver with `cells` along the side of a
 /// cube in the streets, at most twice as large a cell on the land round them, and at most `iterations` before it goes on
 /// until the mean holds still.
-fn computed(cells: f64, iterations: u32, points: &[Point]) -> (WindMean, String) {
+fn computed(cells: f64, iterations: u32, points: &[Point]) -> (WindMean, Vec<[f64; 2]>, String) {
     let dir = std::env::temp_dir().join(format!("fluidcraft-wind-tower-{cells}-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let fine = H / cells;
@@ -171,9 +190,9 @@ fn computed(cells: f64, iterations: u32, points: &[Point]) -> (WindMean, String)
     run(&mut s, "stopping.add", json!({"criterion": {"name": "Enough", "type": "steps", "steps": iterations}}));
 
     let n = run(&mut s, "mesh.generate", json!({}))["cells"].as_u64().unwrap();
-    let (wind, told) = wind_at(s, points);
+    let (wind, _, told) = wind_at(s, points);
     std::fs::remove_dir_all(&dir).unwrap();
-    (wind, format!("{n} cells, {told}"))
+    (wind, vec![], format!("{n} cells, {told}"))
 }
 
 /// The wind at points that were asked for twice, at first where they were measured and then at their images on the other side of
@@ -197,8 +216,8 @@ fn both_sides(wind: &WindMean) -> WindMean {
 /// tower, and swings by as much as was measured at the height H. The length of its gusts was not: they are as long as over a
 /// town 30 m up, where the cubes are houses of that height. It was measured on one side of the tower, and the other side is its
 /// image, so the wind there counts too: a mean over few gusts has much luck in it. Over four passes the mean at a typical point is
-/// about 9 % off by that alone, and over ten 6 %.
-fn on_a_lattice([cells, boxes]: [usize; 2], passes: f64, gpu: bool, points: &[Point]) -> (WindMean, String) {
+/// about 9 % off by that alone, and over ten 6 %. The mean of the flow is over the last half of the run too.
+fn on_a_lattice([cells, boxes]: [usize; 2], passes: f64, gpu: bool, points: &[Point]) -> (WindMean, Vec<[f64; 2]>, String) {
     let dir = std::env::temp_dir().join(format!("fluidcraft-wind-tower-lattice-{cells}-{boxes}-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let mut s = blocks(&dir, json!({"method": "lbm", "collision": "cumulant", "gpu": gpu}), [5.0 * H, 10.0 * H], 4.5 * H, 5.0 * H);
@@ -207,13 +226,15 @@ fn on_a_lattice([cells, boxes]: [usize; 2], passes: f64, gpu: bool, points: &[Po
     run(&mut s, "case.set", json!({"cells": 5 * cells, "flow_throughs": passes, "refinement": refinement}));
     let fluid = s.case.setup.physics.0[0].name.clone();
     run(&mut s, "physics.set", json!({"name": fluid, "wall_treatment": "wall_functions"}));
+    // (the tunnel is 20 H long)
+    run(&mut s, "scale_resolving.set", json!({"physics": fluid, "statistics": "on", "statistics_start": 0.5 * passes * 20.0 * H / U_H}));
     let wind = json!({"reference_height": H, "roughness_length": ROUGH, "gusts": {"intensity": 0.22, "length": 3.4 * H}});
     run(&mut s, "boundary.wind", json!({"region": "Tunnel", "name": "Inlet", "wind": wind}));
     let image = |p: &Point| Point { at: [p.at[0], -p.at[1]], ..*p };
     let both: Vec<Point> = points.iter().copied().chain(points.iter().map(image)).collect();
-    let (wind, told) = wind_at(s, &both);
+    let (wind, fields, told) = wind_at(s, &both);
     std::fs::remove_dir_all(&dir).unwrap();
-    (both_sides(&wind), told)
+    (both_sides(&wind), flow_at(&fields, &both), told)
 }
 
 /// How a run stands to the measurements: the ratio of the two means, the correlation, the share of the points within a
@@ -242,18 +263,19 @@ const STEADY: Held = Held { mean: 0.1, place: 0.25, correlation: 0.7 };
 /// The lattice with 8 cells along a cube has too weak a wind beside the tower and behind it.
 const IN_TIME: Held = Held { mean: 0.25, place: 0.4, correlation: 0.5 };
 
-/// Run it and hold it against the measurements, as `gives` has a point of them: the mean wind and its standard deviation.
-fn check(case: &str, run: impl Fn(&[Point]) -> (WindMean, String), gives: impl Fn(&Point) -> [f64; 2], to: Held) {
+/// Run it and hold it against the measurements, as `gives` has a point of them: the mean wind and its standard deviation. What the mean
+/// fields of a run in time have at the points is told beside it.
+fn check(case: &str, run: impl Fn(&[Point]) -> (WindMean, Vec<[f64; 2]>, String), gives: impl Fn(&Point) -> [f64; 2], to: Held) {
     let points = measured();
     assert_eq!(points.len(), 105);
     let was: Vec<[f64; 2]> = points.iter().map(gives).collect();
-    let (wind, told) = run(&points);
+    let (wind, flow, told) = run(&points);
     let swings = wind.deviation.as_ref().expect("the run tells how much the wind swings");
     let is: Vec<[f64; 2]> = wind.speed.iter().zip(swings).map(|(u, s)| [*u, *s].map(|v| f64::from(v) / U_H)).collect();
     println!("{case}: {told}");
     // the streets in front of the tower and beside it, and its wake
     let place = |[x, y]: [f64; 2]| if x < -0.5 { 0 } else if x > 0.5 { 2 } else { assert!(y >= 0.5); 1 };
-    let held = |name: &str, of: &dyn Fn(&[f64; 2]) -> f64| {
+    let held = |name: &str, was: &[[f64; 2]], is: &[[f64; 2]], of: &dyn Fn(&[f64; 2]) -> f64| {
         let (was, is): (Vec<f64>, Vec<f64>) = (was.iter().map(of).collect(), is.iter().map(of).collect());
         let all = agreement(&was, &is);
         let [mean, r, twice, quarter] = all;
@@ -270,9 +292,14 @@ fn check(case: &str, run: impl Fn(&[Point]) -> (WindMean, String), gives: impl F
         }
         (all, parts)
     };
-    let ([mean, r, twice, _], parts) = held("the mean wind", &|p| p[0]);
-    held("its standard deviation", &|p| p[1]);
-    held("the wind that counts with its gusts", &|p| p[0].max(gust_equivalent(p[0], p[1])));
+    let ([mean, r, twice, _], parts) = held("the mean wind", &was, &is, &|p| p[0]);
+    held("its standard deviation", &was, &is, &|p| p[1]);
+    held("the wind that counts with its gusts", &was, &is, &|p| p[0].max(gust_equivalent(p[0], p[1])));
+    if !flow.is_empty() {
+        let was: Vec<[f64; 2]> = points.iter().map(Point::steady).collect();
+        held("the speed of the mean velocity", &was, &flow, &|p| p[0]);
+        held("the swings of the velocity", &was, &flow, &|p| p[1]);
+    }
     assert!((mean - 1.0).abs() < to.mean && r > to.correlation && twice > 0.9, "{mean} {r} {twice}");
     assert!(parts.iter().all(|(_, was, is)| (is / was - 1.0).abs() < to.place), "{parts:?}");
 }

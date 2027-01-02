@@ -3254,8 +3254,17 @@ impl Case {
         let mut o = self.tunnel_as_set();
         if matches!(self.solver.method, SolverMethod::Lbm { .. }) {
             o.carries = crate::carried::of(self, &mut o);
+            o.means = self.means_from();
         }
         o
+    }
+
+    /// From when on a lattice run of the case keeps the mean of the flow: as the physics of its tunnel says of the time statistics. A run on
+    /// the lattice shows its eddies, so "auto" is on.
+    pub fn means_from(&self) -> Option<crate::tunnel::MeansFrom> {
+        let region = self.setup.regions.get(0).filter(|_| self.is_tunnel_region());
+        let set = region.and_then(|r| self.setup.physics.by_name(&r.physics)).and_then(|c| c.scale_resolving.clone()).unwrap_or_default();
+        set.statistics_on(true).then(|| set.statistics_start().map_or(Default::default(), crate::tunnel::MeansFrom::Time))
     }
 
     /// [`Case::tunnel_opts`] with the fluid as the case has it and nothing carried by it, which the setup is made from. A lattice run with
@@ -4004,12 +4013,17 @@ impl Case {
         physics.map(|p| crate::carried::in_physics(p, fluid.as_ref())).unwrap_or_default()
     }
 
+    /// The fields that a lattice run of the case reads at a point.
+    pub fn lattice_reads_at_points(&self) -> Vec<String> {
+        self.carried_on_lattice().at_points(self.means_from().is_some())
+    }
+
     /// Surface statistics and pressure drops: they need the finite-volume solver, parts to be
     /// taken on and names of parts the case has.
     fn stat_report_issues(&self) -> Vec<CaseIssue> {
         let mut v = vec![];
         let lbm = matches!(self.solver.method, SolverMethod::Lbm { .. });
-        let on_lattice = if lbm { self.carried_on_lattice().at_points() } else { vec![] };
+        let on_lattice = if lbm { self.lattice_reads_at_points() } else { vec![] };
         let surfaces = self.report_surfaces();
         for r in self.reports.iter().filter(|r| r.solver_key().is_some()) {
             let node = node_path(Kind::Report, &r.name);

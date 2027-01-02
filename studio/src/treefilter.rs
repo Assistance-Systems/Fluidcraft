@@ -197,7 +197,7 @@ fn beside(case: &Case, n: &NodeId) -> (String, String) {
     let shown = |x: Option<String>| (x.unwrap_or_default(), String::new());
     match n {
         NodeId::Setup(S::Material(m)) => shown(setuptree::materials(s).iter().any(|(x, built_in)| x == m && *built_in).then(|| "built-in".into())),
-        NodeId::Setup(S::Model(c, m)) => shown(s.physics.by_name(c).map(|c| setuptree::model_text(c, *m))),
+        NodeId::Setup(S::Model(c, m)) => shown(s.physics.by_name(c).map(|c| setuptree::model_row(case, c, *m))),
         NodeId::Setup(S::Boundary(r, b)) => {
             let t = setuptree::boundary(s, r, b).map(setuptree::boundary_type);
             (t.map(|t| t.word.to_string()).unwrap_or_default(), t.map(|t| t.label.to_string()).unwrap_or_default())

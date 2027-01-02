@@ -1285,6 +1285,25 @@ fn des_formulation_grey_area_and_statistics_time() {
     assert!(stats(&f).is_none());
 }
 
+/// The mean of the flow in a lattice run, where you say when it starts: after the end of the run it is none, and in its last quarter there is
+/// little of it. The start that FluidCraft chooses needs no word.
+#[test]
+fn a_mean_on_the_lattice_that_starts_too_late_is_told() {
+    let said = |start: f64| {
+        let f = Facts { lattice_mean: Some(crate::LatticeMean { physics: "Fluid".into(), start, end: 8.0 }), ..Facts::default() };
+        advise(&f).into_iter().filter(|i| i.rule == "bp.les.statistics_time").collect::<Vec<_>>()
+    };
+    assert!(said(0.0).is_empty() && said(6.0).is_empty());
+    for (start, severity, text) in [(8.0, Severity::Warning, "no mean flow"), (7.0, Severity::Info, "less than a quarter")] {
+        let found = said(start);
+        assert_eq!((found.len(), found[0].severity), (1, severity), "{found:?}");
+        assert!(found[0].message.contains(text), "{}", found[0].message);
+        let fix = found[0].fix.as_ref().unwrap();
+        assert_eq!((fix.command.as_str(), fix.params["node"].as_str()), ("value.reset", Some("physics/Fluid/scale_resolving")));
+    }
+    assert!(!rules(&Facts::default()).contains(&"bp.les.statistics_time".to_string()));
+}
+
 #[test]
 fn sst_sas_courant_number_instability_and_statistics() {
     let mut f = scale_resolving(Turbulence::KOmegaSstSas, 10.0);

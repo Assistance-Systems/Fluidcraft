@@ -373,7 +373,9 @@ fn settings(kind: Kind, dir: &Path) -> Vec<Setting> {
     set("model of the small eddies", none(), vec![of("scale_resolving.set", json!({"subgrid": "smagorinsky"}))]);
     set("eddies at the inlet", none(), vec![eddies.clone()]);
     set("eddies at an inlet with wind", vec![wind], vec![eddies]);
-    set("means of the flow", none(), vec![of("scale_resolving.set", json!({"statistics": "on", "statistics_start": 0.0}))]);
+    // (a run on the lattice keeps them unless it is told not to)
+    let means = if kind == Lattice { json!({"statistics": "off"}) } else { json!({"statistics": "on", "statistics_start": 0.0}) };
+    set("means of the flow", none(), vec![of("scale_resolving.set", means)]);
     set("surface tension", none(), vec![tension]);
     set("full viscous stress", none(), vec![of("full_viscous_stress.set", json!({"on": true}))]);
     set("damping at the surface", none(), vec![of("free_surface_turbulence.set", json!({"interface_damping": true}))]);

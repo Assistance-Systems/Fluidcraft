@@ -5,6 +5,7 @@
 //! a scene looks the same everywhere.
 
 use fluidcraft::case::{Case, Scene, SceneKind};
+use fluidcraft::solver::OverTime;
 use fluidcraft::tunnel::picture_plane;
 use fluidcraft_case::motion::Transform;
 use fluidcraft_case::scene::{ColorBy, ColorScaleSpec, DerivedPart, Displayer, FieldFunction, FieldRef, FieldScene, PartShape, RangeSpec, Shape, View};
@@ -942,8 +943,20 @@ pub fn planned_fields(case: &Case) -> Vec<(&'static str, &'static str, FieldKind
             }
             v
         }
-        _ => vec![("Velocity", "m/s", FieldKind::Vector), ("Pressure", "Pa", FieldKind::Scalar)],
+        _ => {
+            let mut v = vec![("Velocity", "m/s", FieldKind::Vector), ("Pressure", "Pa", FieldKind::Scalar)];
+            if matches!(case.solver.method, SolverMethod::Lbm { .. }) && case.means_from().is_some() {
+                v.extend(OverTime::ALL.map(over_time));
+            }
+            v
+        }
     }
+}
+
+/// One of the time statistics of a run ([`OverTime::ALL`]) as a field: what it is called, its unit, and whether it has a direction.
+pub(crate) fn over_time(field: OverTime) -> (&'static str, &'static str, FieldKind) {
+    let (name, unit) = field.name();
+    (name, unit, if field.is_vector() { FieldKind::Vector } else { FieldKind::Scalar })
 }
 
 /// The six Reynolds stress fields of the Reynolds stress models, as the finite-volume solver
@@ -1034,14 +1047,7 @@ fn scale_resolving_fields(p: &fluidcraft_case::setup::Continuum) -> Vec<(&'stati
         _ => vec![],
     };
     if p.time == Time::Transient && sr.statistics_on(p.turbulence.is_scale_resolving()) {
-        v.extend([
-            ("Mean velocity", "m/s", FieldKind::Vector),
-            ("Mean pressure", "Pa", s),
-            ("Velocity RMS", "m/s", FieldKind::Vector),
-            ("Reynolds shear stresses (u'v', u'w', v'w')", "m²/s²", FieldKind::Vector),
-            ("Resolved turbulent kinetic energy", "m²/s²", s),
-            ("Pressure RMS", "Pa", s),
-        ]);
+        v.extend(OverTime::ALL.map(over_time));
     }
     v
 }
@@ -1214,8 +1220,13 @@ mod tests {
 
     #[test]
     fn scenes_can_pick_the_turbulence_fields_before_a_finite_volume_run() {
+        use fluidcraft_case::setup::{ScaleResolving, Statistics};
         let mut case = Case::default();
+        // (the lattice has the flow with its mean over time, or the flow alone)
+        assert_eq!(names(&case)[..4], ["Velocity", "Pressure", "Mean velocity", "Mean pressure"]);
+        case.setup.physics.0[0].scale_resolving = Some(ScaleResolving { statistics: Statistics::Off, ..Default::default() });
         assert_eq!(names(&case), ["Velocity", "Pressure"]);
+        case.setup.physics.0[0].scale_resolving = None;
         case.apply(Edit::SetSolver { method: SolverMethod::FvRans { time: TimeScheme::Steady, turbulence: RansModel::KOmegaSst } }).unwrap();
         let v = names(&case);
         for f in ["Velocity", "Pressure", "Turbulent kinetic energy", "Specific dissipation rate", "Turbulent viscosity ratio", "Wall y+"] {

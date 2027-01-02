@@ -43,6 +43,9 @@ pub struct Facts {
     /// heavy, or by a fan. There is no wake then that needs room, and no wind that a body could block.
     #[serde(default)]
     pub still_air: bool,
+    /// A run on the lattice that starts the mean of the flow over time when you say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lattice_mean: Option<LatticeMean>,
     /// The sea of a lifeboat drop or ship case, with its mesh plan.
     pub sea: Option<SeaFacts>,
     /// The first inlet's turbulence.
@@ -235,6 +238,18 @@ pub struct ScaleResolvingFacts {
     /// Cell Courant numbers at the end of the latest run where the eddies are resolved (every
     /// cell of an LES, the LES region of a DES).
     pub courant: Option<CourantFacts>,
+}
+
+/// From when on a run on the lattice keeps the mean of the flow over time, where you say so, and when its stopping criteria end it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct LatticeMean {
+    /// Physics name (tree node `physics/<name>`).
+    pub physics: String,
+    /// s
+    pub start: f64,
+    /// s
+    pub end: f64,
 }
 
 /// Cell Courant numbers (Δt times the flow through a cell's faces over twice its volume).

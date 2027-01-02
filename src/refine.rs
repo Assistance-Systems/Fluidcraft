@@ -1340,6 +1340,7 @@ impl Refined {
         self.torque = t.map(|v| v / n.max(1) as f64);
         self.surf = self.surf_acc.iter().map(|r| r.map(|v| v / n.max(1) as f64)).collect();
         self.time += 1;
+        self.look();
     }
 
     /// Velocity and density at a point from the finest level that contains it.
