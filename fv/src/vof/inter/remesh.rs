@@ -49,7 +49,7 @@ impl TwoPhase {
         let before = self.face_flux(&uc);
         let previous = self.previous.take();
         let before_previous = previous.as_ref().map(|p| self.face_flux(&p.u));
-        self.m = m;
+        self.m = m.keep_straight();
         let ni = self.m.n_internal();
         let sf = self.m.mesh.face_areas();
         for &(f, v) in walls {
@@ -115,7 +115,7 @@ impl TwoPhase {
         assert_eq!(m.n_cells(), self.m.n_cells(), "the new mesh must have the same cells");
         assert_eq!(m.mesh.patches().len(), self.m.mesh.patches().len(), "the new mesh must have the same patches");
         let nf = m.mesh.n_faces();
-        self.m = m;
+        self.m = m.keep_straight();
         self.flux = vec![0.0; nf];
         self.mesh_flux = vec![0.0; nf];
         self.previous = None;

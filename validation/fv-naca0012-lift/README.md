@@ -31,14 +31,15 @@ at 15°.
   more than 0.002 over 500 iterations, and after 6000 iterations at the latest. The values are the mean over the last quarter.
 
 ## Results
-The code of the version after 0.14.0, run on 26 December 2026, each angle on four threads of a processor.
+The code of the version after 0.14.0, on a processor. The angles up to 10.12° were run on 1 January 2027 on GitHub's machines. The
+others are of 26 December 2026, before the last corrections of the solver, which gave 10.12° 5 % more drag and 0.5 % more lift.
 
 | Angle | Lift | Measured | Difference | Drag | Measured | Difference |
 |---|---|---|---|---|---|---|
-| 0° | 0.000 | 0.000 | +0.000 | 0.0085 | 0.0081 | +5.1 % |
-| 4.04° | 0.443 | 0.432 | +2.6 % | 0.0091 | 0.0082 | +11 % |
-| 8.30° | 0.891 | 0.887 | +0.4 % | 0.0118 | 0.0105 | +12 % |
-| 10.12° | 1.071 | 1.071 | +0.0 % | 0.0140 | 0.0120 | +17 % |
+| 0° | 0.000 | 0.000 | +0.000 | 0.0086 | 0.0081 | +6.7 % |
+| 4.04° | 0.446 | 0.432 | +3.3 % | 0.0094 | 0.0082 | +14 % |
+| 8.30° | 0.897 | 0.887 | +1.1 % | 0.0124 | 0.0105 | +18 % |
+| 10.12° | 1.077 | 1.071 | +0.6 % | 0.0147 | 0.0120 | +22 % |
 | 12.12° | 1.251 | 1.261 | −0.7 % | 0.0173 | 0.0133 | +30 % |
 | 14.22° | 1.413 | 1.437 | −1.6 % | 0.0226 | 0.0163 | +39 % |
 | 15.26° | 1.480 | 1.513 | −2.2 % | 0.0267 | 0.0190 | +40 % |
@@ -46,7 +47,7 @@ The code of the version after 0.14.0, run on 26 December 2026, each angle on fou
 
 ![Lift and drag, computed and measured](../../results/bodies-in-the-wind/naca0012.png)
 
-**The lift is within 3 % up to 15°.** At 10.12° it is 1.071, and NASA's codes have 1.077 to 1.084 at 10° with the same model.
+**The lift is within 3 % up to 15°.** At 10.12° it is 1.077, and NASA's codes have 1.077 to 1.084 at 10° with the same model.
 
 **The section no longer stalls at 12°.** Version 0.13.0 let the flow go there, five degrees too early, and did not settle. Its
 points lay 0.4 to 0.9 % of the chord apart at the nose, which has a radius of 1.6 %, so the wall turned 30° at the very tip, and
@@ -54,11 +55,18 @@ the friction turned round just behind it first. The same 240 points now lie 0.14
 either, and nor had the measured one at 17.13°. That run was stopped after 6000 iterations with the lift still creeping up, so its
 row is not quite at rest.
 
-**The drag is too high at every angle**, and more so the higher the angle: by 5 % at 0°, 11 % at 4.04°, 30 % at 12.12° and 40 % at
+**The drag is too high at every angle**, and more so the higher the angle: by 7 % at 0°, 14 % at 4.04°, 22 % at 10.12° and 40 % at
 15.26°. The model has a part in that. NASA's codes have 0.0219 to 0.0228 with it at 15°, 20 to 25 % more than was measured. The
 friction is not the cause of the rest: at 0° it is 4 % over that of another program on a mesh of NASA's ([tutorial
-2](../../docs/tutorials/02-wing-section-2d.md)). It is the drag of the pressure, a small difference between large forces. Three
-things were tried:
+2](../../docs/tutorials/02-wing-section-2d.md)). It is the drag of the pressure, a small difference between large forces.
+
+A part of it is how the pressure pushes the air from cell to cell. It pushes through the faces between the cells now, so that one
+cell loses what the next one gains, and the pressure on a face lies on the straight line between the values of the two cells.
+Round the nose, where the pressure bends most, that makes the suction 2 to 3 % too weak on coarse cells, and the drag larger.
+Version 0.14.0 took the slopes of the pressure in the cells. Round a nose they are off the other way, which gave 10.12° a drag of
+0.0140, but with them the air got momentum from nowhere, and runs on other meshes were lost by it.
+
+Three things were tried on 26 December 2026, each against the run with the mesh above and the solver of that day:
 
 | Angle | What was changed | Cells | Lift | Drag | Difference | Before |
 |---|---|---|---|---|---|---|
@@ -79,7 +87,7 @@ within 0.005 and the drag within 0.003, and at 8.30° and 10.12° the lift withi
 angles beyond.
 
 ## Known limitations
-* The drag is 5 % to 52 % too high, and more points around the section do not mend it. A circle further out takes off a third of
+* The drag is 7 % to 52 % too high, and more points around the section do not mend it. A circle further out takes off a third of
   it at 10.12° (`radius_chords` in the command `mesh.airfoil`; the window *NACA airfoil* has no field for it).
 * A 2D run cannot say how a wing stalls: the flow that lets go is three-dimensional.
 * One section, one Reynolds number, one turbulence model. The distribution of the pressure has not been compared.

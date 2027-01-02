@@ -1842,6 +1842,22 @@ mod tests {
         assert_eq!(c.tunnel_faces().kinds[2][0], Face::Wall, "a smooth ground is what it says");
     }
 
+    /// With no inlet, what comes into the tunnel comes through its open sides: as warm as the surroundings when the run starts in the lattice solver.
+    /// In a finite-volume run it is as warm as the fluid inside beside it, and the case asks for a temperature.
+    #[test]
+    fn the_case_does_not_ask_how_warm_the_air_around_the_lattice_is() {
+        let mut c = Case::default();
+        c.sync_setup();
+        let energy = serde_json::from_value(serde_json::json!({"initial_temperature": 288.15})).unwrap();
+        c.setup.apply(SetupEdit::SetEnergy { physics: "Fluid".into(), energy: Some(energy) }).unwrap();
+        let open = SetupEdit::SetBoundary { region: "Tunnel".into(), name: "Inlet".into(), kind: Some(BoundaryKind::Outlet { pressure: 0.0 }), surfaces: None, damping: None };
+        c.setup.apply(open).unwrap();
+        let asks = |c: &Case| c.issues().iter().filter(|i| i.rule == "boundary.opening_temperature").count();
+        assert_eq!(asks(&c), 0);
+        c.apply(Edit::SetSolver { method: crate::case::SolverMethod::FvRans { time: crate::case::TimeScheme::Transient, turbulence: crate::case::RansModel::KOmegaSst } }).unwrap();
+        assert_eq!(asks(&c), 2);
+    }
+
     /// The lattice solver's outer faces are the wind tunnel's boundaries, whatever you made
     /// of them: renamed, retyped, split.
     #[test]

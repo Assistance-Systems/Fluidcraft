@@ -329,10 +329,10 @@ impl Run<'_> {
         .rule("boundary.turbulence_left_out"));
     }
 
-    /// What an inlet has beside its speed and direction, and the direction of a total-pressure inlet.
+    /// What an inlet has beside its speed and direction, and the direction of a total-pressure inlet of a gas.
     fn inlet(&self, b: &Boundary, v: &mut Vec<Issue>) {
-        if let (Runner::OneFluid | Runner::DensityBased, BoundaryKind::TotalPressureInlet { direction: Some(d), total_pressure, temperature }) = (self.runner, &b.kind) {
-            // (straight into the box through one of its sides is what the solvers do)
+        if let (Runner::DensityBased, BoundaryKind::TotalPressureInlet { direction: Some(d), total_pressure, temperature }) = (self.runner, &b.kind) {
+            // (straight into the box through one of its sides is what the solver does)
             let straight = |s: &String| matches!((unit(*d), inward_normal(s)), (Some(e), Some(n)) if e.iter().zip(n).map(|(a, b)| a * b).sum::<f64>() > 1.0 - 1e-6);
             if !b.surfaces.is_empty() && b.surfaces.iter().all(straight) {
                 return;
@@ -720,10 +720,9 @@ impl Run<'_> {
         if c.gravity.is_none() || !one_fluid || c.equation_of_state != EquationOfState::ConstantDensity {
             return;
         }
-        let lighter = c.energy.as_ref().is_some_and(|e| e.buoyancy) || !c.density.is_constant() || c.species.is_some() || c.scalars.iter().any(|s| s.expansion.is_some_and(|b| b != 0.0));
         let falls = c.particles.is_some() || c.film.is_some() || c.mixture.is_some() || !c.fires.is_empty() || self.setup.bodies.iter().any(|b| matches!(b.motion, BodyMotion::Free { .. }));
         let direction_only = c.ventilation.is_some() || c.solar.is_some() || self.r.boundaries.iter().any(|b| b.wind.is_some());
-        if lighter || falls || direction_only {
+        if self.setup.weight_varies(c) || falls || direction_only {
             return;
         }
         v.push(
@@ -906,8 +905,18 @@ mod tests {
             (&[Gas], "boundary.type_not_run", Error, vec![kind("Inlet", json!({"type": "free_stream", "mach": 0.4, "direction": [1.0, 0.0, 0.0], "temperature": 288.0}))]),
             (&[FreeSurface, TwoFluid, Gas], "boundary.type_not_run", Error, vec![kind("Outlet", json!({"type": "outflow"}))]),
             (&[OneFluid, Gas, TwoFluid, DensityBased], "boundary.type_not_run", Error, vec![kind("Outlet", json!({"type": "calm_sea", "level": 0.0}))]),
-            (&[OneFluid, DensityBased], "boundary.direction_left_out", Warning, vec![kind("Inlet", json!({"type": "total_pressure_inlet", "total_pressure": 50.0, "direction": [1.0, 1.0, 0.0]}))]),
-            (&[DensityBased], "boundary.outflow_split_left_out", Warning, vec![kind("Outlet", json!({"type": "outflow", "split": 0.4})), kind("Tunnel sides", json!({"type": "outflow", "split": 0.6}))]),
+            (
+                &[DensityBased],
+                "boundary.direction_left_out",
+                Warning,
+                vec![kind("Inlet", json!({"type": "total_pressure_inlet", "total_pressure": 50.0, "direction": [1.0, 1.0, 0.0]}))],
+            ),
+            (
+                &[DensityBased],
+                "boundary.outflow_split_left_out",
+                Warning,
+                vec![kind("Outlet", json!({"type": "outflow", "split": 0.4})), kind("Tunnel sides", json!({"type": "outflow", "split": 0.6}))],
+            ),
             (&[Lattice], "boundary.outlet_pressure_left_out", Warning, vec![kind("Outlet", json!({"type": "outlet", "pressure": 40.0}))]),
             (&[FreeSurface, TwoFluid, DensityBased], "boundary.backflow_left_out", Warning, vec![("boundary.backflow", on("Outlet", json!({"backflow": "prevent"})))]),
             (&[FreeSurface, TwoFluid, DensityBased], "boundary.target_mass_flow_left_out", Warning, vec![outlets, ("boundary.target_mass_flow", on("Outlet", json!({"target_mass_flow": 2.0})))]),

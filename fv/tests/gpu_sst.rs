@@ -10,6 +10,8 @@
 mod common;
 #[path = "common/crushed.rs"]
 mod crushed;
+#[path = "common/draught.rs"]
+mod draught;
 
 use common::backstep;
 use common::{tmr_freestream, tmr_mesh, NU};
@@ -18,7 +20,7 @@ use fluidcraft_fv::simple::{FlowBc, Residuals, Settings, Simple};
 use fluidcraft_fv::solve::{self, AmgSettings, Controls, SymSolver};
 use fluidcraft_fv::turbulence::{self, Inflow, Model, WallTreatment};
 use fluidcraft_fv::{FvMesh, LduMatrix};
-use fluidcraft_mesh::block::BlockMesh;
+use fluidcraft_mesh::block::{BlockMesh, CellShape};
 use fluidcraft_mesh::PatchKind;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -153,6 +155,9 @@ struct Tol {
     /// Residuals: relative to the CPU's, plus an absolute floor.
     res: f64,
     floor: f64,
+    /// The pressure's residual in the first four iterations. (In a stream that is still uniform the mass balance of a thin cell is less than the last
+    /// digit of a 32-bit velocity: see gpu_ke.rs. The processor from the device's own state has it 2.2 % lower in the second.)
+    p_first: f64,
     /// U, p and the flux.
     fields: f64,
     /// k, ω and ν_t: a boundary layer mesh of 10⁴ cell aspect ratio, ω of 10⁶ in the wall cells and 10² outside
@@ -161,13 +166,16 @@ struct Tol {
     /// The same in the first iteration: ω starts from its uniform free-stream value, the wall cells take 10³ to
     /// 10⁶ and the first solve is the worst scaled (32-bit: two digits).
     turb_first: f64,
+    /// ν_t is the ratio of two fields that differ by many decades, and where ω is small, which its largest value does not weigh, it is less
+    /// exact than they are: 1.8e-8 in a box with crushed layers, k and ω 2e-12.
+    nut: f64,
 }
 
 fn tol(p: Precision) -> Tol {
     match p {
-        Precision::F64 => Tol { res: 1e-8, floor: 1e-11, fields: 1e-8, turb: 1e-8, turb_first: 1e-8 },
+        Precision::F64 => Tol { res: 1e-8, floor: 1e-11, p_first: 1e-8, fields: 1e-8, turb: 1e-8, turb_first: 1e-8, nut: 1e-7 },
         // fields 2e-3: the V-cycle pressure solves of the latency work stop at slightly different residuals than the CPU's W cycle in 32-bit numbers (the f64 rows above are the exact check)
-        Precision::F32 => Tol { res: 2e-2, floor: 5e-5, fields: 2e-3, turb: 3e-3, turb_first: 3e-2 },
+        Precision::F32 => Tol { res: 2e-2, floor: 5e-5, p_first: 5e-2, fields: 2e-3, turb: 3e-3, turb_first: 3e-2, nut: 3e-3 },
     }
 }
 
@@ -190,6 +198,11 @@ fn compare_grid(name: &str, ctx: &Arc<GpuContext>, make: &dyn Fn() -> Simple, p:
     let mut worst_res = 0.0f64;
     let (mut first, mut last) = (None, None);
     for it in 0..n {
+        // (32-bit numbers: each iteration goes from the state that the device had before it, on both. What the last digits grow to over many of them,
+        // where a law switches or a cell is hundreds of times as long as high, is the case's own; in 64-bit numbers all of them are compared)
+        if p == Precision::F32 && it > 0 {
+            g.to_host(&mut s).unwrap();
+        }
         let rc = cpu_iterate(&mut s);
         let rg = g.iterate();
         first.get_or_insert(rc);
@@ -204,14 +217,15 @@ fn compare_grid(name: &str, ctx: &Arc<GpuContext>, make: &dyn Fn() -> Simple, p:
         let pairs = [(rc.u[0], rg.u[0]), (rc.p, rg.p), (rc.continuity, rg.continuity), (rc.turbulence[0], rg.turbulence[0]), (rc.turbulence[1], rg.turbulence[1]), (rc.u[1], rg.u[1])];
         for (k, (c, dv)) in pairs.iter().enumerate() {
             worst_res = worst_res.max((c - dv).abs() / (c.abs() + t.floor / t.res));
+            let res = if k == 1 && it < 4 { t.p_first } else { t.res };
             assert!(
-                (c - dv).abs() <= t.res * c.abs() + t.floor,
+                (c - dv).abs() <= res * c.abs() + t.floor,
                 "{name} {p:?} iteration {it}: residual {k} (u, p, continuity, k, omega, v): CPU {c:e}, device {dv:e} (all: {rc:?} / {rg:?})"
             );
         }
         let tt = if it == 0 { t.turb_first } else { t.turb };
         assert!(
-            d.u < t.fields && d.p < t.fields && d.flux < t.fields && d.k < tt && d.omega < tt && d.nut < tt,
+            d.u < t.fields && d.p < t.fields && d.flux < t.fields && d.k < tt && d.omega < tt && d.nut < tt.max(t.nut),
             "{name} {p:?} iteration {it}: fields differ: u {:e}, p {:e}, flux {:e}, k {:e}, omega {:e}, nut {:e}",
             d.u,
             d.p,
@@ -311,6 +325,12 @@ fn box_with_a_crushed_stack(layer: f64) -> Simple {
     let mut s = Simple::new(m, &bcs, Settings { nu: 1e-4, alpha_u: 0.7, alpha_p: 0.3, ..Default::default() }).unwrap();
     s.set_velocity(|_| [0.5, 0.0, 0.0]);
     s.enable_turbulence(Model::KOmegaSst, WallTreatment::AllYPlus, Inflow::from_intensity(1.0, 0.05, 10.0, 1e-4), &[]).unwrap();
+    s
+}
+
+fn draught_with(treatment: WallTreatment, settings: Settings) -> Simple {
+    let mut s = draught::duct(CellShape::Tet, 0.5, settings);
+    s.enable_turbulence(Model::KOmegaSst, treatment, Inflow::from_intensity(1.0, 0.05, 10.0, 1e-4), &[]).unwrap();
     s
 }
 
@@ -521,6 +541,19 @@ fn a_wind_over_a_ridge_with_crushed_layers_is_the_cpus() {
 
 /// A device solver made from a case that has been iterated on the CPU (the turbulence fields, the wall state
 /// and the viscosity of the faces come from the host's state, not from the initial one).
+/// Turbulence that comes back in through an opening is like that of the cell it comes into, and the walls that the cells lean over
+/// count by how well the other cells foretell them.
+#[test]
+fn a_draught_through_a_duct_of_leaning_cells_iterates_like_the_cpu() {
+    let Some(ctx) = device() else { return };
+    let settings = Settings { nu: 1e-4, alpha_u: 0.6, alpha_p: 0.7, ..Default::default() };
+    for p in precisions(&ctx) {
+        for treatment in [WallTreatment::AllYPlus, WallTreatment::LowYPlus] {
+            compare(&format!("draught, {treatment:?}"), &ctx, &|| draught_with(treatment, settings), p, 12);
+        }
+    }
+}
+
 #[test]
 fn a_case_iterated_on_the_cpu_continues_on_the_device() {
     let Some(ctx) = device() else { return };
@@ -581,11 +614,8 @@ fn grids_of_workgroups_give_the_same_answers() {
 #[test]
 fn the_backward_facing_step_iterates_like_the_cpu() {
     let Some(ctx) = device() else { return };
-    // 32-bit numbers: the first iterations only. The start of the step's flow is a violent transient (the
-    // residuals fall by a decade or two over the first twenty iterations) that takes 32-bit round-off of 1e-7
-    // to 1e-2 in the velocity by the twelfth, as it would take any change of arithmetic.
     for p in precisions(&ctx) {
-        compare("backward-facing step, all y+", &ctx, &|| backstep_small(WallTreatment::AllYPlus), p, if p == Precision::F64 { 15 } else { 5 });
+        compare("backward-facing step, all y+", &ctx, &|| backstep_small(WallTreatment::AllYPlus), p, 15);
     }
 }
 

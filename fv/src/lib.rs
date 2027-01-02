@@ -144,8 +144,35 @@ pub struct FvMesh {
     crushed: std::sync::OnceLock<Crushed>,
     /// The cells that overreach (see [`FvMesh::overreaching`]).
     overreaching: std::sync::OnceLock<Option<Vec<bool>>>,
+    /// How much of its slopes each of them keeps (see [`FvMesh::kept_slopes`]).
+    kept_slopes: std::sync::OnceLock<Option<Vec<f64>>>,
+    /// The cells that send on little of their own value (see [`FvMesh::giving_way`]).
+    giving_way: std::sync::OnceLock<Option<Vec<bool>>>,
+    /// What each patch is to the fluid, none before a solver has told it (see [`FvMesh::tell_sides`]).
+    sides: Vec<grad::walls::Side>,
+    /// How much of its slope along an opening a cell's value takes out through each boundary face (see [`FvMesh::kept_along_openings`]).
+    kept_along_openings: std::sync::OnceLock<Option<Vec<f64>>>,
+    /// The cells with few sides beside a mirror (see [`FvMesh::beside_mirrors`]).
+    beside_mirrors: std::sync::OnceLock<Option<Vec<bool>>>,
+    /// The thin cells of layers that bend (see `grad::layers`).
+    bent_layers: std::sync::OnceLock<Option<grad::layers::BentLayers>>,
+    /// Whether they count as any other cell (see [`FvMesh::keep_straight`]).
+    straight: bool,
+    /// Which shape of which mesh this is: no other mesh has the number, nor has this one when its points have moved. What is made from the geometry and kept
+    /// outside the mesh holds on to it, to see when it has to be made again.
+    pub(crate) shape: u64,
+    /// The thin boxes and what counts as one (see [`FvMesh::thin_boxes`]).
+    thin_boxes: std::sync::OnceLock<Option<Vec<bool>>>,
+    /// The faces that are not flat (see [`FvMesh::warped_faces`]).
+    warped: std::sync::OnceLock<Option<grad::warped::WarpedFaces>>,
+    /// Whether there are cells with fewer than six faces (see [`FvMesh::has_few_sided_cells`]).
+    few_sided: std::sync::OnceLock<bool>,
     /// Per cell how badly its pressure gradient answers its divergence (see [`FvMesh::mismatch`]).
     mismatch: std::sync::OnceLock<Vec<f64>>,
+    /// The size of every cell (see [`FvMesh::cell_sizes`]).
+    sizes: std::sync::OnceLock<Vec<f64>>,
+    /// The connected part of the mesh that every cell is in (see [`FvMesh::parts`]; the topology only).
+    parts: std::sync::OnceLock<Vec<usize>>,
     /// The factored least-squares gradient matrices (see `grad::least_squares`).
     pub(crate) lsq: std::sync::Mutex<grad::LsqCache>,
     /// Per face the geometry of a diffusive flux (see `ops::diffusion_geometry`).
@@ -231,6 +258,7 @@ impl Crushed {
     /// until the boundary; one that turns, or comes out in a thicker cell, was not in a stack.
     fn of(m: &FvMesh) -> Crushed {
         let (own, nb, sf, ni) = (m.mesh.owner(), m.mesh.neighbour(), m.mesh.face_areas(), m.n_internal());
+        let volumes = m.mesh.cell_volumes();
         let mut found = std::collections::BTreeMap::new();
         for &top in &m.lopsided {
             let mut cell = if m.weight[top] > 0.5 { own[top] } else { nb[top] };
@@ -253,9 +281,11 @@ impl Crushed {
                     found.extend(stack.iter().map(|&(cell, above, below_it)| (cell, CrushedCell { cell, under: below - ni, above, below: below_it })));
                     break;
                 }
-                // the next cell, and its share of the way between the two centres
-                let (next, share) = if own[below] == cell { (nb[below], m.weight[below]) } else { (own[below], 1.0 - m.weight[below]) };
-                if share > 2.0 / 3.0 || stack.iter().any(|&(c, ..)| c == next) {
+                // The next cell. How thick it is beside this one the volumes say, over the same face. The way between the centres does not: where the wall
+                // is steep on one side of a cell, the layers end against it as wedges, and the centres of one 0.4 μm thick are up to a micrometre off each
+                // other along the wall. Such a stack on a propeller's blade was not taken for one, and the water beside it was lost.
+                let next = if own[below] == cell { nb[below] } else { own[below] };
+                if volumes[next] > 2.0 * volumes[cell] || stack.iter().any(|&(c, ..)| c == next) {
                     break;
                 }
                 (cell, above) = (next, below);
@@ -309,8 +339,15 @@ fn over_face(s: V3, d: V3) -> bool {
     tangential <= 0.25 * ss.sqrt()
 }
 
+/// A number that no mesh has had ([`FvMesh::shape`]).
+fn another_shape() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
 impl FvMesh {
-    pub fn new(mesh: PolyMesh) -> FvMesh {
+    pub fn new(mut mesh: PolyMesh) -> FvMesh {
+        mesh.hold_face_centres();
         let (weight, delta) = geometry(&mesh);
         let ni = mesh.n_internal_faces();
         let mut face_patch = vec![0; mesh.n_faces() - ni];
@@ -332,7 +369,20 @@ impl FvMesh {
             lopsided,
             crushed: Default::default(),
             overreaching: Default::default(),
+            kept_slopes: Default::default(),
+            giving_way: Default::default(),
+            sides: vec![],
+            kept_along_openings: Default::default(),
+            beside_mirrors: Default::default(),
+            bent_layers: Default::default(),
+            straight: false,
+            shape: another_shape(),
+            thin_boxes: Default::default(),
+            warped: Default::default(),
+            few_sided: Default::default(),
             mismatch: Default::default(),
+            sizes: Default::default(),
+            parts: Default::default(),
             lsq: Default::default(),
             diffusion: Default::default(),
             neighbours: Default::default(),
@@ -359,7 +409,20 @@ impl FvMesh {
             lopsided: vec![],
             crushed: Default::default(),
             overreaching: Default::default(),
+            kept_slopes: Default::default(),
+            giving_way: Default::default(),
+            sides: vec![],
+            kept_along_openings: Default::default(),
+            beside_mirrors: Default::default(),
+            bent_layers: Default::default(),
+            straight: false,
+            shape: another_shape(),
+            thin_boxes: Default::default(),
+            warped: Default::default(),
+            few_sided: Default::default(),
             mismatch: Default::default(),
+            sizes: Default::default(),
+            parts: Default::default(),
             lsq: Default::default(),
             diffusion: Default::default(),
             neighbours: Default::default(),
@@ -371,6 +434,7 @@ impl FvMesh {
     /// solve use [`simple::Simple::move_mesh`], which also books the swept volumes.
     pub fn set_points(&mut self, points: Vec<V3>) {
         self.mesh.set_points(points);
+        self.mesh.hold_face_centres();
         let (weight, delta) = geometry(&self.mesh);
         self.lopsided = lopsided_faces(&weight);
         self.weight = weight;
@@ -381,7 +445,16 @@ impl FvMesh {
         self.diffusion = Default::default();
         self.crushed = Default::default();
         self.overreaching = Default::default();
+        self.kept_slopes = Default::default();
+        self.giving_way = Default::default();
+        self.kept_along_openings = Default::default();
+        self.beside_mirrors = Default::default();
+        self.bent_layers = Default::default();
+        self.thin_boxes = Default::default();
+        self.warped = Default::default();
         self.mismatch = Default::default();
+        self.sizes = Default::default();
+        self.shape = another_shape();
     }
 
     /// The stacks of layers crushed against a boundary, kept for the life of the geometry: none on
@@ -390,18 +463,122 @@ impl FvMesh {
         self.crushed.get_or_init(|| Crushed::of(self))
     }
 
-    /// The cells where a neighbour's value would count more than once over in the value that the cell's
+    /// The cells where a neighbour's value would count for too much in the value that the cell's
     /// least-squares gradient takes to one of its faces, or the cell's own hardly at all (see
     /// `grad::overreaching_cells`), `None` on a mesh without any. Convection that carries a cell's value on
-    /// with its gradient limits it there.
+    /// with its gradient limits it there, but in the thin cells of layers that bend, which have slopes of their own (`grad::layers`).
     ///
     /// They are cells of thin wall layers where the wall bends or the layers get thicker or end: the
     /// centre of the cell beside, or the face to it, lies out of the cell's plane by more than
-    /// the cell is thick, so the steep change across the layers is taken along with it. On the default mesh
+    /// the cell is thick, so the steep change across the layers is taken along with it. Triangles, tetrahedra and uneven boxes
+    /// many times as long as high are among them too. On the default mesh
     /// a neighbour counts up to 3.4 times over at a cube, 5 times at a wing and 2600 times at a car, and
     /// each lost a laminar run in time in its first step.
     pub fn overreaching(&self) -> Option<&[bool]> {
         self.overreaching.get_or_init(|| grad::overreaching_cells(self)).as_deref()
+    }
+
+    /// Tell the mesh what its patches are to the fluid, one of `sides` for each. Two rules for cells with few sides hang on it
+    /// ([`FvMesh::kept_along_openings`], [`FvMesh::beside_mirrors`]), and neither holds on a mesh that has not been told.
+    pub(crate) fn tell_sides(&mut self, sides: Vec<grad::walls::Side>) {
+        self.sides = sides;
+        self.kept_along_openings = Default::default();
+        self.beside_mirrors = Default::default();
+    }
+
+    /// What its patches are to the fluid ([`FvMesh::tell_sides`]).
+    pub(crate) fn sides(&self) -> &[grad::walls::Side] {
+        &self.sides
+    }
+
+    /// How much of its slope along an opening a cell's value takes with it out through each boundary face, 1 on all but those of cells that would send
+    /// out little of their own (`grad::openings`). `None` on a mesh without any.
+    pub(crate) fn kept_along_openings(&self) -> Option<&[f64]> {
+        self.kept_along_openings.get_or_init(|| grad::openings::kept_along(self, &self.sides)).as_deref()
+    }
+
+    /// The cells with fewer than six faces that have one on a side that lets nothing through and holds nothing back, a mirror. What an iteration keeps of the
+    /// latest velocity goes from there to the faces as the rest of HbyA does (`simple::parts`). `None` on a mesh without any.
+    pub(crate) fn beside_mirrors(&self) -> Option<&[bool]> {
+        self.beside_mirrors.get_or_init(|| simple::parts::beside_mirrors(self, &self.sides)).as_deref()
+    }
+
+    /// How much of its slopes every cell keeps where they take its velocity to the faces that the fluid crosses, 1 in all but those that overreach
+    /// beside a much thinner cell (`grad::kept_slopes`). `None` on a mesh without any.
+    pub(crate) fn kept_slopes(&self) -> Option<&[f64]> {
+        self.kept_slopes.get_or_init(|| grad::kept_slopes(self)).as_deref()
+    }
+
+    /// The cells that send on less of their own value to one of their faces than of their neighbours' (`grad::giving_way`), `None` on a mesh
+    /// without any. The slopes that take the pressure to the middle of their faces are held there.
+    pub(crate) fn giving_way(&self) -> Option<&[bool]> {
+        self.giving_way.get_or_init(|| grad::giving_way(self)).as_deref()
+    }
+
+    /// The thin cells of layers that bend, `None` on a mesh without any. Convection has slopes of its own for them (`grad::layers`).
+    pub(crate) fn bent_layers(&self) -> Option<&grad::layers::BentLayers> {
+        self.bent_layers.get_or_init(|| grad::layers::BentLayers::find(self).filter(|_| !self.straight)).as_ref()
+    }
+
+    /// This mesh without slopes and ways of their own in layers that bend ([`FvMesh::bent_layers`]): in their thin cells convection takes the same as in all
+    /// others, held where they overreach. The free-surface solver has it so. In its first steps the water in thin layers on a steep wall goes several times
+    /// as fast as the stream, 4.9 m/s down a ridge in one of 1 m/s. With the slopes along the layers, which nothing holds, it went on to 7.3 m/s, and with these
+    /// it slows down.
+    pub(crate) fn keep_straight(mut self) -> FvMesh {
+        self.straight = true;
+        self.bent_layers = Default::default();
+        self.kept_slopes = Default::default();
+        self
+    }
+
+    /// The owner's share of the way between the two centres beside the inner face `f`. By these shares the two cells count in the velocity that goes
+    /// through the face, and not by the [`FvMesh::weight`] of their values there (`simple/coefficient.rs`).
+    pub(crate) fn share_of_way(&self, f: usize) -> f64 {
+        1.0 - self.weight[f]
+    }
+
+    /// The thin cells with six faces or more, the thin prisms on a triangle that have a side that leans, and the thin wedges that meet in an axis, `None` on a mesh without
+    /// any. The pressure pushes the fluid in them by its slope, and in the others through their faces (`grad::through_faces`).
+    pub(crate) fn thin_boxes(&self) -> Option<&[bool]> {
+        self.thin_boxes.get_or_init(|| grad::layers::thin_boxes(self)).as_deref()
+    }
+
+    /// The faces that are not flat, `None` on a mesh without any. An even slope of the pressure pushes aside through them (`grad::warped`).
+    pub(crate) fn warped_faces(&self) -> Option<&grad::warped::WarpedFaces> {
+        self.warped.get_or_init(|| grad::warped::WarpedFaces::find(self)).as_ref()
+    }
+
+    /// Whether some cells have fewer than six faces: tetrahedra, prisms, pyramids and the triangles of a 2D mesh. The velocity without
+    /// the pressure's push goes to their faces by its parts (`simple::parts`).
+    pub(crate) fn has_few_sided_cells(&self) -> bool {
+        *self.few_sided.get_or_init(|| (0..self.n_cells()).any(|c| self.mesh.cell_faces(c).len() < 6))
+    }
+
+    /// Whether HbyA goes from the cell `c` to its face `f` by its parts (`simple::parts`): in cells with fewer than six faces, and through the sides of the
+    /// thin cells in a layer that bends.
+    pub(crate) fn goes_by_parts(&self, f: usize, c: usize) -> bool {
+        self.mesh.cell_faces(c).len() < 6 || self.bent_layers().is_some_and(|l| l.has_side(self, f, c))
+    }
+
+    /// Whether cell `c` is a thin cell of a layer that bends (`grad::layers`).
+    pub fn in_bent_layer(&self, c: usize) -> bool {
+        self.bent_layers().is_some_and(|l| l.holds(c))
+    }
+
+    /// The way that convection takes the slope of cell `c` along (`grad::for_convection`), where `v` is the straight way from the centre
+    /// of the cell to its inner face `f` or to the centre behind it: `v`, but along the layer only through a side of a thin cell in a
+    /// layer that bends.
+    #[inline]
+    pub fn way(&self, f: usize, c: usize, v: V3) -> V3 {
+        match self.bent_layers() {
+            Some(l) => l.way(self, f, c, v),
+            None => v,
+        }
+    }
+
+    /// The sharp edges of the walls under the thin cells of layers that bend (`grad::edges`), `None` on a mesh without any.
+    pub(crate) fn edges(&self) -> Option<&grad::edges::Edges> {
+        self.bent_layers().and_then(|l| l.edges())
     }
 
     /// How badly the pressure gradient of every cell answers its divergence (`grad::mismatch`): 0 on an even, straight mesh, up to

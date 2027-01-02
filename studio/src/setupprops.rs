@@ -3217,16 +3217,20 @@ impl Panel<'_> {
         let s = self.s;
         let Some(c) = s.regions.by_name(region).and_then(|r| s.physics.by_name(&r.physics)) else { return };
         let wall = matches!(b.kind, BoundaryKind::Wall { .. });
-        let inlet = matches!(b.kind, BoundaryKind::Inlet { .. });
+        let inlet = b.kind.lets_flow_in();
+        let outlet = matches!(b.kind, BoundaryKind::Outlet { .. } | BoundaryKind::Outflow { .. });
         if let Some(e) = &c.energy {
             let default = if inlet {
                 format!("Default: {} °C (the starting temperature)", sig6(e.initial_temperature - 273.15))
             } else if wall {
                 "Default: adiabatic".to_string()
+            } else if outlet {
+                "Default: what comes back in is as warm as the fluid inside".to_string()
             } else {
                 "Default: heat passes through".to_string()
             };
-            let mut opts = vec![("default".to_string(), default, None), ("temperature".to_string(), "Temperature".to_string(), None)];
+            let temperature = if outlet { "Temperature of what comes back in" } else { "Temperature" };
+            let mut opts = vec![("default".to_string(), default, None), ("temperature".to_string(), temperature.to_string(), None)];
             if wall {
                 opts.push(("heat_flux".to_string(), "Heat flux".to_string(), None));
                 opts.push(("adiabatic".to_string(), "Adiabatic".to_string(), None));
@@ -3266,7 +3270,13 @@ impl Panel<'_> {
             crate::app::field(ui, &label);
             crate::app::in_row(ui, |ui| {
                 let key = format!("scalar.{}", sc.name);
-                let hint = if inlet { format!("{} (start value)", sig6(sc.initial)) } else { "none".to_string() };
+                let hint = if inlet {
+                    format!("{} (start value)", sig6(sc.initial))
+                } else if outlet {
+                    "as inside".to_string()
+                } else {
+                    "none".to_string()
+                };
                 let (function, follows) = self.fx.function(&field);
                 let o = Num::new(self.id(&key), cond.map(|x| x.value), &sc.unit, Dim::NONE).width(90.0).hint(&hint).function(function, follows).show(ui);
                 self.given(ui, &field, &o);

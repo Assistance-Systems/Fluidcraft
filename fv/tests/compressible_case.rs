@@ -104,7 +104,7 @@ fn an_ideal_gas_case_runs_a_uniform_stream_with_its_reference_state_from_the_cas
     let mach = field(&s, "Mach number");
     let absolute = field(&s, "Absolute pressure");
     let total_t = field(&s, "Total temperature");
-    let total_p = field(&s, "Total pressure");
+    let total_p = field(&s, "Absolute total pressure");
     let g = gas.gamma;
     let (mut e_rho, mut e_mach, mut e_abs, mut e_tt, mut e_pt) = (0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64);
     for c in 0..n {
@@ -119,6 +119,14 @@ fn an_ideal_gas_case_runs_a_uniform_stream_with_its_reference_state_from_the_cas
     assert!(e_abs < 1e-5, "absolute pressure differs by {e_abs} Pa");
     assert!(e_tt < 1e-9, "total temperature differs by {e_tt} (relative)");
     assert!(e_pt < 1e-9, "total pressure differs by {e_pt} (relative)");
+    // the total pressure is measured from the reference pressure, as the pressure is, in the cells and on the outlet's faces
+    let expected = (P_REF + p_out) * (1.0 + 0.5 * (g - 1.0) * 0.25).powf(g / (g - 1.0)) - P_REF;
+    let e_gauge = field(&s, "Total pressure").iter().fold(0.0_f64, |e, p| e.max((p - expected).abs()));
+    assert!(e_gauge < 1e-4, "the total pressure differs by {e_gauge} Pa from {expected} Pa above the reference pressure");
+    let on_faces = s.boundary_values(0, "Total pressure").expect("a boundary field of the total pressure");
+    let outlet = s.flow.m.mesh.patches().iter().find(|p| p.name == "outlet").unwrap();
+    let e_faces = outlet.faces().fold(0.0_f64, |e, f| e.max((on_faces[f - s.flow.m.n_internal()] - expected).abs()));
+    assert!(e_faces < 1e-4, "the total pressure at the outlet differs by {e_faces} Pa from {expected} Pa");
     // the mass flow through the outlet is the density's, not the reference's
     let mass: f64 = {
         let ni = s.flow.m.n_internal();

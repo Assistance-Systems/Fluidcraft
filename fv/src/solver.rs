@@ -64,9 +64,10 @@ const STEP_TOLERANCE: f64 = 1e-5;
 /// between the upwind and the linearly interpolated one and runs both; a cell-wise
 /// Barth–Jespersen limit also runs, but closes the wake far too early (C_D 0.06 against 0.16 to
 /// 0.18). On the backward-facing step it moves reattachment by 0.25 %
-/// (validation/fv-backstep/README.md). Laminar runs keep linear upwind, with the gradient limited in the
-/// cells beside a bend that would carry the change across a layer along it
-/// ([`FvMesh::overreaching`](crate::FvMesh::overreaching)).
+/// (validation/fv-backstep/README.md). It has one share for the whole velocity, made of slopes
+/// that nothing has held back before it ([`crate::ops::velocity_shares`]). Laminar runs keep
+/// linear upwind, with the gradient limited in the cells beside a bend that would carry the change
+/// across a layer along it ([`FvMesh::overreaching`](crate::FvMesh::overreaching)).
 fn momentum_convection(turbulent: bool) -> crate::ops::Convection {
     if turbulent {
         crate::ops::Convection::LimitedLinear
@@ -198,7 +199,6 @@ struct OwnNumerics {
     alpha_u: f64,
     alpha_p: f64,
     non_orth_correctors: usize,
-    thin_layer_gradient: bool,
     scalar_relax: f64,
     turbulence: Option<f64>,
 }
@@ -1246,8 +1246,13 @@ impl FvSolver {
             let set = if f.in_time() && in_time { flow.follow_time_pressure(&patch, move |t, x| f.at(t, x) / rho) } else { flow.set_pressure(&patch, |x| f.at(0.0, x) / rho) };
             set.map_err(|e| err(e, &node, "check the mesh patches"))?;
         }
-        // what a pressure outlet does with backflow, and the mass flow it is adjusted to
+        // what a pressure outlet does with backflow, and the mass flow it is adjusted to; the way in through a total-pressure
+        // inlet
         for (patch, b) in &patch_boundary {
+            if let BoundaryKind::TotalPressureInlet { direction: Some(d), .. } = b.kind {
+                flow.set_inflow_direction(patch, d)
+                    .map_err(|e| err(e, &format!("{node}/boundaries/{}", b.name), "give the direction the flow comes in along, or none for straight in"))?;
+            }
             if matches!(b.kind, BoundaryKind::Outlet { .. } | BoundaryKind::Outflow { .. }) {
                 flow.name_outlet(patch, &b.name);
             }
@@ -1464,6 +1469,7 @@ impl FvSolver {
             Some(p) => Some(p.build(&flow, &wall_patches)?),
             None => None,
         };
+        mixing.iter().flat_map(|m| &m.planes).for_each(|p| p.take_upstream(&mut flow));
         flow.set_velocity(&start_at);
         // a start given as expressions may have no value somewhere
         if let Some(c) = (0..flow.m.mesh.n_cells()).find(|&c| flow.u.iter().any(|u| !u.cells[c].is_finite())) {
@@ -1475,10 +1481,15 @@ impl FvSolver {
             ));
         }
         // potential flow: automatic for a steady run (Start from, under Initial conditions)
-        if phys.flow_start() == fluidcraft_case::setup::FlowStart::PotentialFlow {
-            flow.potential_start();
+        let has_pressure = if phys.flow_start() == fluidcraft_case::setup::FlowStart::PotentialFlow {
+            flow.potential_start()
         } else {
             flow.rest_crushed_cells();
+            false
+        };
+        // without a pressure to start at, that of the openings. (Not a gas in time: a vessel that fills starts at the reference pressure.)
+        if !has_pressure && !(gas.is_some() && transient) {
+            flow.start_at_the_openings();
         }
         // the pressure it starts at: gauge, Pa (the solver's is per unit density)
         if phys.initial_pressure != 0.0 {
@@ -1500,7 +1511,7 @@ impl FvSolver {
         crate::properties::build(&mut flow, gas_phys, &mat, reactions.is_some(), &pnode)?;
         // the compressible gas: its density from the pressure and the temperature
         if let Some(g) = &gas {
-            crate::allmach::case::build(&mut flow, g, transient, &pnode)?;
+            crate::allmach::case::build(&mut flow, g, &pnode)?;
         }
         // the mixture model's dispersed phase, on variable density from its fraction
         crate::mixture::case::build(&mut flow, setup, phys, &mat, &patch_boundary, &pnode, !overset_patches.is_empty())?;
@@ -1745,16 +1756,11 @@ impl FvSolver {
         for (name, f) in crate::actuator_disk::force_fields(&self.flow, rho) {
             cells.push((info(name, "N/m³", 3), f));
         }
-        for s in &self.flow.scalars {
-            let (name, unit) = match s.spec.kind {
-                crate::scalar::ScalarKind::Temperature => ("Temperature".to_string(), "K".to_string()),
-                crate::scalar::ScalarKind::Passive => {
-                    let unit = self.heat.units.iter().find(|u| u.0 == s.spec.name).map(|u| u.1.clone()).unwrap_or_default();
-                    (s.spec.name.clone(), unit)
-                }
-            };
-            cells.push((info(&name, &unit, 1), s.field.cells.clone()));
-        }
+        let scalar_info = |s: &crate::scalar::Transported| match s.spec.kind {
+            crate::scalar::ScalarKind::Temperature => info("Temperature", "K", 1),
+            crate::scalar::ScalarKind::Passive => info(&s.spec.name, self.heat.units.iter().find(|u| u.0 == s.spec.name).map_or("", |u| &u.1), 1),
+        };
+        cells.extend(self.flow.scalars.iter().map(|s| (scalar_info(s), s.field.cells.clone())));
         if let Some(g) = &self.gases {
             cells.extend(g.fields(&self.flow));
         }
@@ -1854,6 +1860,20 @@ impl FvSolver {
         if let (Some(r), Some(t)) = (&self.flow.radiation, self.flow.scalar("T")) {
             r.report(&self.flow.m, &t.cells, &mut cells, &mut faces);
         }
+        // the temperature and what else the flow carries, on the boundary faces: what comes in and what leaves there (a wall
+        // that balances its heat with radiation has its own temperature)
+        let walls: Vec<f64> = faces.iter().find(|(i, _)| i.name == "Wall temperature").map(|(_, t)| t.clone()).unwrap_or_default();
+        for s in &self.flow.scalars {
+            let mut v = s.field.boundary.clone();
+            if s.spec.kind == crate::scalar::ScalarKind::Temperature {
+                v.iter_mut().zip(&walls).filter(|(_, w)| w.is_finite()).for_each(|(v, w)| *v = *w);
+            }
+            faces.push((scalar_info(s), v));
+        }
+        if let Some(d) = &self.flow.density {
+            faces.push((info("Density", "kg/m³", 1), d.boundary.iter().map(|r| r * rho).collect()));
+        }
+        faces.extend(crate::allmach::case::face_fields(&self.flow));
         // ventilation: the local air change index, humidity, the walls' dew point margin (the
         // comfort fields wait until they are asked for)
         if let Some(v) = self.ventilation.as_mut() {
@@ -1873,16 +1893,14 @@ impl FvSolver {
             faces.push((info("Mixing plane band", "", 1), mp.band_field(&self.flow.m)));
         }
         // the flow on every boundary face, for reports on boundaries: the velocity, the pressure
-        // (Pa) and the mass flux out of the fluid (kg/s)
+        // (Pa), and the mass (kg/s) and the volume (m³/s) that leave the fluid through it
         let ub: Vec<f64> = (0..nb).flat_map(|b| [0, 1, 2].map(|i| self.flow.u[i].boundary.get(b).copied().unwrap_or(f64::NAN))).collect();
         faces.push((info("Velocity", "m/s", 3), ub));
         faces.push((info("Pressure", "Pa", 1), self.flow.p.boundary.iter().map(|p| p * rho).collect()));
-        // (a compressible gas carries the density of each face: its own mass flux)
-        let mass = match self.flow.density.as_ref().filter(|d| d.compressible.is_some()) {
-            Some(d) => d.mass_flux.get(ni..).unwrap_or_default(),
-            None => self.flow.flux.get(ni..).unwrap_or_default(),
-        };
-        faces.push((info("Mass flux", "kg/s", 1), mass.iter().map(|q| q * rho).collect()));
+        // (where the density varies, the mass is that of the fluid on the face)
+        let mass = self.flow.density.as_ref().map_or(&self.flow.flux, |d| &d.mass_flux);
+        faces.push((info("Mass flux", "kg/s", 1), mass.iter().skip(ni).map(|q| q * rho).collect()));
+        faces.push((info("Volume flux", "m³/s", 1), self.flow.flux.iter().skip(ni).copied().collect()));
         self.cell_fields = cells;
         self.face_fields = faces;
     }
@@ -2117,7 +2135,12 @@ impl Checkpointable for FvSolver {
             c.save(w);
         }
         w.f64s("flux", &self.flow.flux);
+        if let Some(r) = &self.flow.resisted {
+            w.f64s("resisted", r);
+        }
+        w.f64s("walls", &self.flow.walls);
         self.flow.outlets.save(w);
+        self.flow.save_openings(w);
         if let Some(st) = &self.stats {
             st.save(w);
         }
@@ -2229,7 +2252,12 @@ impl Checkpointable for FvSolver {
             c.load(r)?;
         }
         r.f64s_into("flux", &mut self.flow.flux)?;
+        // (without it, or from another mesh's faces: as if the pressure had come to all of what the fluxes give)
+        self.flow.resisted = opt(r, "resisted")?.filter(|v| v.len() == self.flow.m.mesh.n_faces());
+        let walls = self.flow.walls.len();
+        self.flow.walls = opt(r, "walls")?.filter(|v| v.len() == walls).unwrap_or_else(|| vec![0.0; walls]);
         self.flow.outlets.load(&self.flow.m, &mut self.flow.p, r)?;
+        self.flow.load_openings(r)?;
         if let Some(st) = self.stats.as_mut() {
             st.load(r)?;
         }
@@ -2667,7 +2695,6 @@ impl Solver for FvSolver {
             alpha_u: st.alpha_u,
             alpha_p: st.alpha_p,
             non_orth_correctors: st.non_orth_correctors,
-            thin_layer_gradient: st.thin_layer_gradient,
             scalar_relax: self.flow.scalar_relax,
             turbulence,
         });
@@ -2679,7 +2706,6 @@ impl Solver for FvSolver {
         st.alpha_u = n.momentum_relaxation.unwrap_or(own.alpha_u);
         st.alpha_p = n.pressure_relaxation.unwrap_or(own.alpha_p);
         st.non_orth_correctors = n.mesh_correction_passes.unwrap_or(own.non_orth_correctors);
-        st.thin_layer_gradient = n.thin_layer_gradient.map_or(own.thin_layer_gradient, |v| v == 1);
         self.flow.scalar_relax = n.energy_relaxation.unwrap_or(own.scalar_relax);
         if let (Some(t), Some(alpha)) = (self.flow.turbulence.as_mut(), n.turbulence_relaxation.or(own.turbulence)) {
             t.model.set_relaxation(alpha);

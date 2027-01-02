@@ -78,7 +78,7 @@ pub const LIMIT_ABOVE_DEG: f64 = 70.0;
 /// core cell of ordinary size. Interpolation to such a face gives the value of the thin cell, which
 /// is right at the face and says nothing about the way between the two centres, nearly all of it
 /// through the other cell. What a flux takes along that way is made of both cells there
-/// ([`way_weight`], and the pressure's coefficient in `Simple::iterate`).
+/// ([`way_weight`], `simple/coefficient.rs`).
 ///
 /// The layers of a mesh without crushed stacks do not come near it: their last layer is at least
 /// 0.0565 of the cell above, a share of 5.3 %.
@@ -150,6 +150,11 @@ pub(crate) fn interpolate3(w: f64, a: V3, b: V3) -> V3 {
 /// explicit non-orthogonal correction (the "over-relaxed" split, robust up to large
 /// non-orthogonality). Pass `grad = None` to drop the correction.
 pub fn laplacian(m: &FvMesh, gamma: &[f64], phi: &ScalarField, grad: Option<&[V3]>) -> LduMatrix {
+    laplacian_by(m, gamma, phi, grad, None)
+}
+
+/// [`laplacian`] where the correction on the inner faces takes the owner's gradient by `owners` and the neighbour's by the rest, and not by [`way_weight`].
+pub(crate) fn laplacian_by(m: &FvMesh, gamma: &[f64], phi: &ScalarField, grad: Option<&[V3]>, owners: Option<&[f64]>) -> LduMatrix {
     let own = m.mesh.owner();
     let ni = m.n_internal();
     let geo = m.diffusion();
@@ -159,7 +164,7 @@ pub fn laplacian(m: &FvMesh, gamma: &[f64], phi: &ScalarField, grad: Option<&[V3
         let k = [k0, k1, k2];
         if f < ni {
             let coef = gamma[f] * ss / ds;
-            let corr = grad.map_or(0.0, |g| slanting_flux(m, gamma[f], &geo[f], phi, g, f));
+            let corr = grad.map_or(0.0, |g| slanting_flux(m, gamma[f], &geo[f], phi, g, f, owners));
             return [-coef, -coef, coef, coef, corr, -corr];
         }
         match phi.bc_of(m, f) {
@@ -178,12 +183,12 @@ pub fn laplacian(m: &FvMesh, gamma: &[f64], phi: &ScalarField, grad: Option<&[V3
 }
 
 /// The non-orthogonal correction of the diffusive flux through internal face `f`: Γ k·∇φ, with the
-/// geometry `geo` of the face ([`diffusion_geometry`]) and the cells' gradients `g`.
+/// geometry `geo` of the face ([`diffusion_geometry`]) and the cells' gradients `g`, the owner's by `owners` ([`laplacian_by`]).
 #[inline(always)]
-fn slanting_flux(m: &FvMesh, gamma: f64, geo: &[f64; 5], phi: &ScalarField, g: &[V3], f: usize) -> f64 {
+fn slanting_flux(m: &FvMesh, gamma: f64, geo: &[f64; 5], phi: &ScalarField, g: &[V3], f: usize, owners: Option<&[f64]>) -> f64 {
     let (p, n) = (m.mesh.owner()[f], m.mesh.neighbour()[f]);
     let [ss, ds, k0, k1, k2] = *geo;
-    let gf = interpolate3(way_weight(m.weight[f]), g[p], m.from_neighbour(f, g[n]));
+    let gf = interpolate3(owners.map_or_else(|| way_weight(m.weight[f]), |part| part[f]), g[p], m.from_neighbour(f, g[n]));
     limited(gamma * dot([k0, k1, k2], gf), gamma * ss / ds * (phi.cells[n] - phi.cells[p]), m.poor)
 }
 
@@ -240,7 +245,11 @@ pub fn transport_bounded(m: &FvMesh, flux: &[f64], gamma: &[f64], phi: &ScalarFi
     let ni = m.n_internal();
     let geo = m.diffusion();
     // what comes into the owner of each face beyond the implicit part, and out of its neighbour
-    let extra: Vec<f64> = crate::team::map(ni, FACES, |f| slanting_flux(m, gamma[f], &geo[f], phi, g, f) - flux[f] * limited_linear(m, phi, gl, f, flux[f]));
+    let edges = m.edges();
+    let extra: Vec<f64> = crate::team::map(ni, FACES, |f| {
+        let carried = if edges.is_some_and(|e| e.goes_over(f)) { 0.0 } else { flux[f] * limited_linear(m, phi, gl, f, flux[f]) };
+        slanting_flux(m, gamma[f], &geo[f], phi, g, f, None) - carried
+    });
     // internal face `f` as cell `c` sees it: the cell on the other side, the implicit part's coefficient, what comes in
     // beyond it, and how much of that only makes the implicit part weaker
     let seen = |c: usize, f: usize| {
@@ -351,6 +360,14 @@ pub enum Convection {
     Hybrid,
 }
 
+impl Convection {
+    /// Whether the scheme weighs the slope of the upwind cell against the change to the cell downwind to tell how far it may go from
+    /// upwind to linear interpolation. (Of the hybrid scheme's two parts neither does; without its weights it is the bounded central one.)
+    pub fn weighs(self) -> bool {
+        matches!(self, Convection::LimitedLinear | Convection::BoundedCentral | Convection::Hybrid)
+    }
+}
+
 /// β_m of [`Convection::BoundedCentral`]: below this normalised upwind value the face value
 /// moves from central towards upwind (Jasak, Weller & Gosman 1999, "High resolution NVD
 /// differencing scheme for arbitrarily unstructured meshes", Int. J. Numer. Meth. Fluids 31,
@@ -364,7 +381,11 @@ pub const BOUNDED_CENTRAL_BETA: f64 = 0.1;
 /// upwind cell's value `up`, the downwind one `dn`, and the upwind gradient projected on the
 /// vector between the two cell centres, `g_d` = d·∇φ_C. 1: central; 0: upwind.
 pub fn bounded_central_weight(up: f64, dn: f64, g_d: f64) -> f64 {
-    let jump = dn - up;
+    bounded_central_share(dn - up, g_d)
+}
+
+/// [`bounded_central_weight`] where the value changes by `jump` to the downwind cell.
+fn bounded_central_share(jump: f64, g_d: f64) -> f64 {
     if jump.abs() <= 1e-300 {
         return 1.0;
     }
@@ -382,21 +403,124 @@ pub fn bounded_central_weight(up: f64, dn: f64, g_d: f64) -> f64 {
     }
 }
 
+/// How far [`Convection::LimitedLinear`] goes from the upwind value towards linear interpolation, 0 to 1, where the value changes by `jump`
+/// to the downwind cell and the gradient of the upwind one foretells `g_d`.
+#[inline(always)]
+fn limited_linear_share(jump: f64, g_d: f64) -> f64 {
+    if jump.abs() <= 1e-300 {
+        return 0.0;
+    }
+    let r = 2.0 * g_d / jump - 1.0;
+    (2.0 * r).clamp(0.0, 1.0)
+}
+
 /// ∇·(F φ), with `flux` the volume flux S_f·u through each face (positive out of the owner).
 ///
 /// The implicit part is always upwind, which keeps the matrix diagonally dominant; the
 /// higher-order schemes add their difference to upwind as an explicit correction.
+///
+/// The components of a velocity take [`convection_by_shares`] with the schemes that weigh ([`Convection::weighs`]).
 pub fn convection(m: &FvMesh, flux: &[f64], phi: &ScalarField, scheme: Convection, grad: Option<&[V3]>) -> LduMatrix {
+    upwind_and(m, flux, phi, |f, up| beyond_upwind(m, flux, phi, scheme, grad, f, up))
+}
+
+/// What `scheme` gives inner face `f` beyond the value of its upwind cell `up` ([`convection`]).
+#[inline(always)]
+pub(crate) fn beyond_upwind(m: &FvMesh, flux: &[f64], phi: &ScalarField, scheme: Convection, grad: Option<&[V3]>, f: usize, up: usize) -> f64 {
+    let (p, n, fl) = (m.mesh.owner()[f], m.mesh.neighbour()[f], flux[f]);
+    let (fc, cc) = (m.mesh.face_centres(), m.mesh.cell_centres());
+    match scheme {
+        Convection::Upwind => 0.0,
+        Convection::LinearUpwind => match grad {
+            // (a periodic face seen from its neighbour lies across the period)
+            Some(g) if up == n && m.mesh.coupled_face(f).is_some() => dot(g[up], m.way(f, up, sub(m.mesh.face_centre_seen_by(f, up), cc[up]))),
+            Some(g) => dot(g[up], m.way(f, up, sub(fc[f], cc[up]))),
+            None => 0.0,
+        },
+        Convection::Central => linear_less_upwind(m, phi, f, up),
+        Convection::BoundedCentral | Convection::Hybrid => {
+            let central = linear_less_upwind(m, phi, f, up);
+            match grad {
+                Some(g) => {
+                    let dn = if fl >= 0.0 { n } else { p };
+                    // (across a periodic face, the downwind centre as the upwind cell sees it)
+                    let d = if m.mesh.coupled_face(f).is_some() { m.delta_from(f, up) } else { sub(cc[dn], cc[up]) };
+                    bounded_central_weight(phi.cells[up], phi.cells[dn], dot(g[up], m.way(f, up, d))) * central
+                }
+                None => central,
+            }
+        }
+        Convection::LimitedLinear => match grad {
+            Some(g) => limited_linear(m, phi, g, f, fl),
+            None => 0.0,
+        },
+    }
+}
+
+/// How much more linear interpolation gives inner face `f` than its upwind cell `up`.
+#[inline(always)]
+pub(crate) fn linear_less_upwind(m: &FvMesh, phi: &ScalarField, f: usize, up: usize) -> f64 {
+    let w = m.weight[f];
+    w * phi.cells[m.mesh.owner()[f]] + (1.0 - w) * phi.cells[m.mesh.neighbour()[f]] - phi.cells[up]
+}
+
+/// How far a scheme that weighs ([`Convection::weighs`]) goes at each inner face from upwind to linear interpolation, 0 to 1: one share for the
+/// whole velocity `u`, which the volume fluxes `flux` carry. `grad` has the gradients of its components as convection takes them, as many as
+/// are solved for.
+///
+/// The scheme holds the change to the downwind cell against what the slope of the upwind cell foretells. Of a velocity both are vectors, Δ and
+/// G = (∇u)·d, and they are compared along Δ: Δ·Δ and G·Δ take the place of φ_D − φ_C and d·∇φ_C. That is the scheme of a scalar in
+/// axes of which one points along Δ. Across Δ the two velocities are the same, and there is nothing to weigh.
+///
+/// Up to 0.14.0 every component had a share of its own, and the answer hung on the axes. In a stream that turns, the component along it is at its
+/// largest right there, so it fell back to upwind, and which component that is changes with the axes. A stream whose velocity turns by θ from
+/// one cell to the next lost 1 − cos θ of its momentum round the axis in every cell there (`fv/tests/turning_axes.rs`). That a limiter for each component
+/// is not the same in all axes is known, and so is a cure like this one: Tételin, Le Touze & Villedieu (2022), "Vectorial limitation for multislope MUSCL
+/// schemes", ECCOMAS; Hajduk, Kuzmin & Aizinger (2018), "Frame-invariant directional vector limiters for discontinuous Galerkin methods",
+/// Ergebnisberichte des Instituts für Angewandte Mathematik 588, TU Dortmund.
+pub fn velocity_shares(m: &FvMesh, flux: &[f64], u: &[ScalarField; 3], grad: &[Vec<V3>], scheme: Convection) -> Vec<f64> {
+    let (own, nb, cc) = (m.mesh.owner(), m.mesh.neighbour(), m.mesh.cell_centres());
+    let vel = |c: usize| [u[0].cells[c], u[1].cells[c], u[2].cells[c]];
+    crate::team::map(m.n_internal(), FACES, |f| {
+        let (p, n) = (own[f], nb[f]);
+        let (up, dn) = if flux[f] >= 0.0 { (p, n) } else { (n, p) };
+        // (across a periodic face, both as the upwind cell sees them)
+        let (there, d) = match m.mesh.coupled_face(f) {
+            Some(_) if up == p => (m.from_neighbour(f, vel(n)), m.delta_from(f, p)),
+            Some(_) => (m.from_owner(f, vel(p)), m.delta_from(f, n)),
+            None => (vel(dn), sub(cc[dn], cc[up])),
+        };
+        let (change, way) = (sub(there, vel(up)), m.way(f, up, d));
+        let foretold: f64 = grad.iter().zip(change).map(|(g, x)| dot(g[up], way) * x).sum();
+        match scheme {
+            Convection::LimitedLinear => limited_linear_share(dot(change, change), foretold),
+            Convection::BoundedCentral | Convection::Hybrid => bounded_central_share(dot(change, change), foretold),
+            Convection::Upwind => 0.0,
+            Convection::LinearUpwind | Convection::Central => 1.0,
+        }
+    })
+}
+
+/// [`convection`] of a component of a velocity with the `shares` of [`velocity_shares`].
+pub fn convection_by_shares(m: &FvMesh, flux: &[f64], phi: &ScalarField, shares: &[f64]) -> LduMatrix {
+    upwind_and(m, flux, phi, |f, up| shares[f] * linear_less_upwind(m, phi, f, up))
+}
+
+/// ∇·(F φ), upwind in the matrix, and at each inner face `f` with the upwind cell `up` what `more` gives beyond the upwind value in the source: nothing where a layer
+/// goes over a sharp edge (`grad::edges`).
+#[inline(always)]
+fn upwind_and(m: &FvMesh, flux: &[f64], phi: &ScalarField, more: impl Fn(usize, usize) -> f64 + Sync + Send) -> LduMatrix {
     let (own, nb) = (m.mesh.owner(), m.mesh.neighbour());
-    let fc = m.mesh.face_centres();
-    let cc = m.mesh.cell_centres();
     let ni = m.n_internal();
+    let edges = m.edges();
     assemble(m, |f| {
         let p = own[f];
         let fl = flux[f];
         if f >= ni {
             return match phi.bc_of(m, f) {
                 Bc::Empty => [0.0; 6],
+                // (the value given is that of what comes in)
+                Bc::Fixed if phi.carried && fl > 0.0 => [0.0, 0.0, fl, 0.0, 0.0, 0.0],
                 Bc::Fixed => [0.0, 0.0, 0.0, 0.0, -fl * phi.boundary[f - ni], 0.0],
                 _ => {
                     if fl >= 0.0 {
@@ -410,37 +534,10 @@ pub fn convection(m: &FvMesh, flux: &[f64], phi: &ScalarField, scheme: Convectio
         }
         let n = nb[f];
         let mut t = if fl >= 0.0 { [0.0, -fl, fl, 0.0, 0.0, 0.0] } else { [fl, 0.0, 0.0, -fl, 0.0, 0.0] };
-        let up = if fl >= 0.0 { p } else { n };
-        let corr = match scheme {
-            Convection::Upwind => 0.0,
-            Convection::LinearUpwind => match grad {
-                // (a periodic face seen from its neighbour lies across the period)
-                Some(g) if up == n && m.mesh.coupled_face(f).is_some() => dot(g[up], sub(m.mesh.face_centre_seen_by(f, up), cc[up])),
-                Some(g) => dot(g[up], sub(fc[f], cc[up])),
-                None => 0.0,
-            },
-            Convection::Central => {
-                let w = m.weight[f];
-                w * phi.cells[p] + (1.0 - w) * phi.cells[n] - phi.cells[up]
-            }
-            Convection::BoundedCentral | Convection::Hybrid => {
-                let w = m.weight[f];
-                let central = w * phi.cells[p] + (1.0 - w) * phi.cells[n] - phi.cells[up];
-                match grad {
-                    Some(g) => {
-                        let dn = if fl >= 0.0 { n } else { p };
-                        // (across a periodic face, the downwind centre as the upwind cell sees it)
-                        let d = if m.mesh.coupled_face(f).is_some() { m.delta_from(f, up) } else { sub(cc[dn], cc[up]) };
-                        bounded_central_weight(phi.cells[up], phi.cells[dn], dot(g[up], d)) * central
-                    }
-                    None => central,
-                }
-            }
-            Convection::LimitedLinear => match grad {
-                Some(g) => limited_linear(m, phi, g, f, fl),
-                None => 0.0,
-            },
-        };
+        if edges.is_some_and(|e| e.goes_over(f)) {
+            return t;
+        }
+        let corr = more(f, if fl >= 0.0 { p } else { n });
         t[4] = -fl * corr;
         t[5] = fl * corr;
         t
@@ -459,10 +556,7 @@ fn limited_linear(m: &FvMesh, phi: &ScalarField, g: &[V3], f: usize, fl: f64) ->
     }
     let cc = m.mesh.cell_centres();
     let d = if m.mesh.coupled_face(f).is_some() { m.delta_from(f, up) } else { sub(cc[dn], cc[up]) };
-    let r = 2.0 * dot(g[up], d) / jump - 1.0;
-    let psi = (2.0 * r).clamp(0.0, 1.0);
-    let w = m.weight[f];
-    psi * (w * phi.cells[p] + (1.0 - w) * phi.cells[n] - phi.cells[up])
+    limited_linear_share(jump, dot(g[up], m.way(f, up, d))) * linear_less_upwind(m, phi, f, up)
 }
 
 /// ∇·(F φ) with the hybrid scheme of Travin et al. (2000) ([`Convection::Hybrid`]): at each
@@ -474,22 +568,12 @@ pub fn convection_hybrid(m: &FvMesh, flux: &[f64], phi: &ScalarField, grad: &[V3
     // upwind, implicit, with the boundary faces; then the blended explicit corrections
     let mut a = convection(m, flux, phi, Convection::Upwind, None);
     let (own, nb) = (m.mesh.owner(), m.mesh.neighbour());
-    let fc = m.mesh.face_centres();
-    let cc = m.mesh.cell_centres();
-    let ni = m.n_internal();
     let mut src = vec![0.0; m.n_cells()];
-    for f in 0..ni {
+    let edges = m.edges();
+    for f in (0..m.n_internal()).filter(|f| !edges.is_some_and(|e| e.goes_over(*f))) {
         let (p, n) = (own[f], nb[f]);
         let fl = flux[f];
-        let up = if fl >= 0.0 { p } else { n };
-        let w = m.weight[f];
-        // across a periodic face, the face as the upwind cell sees it
-        let coupled = m.mesh.coupled_face(f).is_some();
-        let face = if coupled && up == n { m.mesh.face_centre_seen_by(f, up) } else { fc[f] };
-        let c_corr = w * phi.cells[p] + (1.0 - w) * phi.cells[n] - phi.cells[up];
-        let u_corr = dot(grad[up], sub(face, cc[up]));
-        let s = sigma[p].max(sigma[n]).clamp(0.0, 1.0);
-        let corr = (1.0 - s) * c_corr + s * u_corr;
+        let corr = beyond_upwind_hybrid(m, phi, grad, sigma, f, if fl >= 0.0 { p } else { n });
         src[p] -= fl * corr;
         src[n] += fl * corr;
     }
@@ -497,6 +581,20 @@ pub fn convection_hybrid(m: &FvMesh, flux: &[f64], phi: &ScalarField, grad: &[V3
         a.source[c] += src[c];
     }
     a
+}
+
+/// What [`convection_hybrid`] gives inner face `f` beyond the value of its upwind cell `up`.
+#[inline(always)]
+pub(crate) fn beyond_upwind_hybrid(m: &FvMesh, phi: &ScalarField, grad: &[V3], sigma: &[f64], f: usize, up: usize) -> f64 {
+    let (p, n) = (m.mesh.owner()[f], m.mesh.neighbour()[f]);
+    let w = m.weight[f];
+    // across a periodic face, the face as the upwind cell sees it
+    let coupled = m.mesh.coupled_face(f).is_some();
+    let face = if coupled && up == n { m.mesh.face_centre_seen_by(f, up) } else { m.mesh.face_centres()[f] };
+    let c_corr = w * phi.cells[p] + (1.0 - w) * phi.cells[n] - phi.cells[up];
+    let u_corr = dot(grad[up], m.way(f, up, sub(face, m.mesh.cell_centres()[up])));
+    let s = sigma[p].max(sigma[n]).clamp(0.0, 1.0);
+    (1.0 - s) * c_corr + s * u_corr
 }
 
 /// Add a volumetric source density `s` (per unit volume) to the right-hand side.
@@ -536,6 +634,11 @@ pub fn laplacian_flux(m: &FvMesh, gamma: &[f64], phi: &ScalarField, grad: Option
 /// close: round a car on its automated mesh the imbalances added up to 40 times what the solve had
 /// left, and air of 293 K that the car heats came out at down to 63 K.
 pub fn laplacian_flux_after(m: &FvMesh, gamma: &[f64], phi: &ScalarField, grad: Option<&[V3]>, before: &[f64]) -> Vec<f64> {
+    laplacian_flux_by(m, gamma, phi, grad, before, None)
+}
+
+/// [`laplacian_flux_after`] of [`laplacian_by`].
+pub(crate) fn laplacian_flux_by(m: &FvMesh, gamma: &[f64], phi: &ScalarField, grad: Option<&[V3]>, before: &[f64], owners: Option<&[f64]>) -> Vec<f64> {
     let (own, nb) = (m.mesh.owner(), m.mesh.neighbour());
     let ni = m.n_internal();
     let geo = m.diffusion();
@@ -548,7 +651,7 @@ pub fn laplacian_flux_after(m: &FvMesh, gamma: &[f64], phi: &ScalarField, grad: 
             let n = nb[f];
             let mut fl = coef * (phi.cells[n] - phi.cells[p]);
             if let Some(g) = grad {
-                let w = way_weight(m.weight[f]);
+                let w = owners.map_or_else(|| way_weight(m.weight[f]), |part| part[f]);
                 let gn = m.from_neighbour(f, g[n]);
                 let gf = interpolate3(w, g[p], gn);
                 fl += limited(gamma[f] * dot(k, gf), coef * (before[n] - before[p]), m.poor);
@@ -567,6 +670,27 @@ pub fn laplacian_flux_after(m: &FvMesh, gamma: &[f64], phi: &ScalarField, grad: 
                 Bc::ZeroGradient | Bc::Empty => 0.0,
             }
         }
+    })
+}
+
+/// The part of [`flux_of_rises`] along the line between the two centres.
+pub(crate) fn straight_flux(m: &FvMesh, rise: &[f64]) -> Vec<f64> {
+    m.diffusion().iter().zip(rise).map(|(g, r)| g[0] / g[1] * r).collect()
+}
+
+/// The flux of [`laplacian_flux`], with the coefficient one, of a field that rises by `rise[f]` over every face, from its owner's
+/// centre to the other side, and whose gradient in the cells is `g`: what a force that asks for these rises of the pressure is
+/// through the faces (`simple::ways`), whatever the pressure's condition there. `owners` is the part of the owner's gradient ([`laplacian_by`]).
+pub(crate) fn flux_of_rises(m: &FvMesh, rise: &[f64], g: &[V3], owners: Option<&[f64]>) -> Vec<f64> {
+    let (own, nb, ni) = (m.mesh.owner(), m.mesh.neighbour(), m.n_internal());
+    let geo = m.diffusion();
+    crate::team::map(m.mesh.n_faces(), FACES, |f| {
+        let p = own[f];
+        let [ss, ds, k0, k1, k2] = geo[f];
+        let straight = ss / ds * rise[f];
+        let part = |f: usize| owners.map_or_else(|| way_weight(m.weight[f]), |part| part[f]);
+        let gf = if f < ni { interpolate3(part(f), g[p], m.from_neighbour(f, g[nb[f]])) } else { g[p] };
+        straight + limited(dot([k0, k1, k2], gf), straight, m.poor)
     })
 }
 
@@ -662,7 +786,42 @@ pub fn ddt(m: &FvMesh, phi: &ScalarField, dt: f64, scheme: TimeScheme, coef: f64
 
 #[cfg(test)]
 mod tests {
-    use super::limited;
+    use super::*;
+    use fluidcraft_mesh::block::BlockMesh;
+
+    /// A velocity that points the same way everywhere is a scalar times that direction, and gets the share that the scalar gets, whichever way it is.
+    #[test]
+    fn the_shares_of_a_velocity_along_one_line_are_those_of_a_scalar() {
+        let mut block = BlockMesh::new([9, 7, 5], [0.0; 3], [1.0, 0.8, 0.6]);
+        block.distortion = 0.2;
+        let m = FvMesh::new(block.build().unwrap());
+        // a front, and waves across it
+        let front = |x: V3| ((x[0] + 0.3 * x[1] - 0.5) / 0.1).tanh() + 0.2 * (9.0 * x[2] + 4.0 * x[1]).sin();
+        let field = |by: f64| {
+            let mut phi = ScalarField::uniform(&m, "phi", 0.0, Bc::ZeroGradient);
+            phi.cells = m.mesh.cell_centres().iter().map(|x| by * front(*x)).collect();
+            phi.update_boundary(&m, None);
+            phi
+        };
+        let flux = flux_of(&m, |x| [1.0, 0.4 - x[0], 0.3]);
+        let s = field(1.0);
+        let way = [2.0 / 7.0, -3.0 / 7.0, 6.0 / 7.0];
+        let u = way.map(&field);
+        let (g, gu) = (crate::grad::least_squares(&m, &s), u.each_ref().map(|u| crate::grad::least_squares(&m, u)));
+        for scheme in [Convection::LimitedLinear, Convection::BoundedCentral] {
+            let shares = velocity_shares(&m, &flux, &u, &gu, scheme);
+            let (none, all) = (shares.iter().filter(|s| **s == 0.0).count(), shares.iter().filter(|s| **s == 1.0).count());
+            assert!(none > 0 && all > 0 && none + all < shares.len(), "{scheme:?} has {none} shares of 0 and {all} of 1 among {}", shares.len());
+            let whole = convection(&m, &flux, &s, scheme, Some(&g));
+            for i in 0..3 {
+                let part = convection_by_shares(&m, &flux, &u[i], &shares);
+                assert_eq!((&part.diag, &part.upper, &part.lower), (&whole.diag, &whole.upper, &whole.lower));
+                for (c, (a, b)) in part.source.iter().zip(&whole.source).enumerate() {
+                    assert!((a - way[i] * b).abs() < 1e-14, "{scheme:?}, component {i}, cell {c}: {a} and {}", way[i] * b);
+                }
+            }
+        }
+    }
 
     #[test]
     fn the_non_orthogonal_limit_caps_and_survives_nan() {

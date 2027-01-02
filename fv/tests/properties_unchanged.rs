@@ -33,17 +33,13 @@ fn fingerprint(s: &FvSolver) -> u64 {
     for info in f.names(0).into_iter().filter(|i| i.name != "Courant number" && i.name != "Wall shear stress") {
         eat(&f.cell_values(0, &info.name).unwrap());
     }
-    // the flow on every boundary face (velocity, pressure, mass flux), shown for surface reports
-    // since these fingerprints were taken (#228), is left out: the solver works it out from the same state
-    for info in f.boundary_names(0).into_iter().filter(|i| !REPORT_FACE_FIELDS.contains(&i.name.as_str())) {
+    // (less what it shows on the faces for reports, which it works out from the same state)
+    for info in f.boundary_names(0).into_iter().filter(|i| !golden::for_reports(&i.name)) {
         eat(&f.boundary_values(0, &info.name).unwrap());
     }
     eat(&s.flow.flux);
     h
 }
-
-/// The boundary-face fields the solver shows for surface reports.
-const REPORT_FACE_FIELDS: [&str; 3] = ["Velocity", "Pressure", "Mass flux"];
 
 fn mesh(nx: usize, ny: usize, size: [f64; 2], kinds: [PatchKind; 4]) -> PolyMesh {
     BlockMesh::new_2d(nx, ny, [0.0, 0.0], size, 0.1).side(0, "xmin", kinds[0]).side(1, "xmax", kinds[1]).side(2, "bottom", kinds[2]).side(3, "top", kinds[3]).build().unwrap()
@@ -180,7 +176,16 @@ fn fingerprints() -> [u64; 5] {
 /// The flame was taken once more that day (it was 2099270869205557168), when the time term of its velocity took
 /// the densities that go with its continuity equation (`VariableDensity::time_densities`): its pressure moved by
 /// 0.3 % and its speed by 0.14 %, all other fields stayed within 10⁻¹¹ of themselves.
-const BEFORE: [u64; 5] = [3938849603023576969, 8203115532954604383, 15007752752951659444, 631363552074649956, 16610481074052893285];
+/// All five were taken again on 2027-01-01 (they were 3938849603023576969, 8203115532954604383,
+/// 15007752752951659444, 631363552074649956 and 16610481074052893285), when the pressure on a wall came to
+/// count what the fluid beside it does, a steady run came to be held back by a time step of its own, what
+/// weighs came to be held by the pressure through the faces of its cells, and what comes in through an opening
+/// came from still surroundings. In the air and the water channel the friction on the walls and the pressure
+/// moved by up to 4 %, the speed by up to 2.4 and 0.8 %; in the two gas rooms the pressure by up to 3 % and the
+/// speed by 0.6 %; in the flame, which draws gas in through the open end when the spark goes out, by up to 7
+/// and 6 %. After sixty times as many steps the channels are within 3 % of what they were then, the speeds of
+/// the gas rooms within 8 % (root mean squares), and the burnt gas is at rest in both.
+const BEFORE: [u64; 5] = [17411615056230609866, 14336598774321376061, 4344314344273865411, 11604482989311624157, 6134073946667160961];
 
 /// Runs with constant properties (and the gas runs with their built-in laws) give the same
 /// results as before, bit for bit.

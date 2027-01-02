@@ -1186,6 +1186,7 @@ fn porous_zone(net: bool) -> PorousFacts {
         solidity: net.then_some(0.2),
         screen: net.then_some(fluidcraft_case::porous::ScreenModel::Loland),
         twine_re: net.then_some(1000.0),
+        free_surface: false,
         zone_json: serde_json::json!({"name": "Cage", "shape": {"type": "cylinder", "centre": [0, 0, 0], "axis": [0, 0, 1], "radius": 5, "length": 5},
                                       "model": {"type": "net", "twine_diameter": 0.003, "bar_length": 0.025, "screen": "loland"}}),
         ignored_by: None,
@@ -1240,11 +1241,13 @@ fn porous_and_net_rules_speak_where_they_should() {
     let mut p = porous_zone(false);
     p.loss = Some(5e4);
     assert!(has(&with(p), "bp.porous.units"));
-    // three dynamic pressures per cell: the jump at the zone's faces costs a share of the drop
-    let mut p = porous_zone(false);
-    p.loss = Some(30.0);
-    let f = with(p);
-    assert!(has(&f, "bp.porous.cell_loss") && !has(&f, "bp.porous.steady_convergence"));
+    // three dynamic pressures per cell: under a free surface the jump at the zone's faces costs a share of the drop
+    for free_surface in [false, true] {
+        let mut p = porous_zone(false);
+        (p.loss, p.free_surface) = (Some(30.0), free_surface);
+        let f = with(p);
+        assert!(has(&f, "bp.porous.cell_loss") == free_surface && !has(&f, "bp.porous.steady_convergence"));
+    }
     // a very resistive zone in a steady run
     let mut p = porous_zone(false);
     p.loss = Some(500.0);

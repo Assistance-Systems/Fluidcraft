@@ -15,7 +15,7 @@ Full write-up: [VALIDATION.md, compressible flow](../../VALIDATION.md#compressib
   half of a cylinder of radius 0.055 m held at 300 K, Sutherland's law, Pr = 0.72. Polar mesh
   of 96 × 74 cells, rows growing 10 % from 10 μm at the wall, smooth across the stagnation
   line; HLLC, local time steps, until the residual falls six orders. `fv/tests/navier_stokes.rs`.
-* **Result:** 74.5 kW/m² against 74.7 from the similarity solution (−0.3 %), −0.5 % on a finer
+* **Result:** 74.4 kW/m² against 74.5 from the similarity solution (−0.2 %), −0.5 % on a finer
   mesh (96 × 144, 5 μm); HLLE +14 %. A mesh with a corner in its rows at the stagnation line
   put HLLC's heat flux 17 % higher through a false jet down the line. A body ten times as large
   (R = 0.55 m) does not settle: on this mesh a jet grows on the line, and with cells as deep as

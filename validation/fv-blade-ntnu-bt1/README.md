@@ -34,19 +34,19 @@ Power and thrust coefficients on 180 810 cells, in brackets the distance from th
 | Tip speed ratio | C_P | measured | C_T | measured |
 |---|---|---|---|---|
 | 4.5 | 0.458 (+3 %) | 0.445 | 0.672 (−4 %) | 0.698 |
-| 6 | 0.484 (+5 %) | 0.462 | 0.819 (+1 %) | 0.811 |
-| 8 | 0.419 (+6 %) | 0.397 | 0.949 (+3 %) | 0.923 |
-| 10 | 0.247 (+27 %) | 0.195 | 1.087 (+13 %) | 0.963 |
+| 6 | 0.483 (+5 %) | 0.462 | 0.819 (+1 %) | 0.811 |
+| 8 | 0.418 (+5 %) | 0.397 | 0.949 (+3 %) | 0.923 |
+| 10 | 0.253 (+30 %) | 0.195 | 1.092 (+13 %) | 0.963 |
 
 | Cells at tip speed ratio 6 | Along the radius | C_P | C_T |
 |---|---|---|---|
-| 31 668 | 6 | 0.489 | 0.822 |
-| 67 620 | 8 | 0.466 | 0.807 |
-| 257 600 | 14 | 0.474 | 0.812 |
-| 625 152 | 20 | 0.472 | 0.811 |
+| 31 668 | 6 | 0.488 | 0.821 |
+| 67 620 | 8 | 0.465 | 0.806 |
+| 257 600 | 14 | 0.472 | 0.812 |
+| 625 152 | 20 | 0.471 | 0.811 |
 | Measured | | 0.462 ± 3 % | 0.811 ± 2 % |
 
-In a tunnel four times as wide and as high (423 168 cells) C_P and C_T are 0.407 and 0.638 against 0.394 and 0.627 at the ratio 4.5, 0.410 and 0.761 against 0.393 and 0.746 at 6
+In a tunnel four times as wide and as high (423 168 cells) C_P and C_T are 0.406 and 0.637 against 0.394 and 0.627 at the ratio 4.5, 0.409 and 0.760 against 0.393 and 0.746 at 6
 by the theory of rotors: blade elements in 200 rings that each take their momentum from the stream, with the
 same sections and tip loss. At 8 and above the outer rings of that theory stop more than 40 % of the stream, where it does
 not hold.

@@ -1,6 +1,7 @@
 //! How a finite-volume run starts: from the inlets, from expressions of x, y and z, at an
 //! initial pressure and turbulence, and a region's own start in place of its physics' (SET-24).
 
+use fluidcraft_case::field::FieldSource;
 use fluidcraft_case::setup::{Initial, Setup, SetupEdit, StartTurbulence};
 use fluidcraft_fv::solver::FvSolver;
 use fluidcraft_mesh::block::BlockMesh;
@@ -82,6 +83,32 @@ fn a_steady_start_from_the_inlets_is_the_uniform_start_at_their_speed() {
     let from_inlets = field(&s);
     start(&mut s, Initial::Uniform { velocity: [2.0, 0.0, 0.0] });
     assert_eq!(from_inlets, field(&s));
+}
+
+/// A pressure given at the outlet, and not to start at, is what the run starts at: it only sets the level, and moves nothing. A gas in
+/// time starts at the reference pressure, as a vessel that something is let into does.
+#[test]
+fn a_run_starts_at_the_pressure_of_its_outlet() {
+    let started = |time: &str, gas: bool| {
+        let mut s = setup("laminar");
+        let mut j = serde_json::to_value(&s).unwrap();
+        j["physics"][0]["time"] = json!(time);
+        j["regions"][0]["boundaries"][1]["pressure"] = json!(5000.0);
+        if gas {
+            j["materials"] = json!([]);
+            j["physics"][0]["phases"]["material"] = json!("Air");
+            j["physics"][0]["equation_of_state"] = json!({"type": "ideal_gas"});
+            j["physics"][0]["energy"] = json!({"initial_temperature": 300.0});
+        }
+        s = serde_json::from_value(j).unwrap();
+        s.resolve();
+        let run = FvSolver::new(&s, "Box", mesh()).unwrap_or_else(|e| panic!("{e:?}"));
+        run.cell_values(0, "Pressure").unwrap().to_vec()
+    };
+    for (time, gas, starts_at) in [("steady", false, 5000.0), ("transient", false, 5000.0), ("steady", true, 5000.0), ("transient", true, 0.0)] {
+        let p = started(time, gas);
+        assert!(p.iter().all(|p| (p - starts_at).abs() < 1e-9), "{time}, a gas: {gas}: starts at {} Pa", p[0]);
+    }
 }
 
 #[test]

@@ -50,8 +50,8 @@ pub(crate) fn size(bytes: u64) -> String {
 }
 
 /// What a cached geometry upload is keyed by: the mesh's addresses and sizes
-/// ([`mesh_key`]) and a sample of its geometry, so that a mesh whose points have moved
-/// ([`FvMesh::set_points`]) is uploaded again.
+/// ([`mesh_key`]), and a sample of its geometry with what its sides are to the fluid, so that a mesh whose points have moved
+/// ([`FvMesh::set_points`]), or that another solver has with other conditions, is uploaded again.
 pub type GeomKey = (MeshKey, [u64; 2]);
 
 /// The key of `m`'s geometry.
@@ -59,6 +59,7 @@ pub fn geom_key(m: &FvMesh) -> GeomKey {
     let vol = m.mesh.cell_volumes();
     let a = (0..vol.len()).step_by(37).fold(0u64, |h, c| h.rotate_left(11) ^ vol[c].to_bits());
     let b = (0..m.weight.len()).step_by(61).fold(0u64, |h, f| h.rotate_left(13) ^ m.weight[f].to_bits() ^ m.delta[f][0].to_bits());
+    let a = m.sides().iter().fold(a, |h, side| h.rotate_left(3) ^ (1 + *side as u64));
     (mesh_key(m), [a, b])
 }
 
@@ -108,6 +109,57 @@ pub(crate) fn from_planes(p: &[f64]) -> Vec<V3> {
     (0..n).map(|i| [p[i], p[n + i], p[2 * n + i]]).collect()
 }
 
+/// What a cell can be ([`GpuGeom::marks`]), one bit for each. The kernels know them by the names in [`mark::ALL`].
+pub mod mark {
+    /// It overreaches ([`FvMesh::overreaching`](crate::FvMesh::overreaching)).
+    pub const OVERREACHES: u32 = 1;
+    /// It is a thin cell of a layer that bends, with slopes of its own (`grad::layers`).
+    pub const LAYER: u32 = 2;
+    /// Its slope of the pressure is held to the rises round it (`FvMesh::giving_way`).
+    pub const GIVES_WAY: u32 = 4;
+    /// It is thin and has six faces or more, or is a thin prism with a side that leans or one of the thin wedges that meet in an axis (`FvMesh::thin_boxes`).
+    pub const THIN_BOX: u32 = 8;
+    /// It has fewer than six faces.
+    pub const FEW_SIDES: u32 = 16;
+    /// It is in a crushed stack, and its slopes are made of what stands on its faces (`grad::made_by_faces`).
+    pub const BY_FACES: u32 = 32;
+    /// It has fewer than six faces, and one of them on a side that lets nothing through and holds nothing back (`FvMesh::beside_mirrors`).
+    pub const BESIDE_MIRROR: u32 = 64;
+
+    pub(crate) const ALL: [(&str, u32); 7] = [
+        ("OVERREACHES", OVERREACHES),
+        ("LAYER", LAYER),
+        ("GIVES_WAY", GIVES_WAY),
+        ("THIN_BOX", THIN_BOX),
+        ("FEW_SIDES", FEW_SIDES),
+        ("BY_FACES", BY_FACES),
+        ("BESIDE_MIRROR", BESIDE_MIRROR),
+    ];
+
+    /// The marks of the cells of `m`.
+    pub(crate) fn of(m: &crate::FvMesh) -> Vec<u32> {
+        let has = |marks: Option<&[bool]>, c: usize, bit: u32| if marks.is_some_and(|m| m[c]) { bit } else { 0 };
+        let mut marks = crate::team::map(m.n_cells(), crate::par::MIN_LEN, |c| {
+            let layer = if m.in_bent_layer(c) { LAYER } else { 0 };
+            let few = if m.mesh.cell_faces(c).len() < 6 { FEW_SIDES } else { 0 };
+            let mirror = has(m.beside_mirrors(), c, BESIDE_MIRROR);
+            has(m.overreaching(), c, OVERREACHES) | layer | has(m.giving_way(), c, GIVES_WAY) | has(m.thin_boxes(), c, THIN_BOX) | few | mirror
+        });
+        crate::grad::made_by_faces(m).for_each(|c| marks[c] |= BY_FACES);
+        marks
+    }
+}
+
+/// The faces of a mesh that are not flat, on the device (`grad::warped`).
+pub struct GpuWarped {
+    /// [`Role::Wpl`](super::Role::Wpl) (`n_faces`).
+    pub place: wgpu::Buffer,
+    /// [`Role::Wsk`](super::Role::Wsk) (nine numbers for each such face, a matrix by rows).
+    pub aside: wgpu::Buffer,
+    /// Per cell its volume less that of the pyramids over its faces (`n_cells`); `None` where that is nothing anywhere.
+    pub more: Option<wgpu::Buffer>,
+}
+
 /// A list of cells or faces on the device, in real numbers: for each of the `len` its number in two parts,
 /// thousands and ones of 4096 (exact in 32 bits too), and what the list has of it, `stride` in all.
 pub struct GpuList {
@@ -129,6 +181,10 @@ impl GpuList {
     }
 }
 
+/// How many inner faces a number of [`GpuGeom::layers`] tells of whether a layer goes over a sharp edge through them: a whole number of so many bits is exact in 32
+/// bits too.
+pub(super) const OVER_EDGES: usize = 24;
+
 /// A mesh's geometry on the device, for one precision.
 pub struct GpuGeom {
     pub ctx: Arc<GpuContext>,
@@ -147,9 +203,21 @@ pub struct GpuGeom {
     /// cell's number and the vector of every one of its faces in their order (`grad::cells_by_faces`), for fields that
     /// are empty on the mesh's empty patches.
     pub by_faces: Option<GpuList>,
-    /// 1 in the cells that overreach, else 0 (`n_cells`; [`FvMesh::overreaching`]); `None` on a mesh without
-    /// any, and on a poor one, where the gradient of the convection is limited in all cells.
-    pub overreaching: Option<wgpu::Buffer>,
+    /// What every cell is ([`mark`]), one bit for each (`n_cells`, `u32`).
+    pub marks: wgpu::Buffer,
+    /// The marks that some cell has.
+    pub marked: u32,
+    /// The normal that the thin cells of layers that bend lie across (3 planes of `n_cells`) and the least area that a lid of them has, seen along it
+    /// (one more), zero in the others, and the inner faces that a layer goes over a sharp edge through, a bit for each ([`OVER_EDGES`] in a number); `None` on a mesh
+    /// without such layers.
+    pub layers: Option<wgpu::Buffer>,
+    /// How much of its slopes every cell keeps where they take the velocity to the faces (`FvMesh::kept_slopes`); `None` on a mesh where all keep them whole.
+    pub kept_slopes: Option<wgpu::Buffer>,
+    /// How much of its slope along an opening a cell's value takes out through each face of the boundary (`FvMesh::kept_along_openings`); `None` on a mesh
+    /// where all take the whole.
+    pub kept_along_openings: Option<wgpu::Buffer>,
+    /// The faces that are not flat, `None` on a mesh without any.
+    pub warped: Option<GpuWarped>,
     /// Name and kind of every patch (the order of the boundary-condition tables).
     pub patches: Vec<(String, PatchKind)>,
     /// Cell volumes (`n_cells`).
@@ -234,8 +302,32 @@ impl GpuGeom {
         } else {
             None
         };
-        let marks = |over: &[bool]| over.iter().map(|&o| f64::from(u8::from(o))).collect::<Vec<f64>>();
-        let overreaching = m.overreaching().filter(|_| !m.poor).map(|over| up("overreaching-cells", &marks(over)));
+        let marks = mark::of(m);
+        let layers = match m.bent_layers() {
+            None => None,
+            Some(l) => {
+                let mut over = vec![0u32; ni.div_ceil(OVER_EDGES)];
+                for f in (0..ni).filter(|f| m.edges().is_some_and(|e| e.goes_over(*f))) {
+                    over[f / OVER_EDGES] |= 1 << (f % OVER_EDGES);
+                }
+                fit("the layers that bend", 4 * n + over.len())?;
+                let (across, lids) = l.across();
+                Some(up("layers-lie-across", &[planes(across), lids.to_vec(), over.into_iter().map(f64::from).collect()].concat()))
+            }
+        };
+        let warped = match m.warped_faces() {
+            None => None,
+            Some(w) => {
+                let (place, aside, more) = w.parts();
+                fit("the faces that are not flat", (9 * aside.len()).div_ceil(rs as usize / 4))?;
+                let aside: Vec<u32> = aside.as_flattened().as_flattened().iter().map(|x| x.to_bits()).collect();
+                Some(GpuWarped {
+                    place: ctx.storage_from("warped-faces", bytemuck::cast_slice(place)),
+                    aside: ctx.storage_from("warped-faces-push", bytemuck::cast_slice(&aside)),
+                    more: more.map(|more| up("volumes-left-out", more)),
+                })
+            }
+        };
         let patches = m.mesh.patches().iter().map(|p| (p.name.clone(), p.kind)).collect::<Vec<_>>();
         let empty: Vec<bool> = patches.iter().map(|(_, kind)| *kind == PatchKind::Empty).collect();
         let by_faces: Vec<(usize, Vec<f64>)> = crate::grad::cells_by_faces(m, &empty).into_iter().map(|(c, v)| (c, v.concat())).collect();
@@ -249,8 +341,13 @@ impl GpuGeom {
             n_patches: patches.len(),
             poor: m.poor,
             lopsided: !m.lopsided.is_empty(),
+            marked: marks.iter().fold(0, |all, m| all | m),
+            marks: ctx.storage_from("cell-marks", bytemuck::cast_slice(&marks)),
+            layers,
+            kept_slopes: m.kept_slopes().map(|kept| up("slopes-kept", kept)),
+            kept_along_openings: m.kept_along_openings().map(|kept| up("slopes-kept-along-openings", kept)),
+            warped,
             by_faces: GpuList::upload(ctx, prec, "gradients-by-faces", &by_faces),
-            overreaching,
             patches,
             vol: up("volumes", m.mesh.cell_volumes()),
             cc: up("cell-centres", &planes(m.mesh.cell_centres())),
@@ -277,11 +374,22 @@ impl GpuGeom {
         self.fcn.as_ref().unwrap_or(&self.fc)
     }
 
+    /// Whether some cell has one of the `marks` ([`mark`]).
+    pub fn has(&self, marks: u32) -> bool {
+        self.marked & marks != 0
+    }
+
     /// Bytes of device memory the geometry takes.
     pub fn bytes(&self) -> usize {
         let rs = self.prec.bytes();
-        rs * (self.n_cells * (4 + self.overreaching.is_some() as usize) + self.plane_stride * (9 + 3 * self.fcn.is_some() as usize) + self.n_internal)
-            + 4 * (self.n_faces - self.n_internal)
+        let warped = self.warped.as_ref().map_or(0, |w| w.place.size() + w.aside.size() + w.more.as_ref().map_or(0, |m| m.size())) as usize;
+        rs * (self.n_cells * (4 + 4 * self.layers.is_some() as usize + self.kept_slopes.is_some() as usize)
+            + self.plane_stride * (9 + 3 * self.fcn.is_some() as usize)
+            + self.n_internal
+            + if self.layers.is_some() { self.n_internal.div_ceil(OVER_EDGES) } else { 0 }
+            + if self.kept_along_openings.is_some() { self.n_faces - self.n_internal } else { 0 })
+            + 4 * (self.n_faces - self.n_internal + self.n_cells)
+            + warped
     }
 }
 

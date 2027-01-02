@@ -1,0 +1,10 @@
+# Friction on the two walls of a channel that turns about its span, from direct simulations: G. Brethouwer, "Statistics and structure of
+# spanwise rotating turbulent channel flow at moderate Reynolds numbers", J. Fluid Mech. 828 (2017), 424-458, https://arxiv.org/pdf/1612.00254,
+# table I, the simulations at Re = U h / nu = 20 000 (U the mean velocity, h half the height). Friction Reynolds numbers u_tau h / nu.
+# rotation number 2 Omega h / U, unstable wall, stable wall
+0,1000,1000
+0.15,1107,825
+0.45,964,594
+0.65,851,505
+0.9,677,365
+1.2,501,326

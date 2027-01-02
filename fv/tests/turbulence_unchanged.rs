@@ -125,20 +125,27 @@ fn cases() -> Vec<(Option<Model>, WallTreatment)> {
 /// across them (the ones before: this file at 4410516). After these few iterations the speed across the
 /// stream, 0.015 m/s at most, is up to 29 % from what it was, the pressure and the speed along the stream
 /// less than 1 %.
+/// All were taken again on 2027-01-01 (the ones before: this file at 9ba6719c), when the pressure on a
+/// wall came to count what the fluid beside it does, a steady run came to be held back by a time step
+/// of its own, the turbulent stress got its transposed half, and the scheme that limits the velocity
+/// came to do so with one share for all of it. The speed across the stream, 0.0145 m/s at most before
+/// and 0.0125 now, moved by 23 % (root mean squares), the speed along it by less than 1 %, the
+/// turbulence by less than 5 % but for the k of SST-γ, which is small here (11 %). After sixty times as
+/// many iterations the speed across the stream still differs by 22 %, all else by less than 7 %.
 const BEFORE: [u64; 13] = [
-    16945254152499477414,
-    3897797328203220844,
-    15208474532947950792,
-    6269981546768891112,
-    9808631814436387730,
-    14071348387806504328,
-    5832450934371276041,
-    377887417833448520,
-    17019047861885247865,
-    10834569288692456,
-    17662034294995105537,
-    8503633031901774643,
-    6696743821552100331,
+    9292128004942509559,
+    7630322348199812010,
+    8809996290807186052,
+    11307108408421969005,
+    10660539698431188615,
+    2004954887646162665,
+    9371018206131692191,
+    3601564089128572914,
+    7563330317696881945,
+    12489794919959199329,
+    8621369389176894232,
+    8752705063186779069,
+    12947730968969833178,
 ];
 
 #[test]

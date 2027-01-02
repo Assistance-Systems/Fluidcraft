@@ -6,9 +6,10 @@
 //!
 //! A report's parts are boundaries of the setup (by name, or `<region>/<boundary>`), derived parts
 //! and mesh surfaces (`domain/x-`, `Part/*`). On boundary faces the value of a field is the
-//! solver's own value there where it gives one (velocity, pressure, the mass flux, and the total
-//! pressure made from them), otherwise its value in the cell next to the face; mass fluxes are
-//! positive out of the fluid. On a derived part each triangle takes the mean of its corners and
+//! solver's own value there where it gives one (velocity, pressure, temperature, density, what else
+//! the flow carries, and the total pressure made from them), otherwise its value in the cell next to
+//! the face. The mass and the volume that flow through a face are the solver's own too, positive out
+//! of the fluid. On a derived part each triangle takes the mean of its corners and
 //! its flow goes along the part's normal (planes, sample grids) or out of it (spheres, boxes,
 //! cylinders). The statistics themselves are [`fluidcraft::reports::SurfaceStat`].
 
@@ -809,6 +810,7 @@ impl Solution<'_> {
         // the velocity on the faces: the solver's, else the cells'
         let u_faces = self.face_field("Velocity");
         let p_faces = self.face_field("Pressure");
+        let rho_faces = self.face_field("Density");
         let need_u = flux || field.is_some_and(|f| f.name == "Total pressure" || f.name == "Velocity");
         let u_cells = if need_u && u_faces.is_none() { self.cells(&FieldRef::component("Velocity", Component::X)).ok().zip(self.cells(&FieldRef::component("Velocity", Component::Y)).ok()).zip(self.cells(&FieldRef::component("Velocity", Component::Z)).ok()) } else { None };
         let velocity = |f: usize| -> Option<[f64; 3]> {
@@ -818,7 +820,9 @@ impl Solution<'_> {
             }
             u_cells.as_ref().map(|((x, y), z)| [x[own[f]], y[own[f]], z[own[f]]])
         };
+        // what the solver carries through the faces, else what the velocity on them and the cell's density make
         let mass = if flux { self.face_field("Mass flux") } else { None };
+        let volume = if flux { self.face_field("Volume flux") } else { None };
         // the field: the solver's own value on the face where it gives one, else the cell's
         enum Source {
             None,
@@ -846,8 +850,9 @@ impl Solution<'_> {
             let (s, c, b) = (sf[f], own[f], f - ni);
             let area = (s[0] * s[0] + s[1] * s[1] + s[2] * s[2]).sqrt();
             let u = if flux || matches!(source, Source::Total) { velocity(f) } else { None };
-            let q = u.map_or(f64::NAN, |u| u[0] * s[0] + u[1] * s[1] + u[2] * s[2]);
-            let m = mass.as_ref().map(|m| m[b]).filter(|m| m.is_finite()).unwrap_or(rho(c) * q);
+            let given = |v: &Option<Vec<f64>>| v.as_ref().map(|v| v[b]).filter(|v| v.is_finite());
+            let q = given(&volume).unwrap_or_else(|| u.map_or(f64::NAN, |u| u[0] * s[0] + u[1] * s[1] + u[2] * s[2]));
+            let m = given(&mass).unwrap_or(rho(c) * q);
             let value = match &source {
                 Source::None => f64::NAN,
                 Source::Faces(v, n) => {
@@ -861,7 +866,7 @@ impl Solution<'_> {
                 Source::Total => {
                     let p = p_faces.as_ref().map_or(f64::NAN, |p| p[b]);
                     match u {
-                        Some(u) if p.is_finite() => p + 0.5 * rho(c) * (u[0] * u[0] + u[1] * u[1] + u[2] * u[2]),
+                        Some(u) if p.is_finite() => p + 0.5 * given(&rho_faces).unwrap_or(rho(c)) * (u[0] * u[0] + u[1] * u[1] + u[2] * u[2]),
                         _ => cell_fallback.as_ref().map_or(f64::NAN, |v| v[c]),
                     }
                 }

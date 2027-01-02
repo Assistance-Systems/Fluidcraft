@@ -83,11 +83,14 @@ fn a_flow_inlet_pointing_out_of_the_domain_is_refused() {
 }
 
 #[test]
-fn a_total_pressure_inlet_is_built_with_the_total_pressure_as_its_face_pressure() {
+fn a_total_pressure_inlet_is_built_with_the_total_pressure_on_its_faces() {
     let s = FvSolver::new(&setup(json!({"type": "total_pressure_inlet", "total_pressure": 50.0})), "Channel", dfg()).unwrap();
     let ni = s.flow.m.n_internal();
     for f in s.flow.m.mesh.patches().iter().find(|p| p.name == "inlet").unwrap().faces() {
-        assert!((s.flow.p.boundary[f - ni] - 0.05).abs() < 1e-12, "50 Pa over 1000 kg/m³");
+        // (the pressure of the face is what the speed there leaves of it; the two find each other as the run goes on)
+        let speed = [0, 1, 2].iter().map(|&i| s.flow.u[i].boundary[f - ni].powi(2)).sum::<f64>().sqrt();
+        let total = s.flow.p.boundary[f - ni] + 0.5 * speed * speed;
+        assert!(speed > 0.1 && (total / 0.05 - 1.0).abs() < 0.01, "50 Pa over 1000 kg/m³: {total} at {speed} m/s");
     }
 }
 

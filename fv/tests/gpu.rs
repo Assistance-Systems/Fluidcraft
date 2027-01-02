@@ -310,6 +310,75 @@ fn bicgstab_matches_cpu() {
     }
 }
 
+/// A stream carries 0.02 from cell to cell and comes in with it, and the solve starts from that in every cell, but for the last digit of the
+/// numbers: all that is left is rounding. That counts as solved on the card as it does on the processor, and where the start is off by a
+/// millionth both say the same of it.
+#[test]
+fn a_field_that_is_the_same_everywhere_counts_as_solved() {
+    let Some(ctx) = device() else { return };
+    if !ctx.f64 {
+        println!("needs f64: skipped");
+        return;
+    }
+    let m = mesh([40, 1, 1], [1.0; 3], CellShape::Hex, 0.0);
+    let mut a = LduMatrix::zeros(&m);
+    a.diag.fill(1.4);
+    a.upper.fill(-0.2);
+    a.lower.fill(-1.2);
+    (a.diag[0], a.diag[39]) = (1.6, 1.2);
+    a.source[0] = 1.4 * 0.02;
+    let c = Controls { tolerance: 1e-5, rel_tol: 0.0, max_iter: 200 };
+    for (off, done) in [(0.0, true), (1e-16, true), (1e-6, false)] {
+        let start: Vec<f64> = (0..40).map(|c| 0.02 * (1.0 + off * ((c * 7 % 11) as f64 - 5.0))).collect();
+        let (mut xc, mut xg) = (start.clone(), start);
+        let (ic, ig) = (solve::bicgstab(&a, &m, &mut xc, &c), gpu::bicgstab(&a, &m, &mut xg, &c, Precision::F64).unwrap());
+        println!("off by {off:e}: processor {ic:?}, card {ig:?}");
+        assert!(ic.converged && ig.converged && (ic.iterations == 0) == done && (ig.iterations == 0) == done, "{off:e}: {ic:?} {ig:?}");
+        assert!((ig.initial_residual - ic.initial_residual).abs() < 1e-5 * ic.initial_residual + 1e-5, "{off:e}: {ic:?} {ig:?}");
+    }
+}
+
+/// Something that a stream carries along both axes, by central differences and with next to nothing on the diagonal.
+fn carried(m: &FvMesh) -> LduMatrix {
+    let mut a = LduMatrix::zeros(m);
+    let (own, nb, sf) = (m.mesh.owner(), m.mesh.neighbour(), m.mesh.face_areas());
+    a.diag.fill(1e-3);
+    for f in 0..m.n_internal() {
+        let (s, area) = (sf[f], sf[f].iter().map(|v| v * v).sum::<f64>().sqrt());
+        let half = 0.5 * (s[0] + 0.7 * s[1]) / area;
+        a.diag[own[f]] += half + 1e-3;
+        a.diag[nb[f]] += 1e-3 - half;
+        a.upper[f] = half - 1e-3;
+        a.lower[f] = -half - 1e-3;
+    }
+    a.source.iter_mut().enumerate().for_each(|(i, b)| *b = (12.9898 * i as f64).sin());
+    a
+}
+
+/// BiCGStab's residual grows on these matrices, its recurrence breaks down, or it drifts so far off that it says the solve has converged when
+/// it has not. Whatever happens the solve ends no worse than it began, and what it says of its end is true.
+#[test]
+fn a_solve_that_breaks_down_ends_no_worse_than_it_began() {
+    let Some(ctx) = device() else { return };
+    let box2 = FvMesh::new(BlockMesh::new_2d(16, 16, [0.0; 2], [1.0; 2], 0.1).build().unwrap());
+    let line = mesh([120, 1, 1], [1.0; 3], CellShape::Hex, 0.0);
+    for p in precisions(&ctx) {
+        for (name, m, a) in [("carried", &box2, carried(&box2)), ("chain", &line, upwind_chain(&line))] {
+            for max_iter in [20, 300] {
+                let c = Controls { tolerance: if p == Precision::F64 { 1e-10 } else { 1e-5 }, rel_tol: 0.0, max_iter };
+                let mut x = vec![0.0; m.n_cells()];
+                let info = gpu::bicgstab(&a, m, &mut x, &c, p).unwrap();
+                let left = true_residual(&a, m, &x);
+                println!("{name}, {max_iter}, {p:?}: {info:?}, the true residual {left:.3e}");
+                assert!(info.final_residual <= info.initial_residual && info.iterations <= max_iter, "{name}, {max_iter}, {p:?}: {info:?}");
+                // (in 32-bit numbers the matrix itself is another one by the last digit, and the chain adds up what 120 cells are given)
+                let (part, least) = if p == Precision::F64 { (1e-6, 1e-11) } else { (0.05, 3e-5) };
+                assert!((left - info.final_residual).abs() < part * info.final_residual + least, "{name}, {max_iter}, {p:?}: {info:?}, but {left:e} is left");
+            }
+        }
+    }
+}
+
 /// Jacobi sweeps solve the matrices of the transport equations to the CPU's answer, in the number of sweeps
 /// the rule asks for, with a residual that is the true one (there is no recurrence to drift from it).
 #[test]

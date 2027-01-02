@@ -67,9 +67,9 @@ single precision) or 224 bytes (cumulant collision). By that estimate alone, abo
 cells fit in 8 GB and about 100 million in 16 GB (about 35 and 70 million with cumulant collision).
 These are approximate: the system and the display need memory too, and the driver limits the size
 of one buffer, which typically caps a grid at a few tens of millions of cells. Studio's *Before
-you run* window says whether your grid fits. For the finite-volume solver Studio estimates 5 kB
-per cell, so about 1.5 million cells in 8 GB. That is measured on the CPU only, on meshes of
-42 000 to 1 million cells (4.2 to 5.3 kB per cell with k-ω SST and the γ transition model);
+you run* window says whether your grid fits. For the finite-volume solver Studio estimates 6.6 kB
+per cell, so about 1.2 million cells in 8 GB. That is measured on the CPU only, on meshes of
+70 000 to 389 000 cells (6.0 to 6.6 kB per cell with k-ω SST, transition models and heat in solids);
 graphics cards are not measured systematically yet.
 
 ## Do I need an AI subscription? Does anything leave my machine?

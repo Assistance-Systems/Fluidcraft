@@ -129,7 +129,7 @@ depend on has changed since. The full history is `results/validation_runs.jsonl`
 | fv-periodic-hill | periodic-hill | finite volume | not validated | STALE | PASS | quick | 0.14.0 | 2026-12-31 02:41:53 | 08de20d+ | vm |
 | fv-periodic-poiseuille | periodic-poiseuille | finite volume | verified | STALE | PASS | quick | 0.14.0 | 2026-12-31 02:41:54 | 08de20d+ | vm |
 | fv-pipe-inside-part | pipe-inside-part | finite volume | validated | STALE | PASS | quick | 0.14.0 | 2026-12-31 02:48:26 | 08de20d+ | vm |
-| fv-poiseuille | poiseuille | finite volume | partial | STALE | PASS | quick | 0.14.0 | 2026-12-31 02:48:28 | 08de20d+ | vm |
+| fv-poiseuille | poiseuille | finite volume | verified | STALE | PASS | quick | 0.14.0 | 2026-12-31 02:48:28 | 08de20d+ | vm |
 | fv-porous-channel | porous-channel | finite volume | verified | STALE | PASS | quick | 0.14.0 | 2026-12-31 02:48:28 | 08de20d+ | vm |
 | fv-porous-plate | porous-plate | finite volume | not validated | STALE | PASS | quick | 0.14.0 | 2026-12-31 02:48:29 | 08de20d+ | vm |
 | fv-power-law-cavity | power-law-cavity | finite volume | not validated | STALE | PASS | quick | 0.14.0 | 2026-12-31 02:48:29 | 08de20d+ | vm |
@@ -142,7 +142,7 @@ depend on has changed since. The full history is `results/validation_runs.jsonl`
 | fv-radiation-cube | radiation-cube | finite volume | not validated | STALE | PASS | quick | 0.14.0 | 2026-12-31 02:54:07 | 08de20d+ | vm |
 | fv-radiation-slab | radiation-slab | finite volume | verified | STALE | PASS | quick | 0.14.0 | 2026-12-31 02:54:10 | 08de20d+ | vm |
 | fv-rectangular-wing | rectangular-wing | finite volume | partial | never run |  |  |  |  |  |  |
-| fv-rotating-channel | rotating-channel | finite volume | not validated | STALE | PASS | quick | 0.14.0 | 2026-12-31 02:56:27 | 08de20d+ | vm |
+| fv-rotating-channel | rotating-channel | finite volume | partial | STALE | PASS | quick | 0.14.0 | 2026-12-31 02:56:27 | 08de20d+ | vm |
 | fv-rotating-disk-enclosed | rotating-disk-enclosed | finite volume | validated | STALE | PASS | quick | 0.14.0 | 2026-12-31 02:58:13 | 08de20d+ | vm |
 | fv-rough-channel | rough-channel | finite volume | not validated | STALE | PASS | quick | 0.14.0 | 2026-12-31 02:58:14 | 08de20d+ | vm |
 | fv-rough-flat-plate | rough-flat-plate | finite volume | not validated | STALE | PASS | quick | 0.14.0 | 2026-12-31 02:58:15 | 08de20d+ | vm |

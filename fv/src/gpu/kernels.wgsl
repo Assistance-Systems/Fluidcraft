@@ -126,12 +126,32 @@ fn k_bicg_p(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups
     w[i] = u[i] + sc[p.i0] * (w[i] - sc[p.i1] * v[i]);
 }
 
-// BiCGStab: w += sc[i0] * u + sc[i1] * v
+// BiCGStab: w += sc[i0] * u + sc[i1] * v. The solution of the iteration before goes to `part` first (bound to the vector that keeps
+// the best one) when `bi_check_step` says so.
 @compute @workgroup_size(256)
 fn k_xupd2(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
     let i = gid(g, nw);
     if (i >= p.n || off()) { return; }
+    if (sc[KEEP] != real(0)) { part[i] = w[i]; }
     w[i] = w[i] + sc[p.i0] * u[i] + sc[p.i1] * v[i];
+}
+
+// BiCGStab has stopped: the better one of the last iteration's solution, `w`, and the one that was put aside, `part`, into both
+// (a residual that is not a number is the worst). Both stay where the solve says that it has converged: `bi_again_step` tells if it has
+@compute @workgroup_size(256)
+fn k_better(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+    let i = gid(g, nw);
+    if (i >= p.n || sc[CONV] != real(0)) { return; }
+    if (sc[RES] <= sc[BEST]) { part[i] = w[i]; } else { w[i] = part[i]; }
+}
+
+// w = u, half as much again in some cells and half of it in the others, by the bits of the cell's number: what BiCGStab holds its
+// residuals against when it starts again (with the residual itself it would break down once more in the same way)
+@compute @workgroup_size(256)
+fn k_shadow(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+    let i = gid(g, nw);
+    if (i >= p.n) { return; }
+    w[i] = u[i] * select(real(0.5), real(1.5), ((i * 2654435769u) >> 31u) == 0u);
 }
 
 
@@ -457,10 +477,41 @@ fn bi_omega_step() {
     sc[OMEGA] = sc[TS] / tt;
 }
 
+// BiCGStab: the residual of the iteration. The next one puts this one's solution aside before it goes on from it, if it has halved
+// the residual of the one that is kept. A residual grows and falls on the way, but past LOST times the best one the rounding of what
+// it has grown to is more than that: no later iteration would come below it.
 fn bi_check_step() {
     if (off()) { return; }
     let res = sc[RAW] / sc[NORM];
+    let better = res < real(0.5) * sc[BEST];
+    sc[KEEP] = select(real(0), real(1), better);
+    if (better) { sc[BEST] = res; }
+    if (res > sc[PEAK]) { sc[PEAK] = res; }
     finish(res, sc[HALF] != real(0) || tol_met(res));
+    if (res > LOST * sc[BEST]) { stop(); }
+}
+
+// BiCGStab starts again from the best solution it had, whose residual sc[RAW] was made anew. Where it said that it had converged and
+// is worse off than at the solution that was put aside it stops once more, and starts from that one the next time
+fn bi_again_step() {
+    let res = sc[RAW] / sc[NORM];
+    sc[RES] = res;
+    if (sc[CONV] != real(0) && !(res <= sc[BEST])) {
+        sc[CONV] = real(0);
+        stop();
+        return;
+    }
+    sc[BEST] = res;
+    sc[FROM] = res;
+    sc[PEAK] = res;
+    sc[KEEP] = real(1);
+    sc[HALF] = real(0);
+    sc[RHO_OLD] = real(1);
+    sc[ALPHA] = real(1);
+    sc[OMEGA] = real(1);
+    let conv = tol_met(res);
+    sc[CONV] = select(real(0), real(1), conv);
+    sc[ACTIVE] = select(real(1), real(0), conv || sc[ITER] >= sc[MAXIT] || res != res);
 }
 
 // ---- the scalar steps as entry points, and as the tail of k_final ----------------------------------
@@ -492,8 +543,11 @@ fn s_bi_omega() { bi_omega_step(); }
 @compute @workgroup_size(1)
 fn s_bi_check() { bi_check_step(); }
 
+@compute @workgroup_size(1)
+fn s_bi_again() { bi_again_step(); }
+
 // the scalar step after the reduction: 1 pcg_beta, 2 pcg_beta_flex, 3 pcg_alpha, 4 pcg_check, 5 bi_beta,
-// 6 bi_alpha, 7 bi_half, 8 bi_omega, 9 bi_check, 10 init (the start of a solve), 11 mean
+// 6 bi_alpha, 7 bi_half, 8 bi_omega, 9 bi_check, 10 init (the start of a solve), 11 mean, 12 bi_again
 fn tail(code: u32) {
     switch code {
         case 1u: { pcg_beta_step(); }
@@ -507,6 +561,7 @@ fn tail(code: u32) {
         case 9u: { bi_check_step(); }
         case 10u: { init_step(); }
         case 11u: { mean_step(); }
+        case 12u: { bi_again_step(); }
         default: {}
     }
 }
@@ -514,11 +569,15 @@ fn tail(code: u32) {
 // the start of a solve, after the initial residual: the normalisation, the initial residual and
 // whether the controls are met already (the other controls are written by the host)
 fn init_step() {
-    let norm = sc[NRAW] + TINY;
+    let norm = sc[NRAW] + EVEN * abs(sc[MEAN]) * sc[DSUM] + TINY;
     let r0 = sc[RAW] / norm;
     sc[NORM] = max(norm, NORM_FLOOR);
     sc[R0] = r0;
     sc[RES] = r0;
+    sc[BEST] = r0;
+    sc[FROM] = r0;
+    sc[PEAK] = r0;
+    sc[KEEP] = real(1);
     let conv = r0 < sc[TOL] || (sc[RELTOL] > real(0) && r0 < sc[RELTOL] * r0);
     sc[CONV] = select(real(0), real(1), conv);
     sc[ACTIVE] = select(real(1), real(0), conv || sc[MAXIT] <= real(0));

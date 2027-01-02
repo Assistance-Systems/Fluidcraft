@@ -1,2 +1,6 @@
 case,metric,value,lo,hi,source
-# No reference values yet. To be digitised, with the tool named here, from the DNS of R. Kristoffersen and H. I. Andersson (1993), "Direct simulations of low-Reynolds-number turbulent flow in a rotating channel", J. Fluid Mech. 256, 163–197: the mean velocity profiles, the friction velocities on the unstable and the stable side, and the Reynolds shear stress at each rotation number. The experiments of J. P. Johnston, R. M. Halleen and D. K. Lezius (1972), J. Fluid Mech. 56(3), 533–557, give the wall friction on both sides at higher Reynolds numbers.
+# G. Brethouwer, "Statistics and structure of spanwise rotating turbulent channel flow at moderate Reynolds numbers", J. Fluid Mech. 828 (2017), 424-458, table 1: direct simulations at Re = U h / nu = 20 000. The other rotation numbers are in friction.csv.
+rotation=0,friction_re_unstable,1000,,,"table 1"
+rotation=0,friction_re_stable,1000,,,"table 1"
+rotation=0.45,friction_re_unstable,964,,,"table 1"
+rotation=0.45,friction_re_stable,594,,,"table 1"

@@ -381,7 +381,8 @@ fn k_omega_sst_from_the_case_runs_in_the_free_surface_solver() {
     laminar.physics.0[0].turbulence = Turbulence::Laminar;
     let (run, names) = free_surface_run(&laminar, "Sea", pier_mesh([10, 10, 8])).unwrap();
     assert!(run.solver.turbulence.is_none() && names.turbulence_note.is_none());
-    assert!(run.fields().names(0).iter().all(|f| f.name != "Turbulent viscosity" && f.name != "Wall y+") && run.fields().boundary_names(0).is_empty());
+    assert!(run.fields().names(0).iter().all(|f| f.name != "Turbulent viscosity" && f.name != "Wall y+"));
+    assert!(run.fields().boundary_names(0).iter().all(|f| f.name != "Wall y+"));
     assert!(run.fields().cell_values(0, "Wall y+").is_none());
     assert!(!run.name().contains("SST"), "{}", run.name());
 }

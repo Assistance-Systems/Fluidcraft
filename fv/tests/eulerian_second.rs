@@ -44,7 +44,7 @@ fn setup(eulerian: Value, extra: Value, boundaries: Value) -> Setup {
 
 /// FNV-1a over the bits of every cell and boundary field the run shows (less the fields later
 /// versions added for every run: the Courant number, the wall shear stress and the boundary
-/// faces' velocity, pressure and mass flux).
+/// faces' velocity, pressure, mass and volume flux).
 fn fingerprint(run: &EulerianRun) -> u64 {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
     let mut eat = |v: &[f64]| {
@@ -59,7 +59,7 @@ fn fingerprint(run: &EulerianRun) -> u64 {
     for info in f.names(0).into_iter().filter(|i| i.name != "Courant number" && i.name != "Wall shear stress") {
         eat(&f.cell_values(0, &info.name).unwrap());
     }
-    for info in f.boundary_names(0).into_iter().filter(|i| !["Velocity", "Pressure", "Mass flux"].contains(&i.name.as_str())) {
+    for info in f.boundary_names(0).into_iter().filter(|i| !golden::for_reports(&i.name)) {
         eat(&f.boundary_values(0, &info.name).unwrap());
     }
     h

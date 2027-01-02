@@ -189,10 +189,10 @@ fn couette_flow_stays_exact_while_the_rotor_zone_slides_and_its_torque_is_report
         let gcl = (0..swept.len()).map(|c| swept[c].abs() * dt / vol[c]).fold(0.0, f64::max);
         assert!(gcl < 1e-12, "step {step}: a cell's faces sweep {gcl} of its volume");
     }
-    // the zone turned by 0.6 rad; the flow stayed (the mesh's own error is about 0.015 of the
+    // the zone turned by 0.6 rad; the flow stayed (the mesh's own error is about 0.006 of the
     // wall speed ΩR₁ = 1 m/s here)
     let error = velocity_error(&s, |_, x| exact(x));
-    assert!(error < 0.02, "largest velocity error {error} m/s");
+    assert!(error < 0.01, "largest velocity error {error} m/s");
     let ratio = torque(&s) / exact_torque();
     assert!((ratio - 1.0).abs() < 0.02, "torque {} N·m against {} N·m", torque(&s), exact_torque());
     // the rotor summary has the zone's torque, and the zone how far it turned
@@ -391,7 +391,7 @@ fn a_sliding_run_started_from_a_frozen_rotor_agrees_with_it() {
     }
     let diff = (0..u.len()).map(|c| (0..2).map(|i| (polar(&sliding, c)[i] - u[c][i]).abs()).fold(0.0, f64::max)).fold(0.0, f64::max);
     // the two discretisations differ by about the mesh's own error
-    assert!(diff < 0.02, "the sliding mesh moved {diff} m/s from the frozen rotor's flow");
+    assert!(diff < 0.005, "the sliding mesh moved {diff} m/s from the frozen rotor's flow");
     let ratio = torque(&sliding) / frozen_torque;
     assert!((ratio - 1.0).abs() < 0.02, "torque {} N·m against {frozen_torque} N·m of the frozen rotor", torque(&sliding));
 }

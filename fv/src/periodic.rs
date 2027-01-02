@@ -10,11 +10,10 @@
 //!
 //! A rotational period turns vectors: the velocity leaving through one side comes in through
 //! the other turned by the period's angle. Gradients and centre-to-centre vectors are turned
-//! into each cell's frame by the operators. The velocity components are solved one at a time,
-//! so the coupling between a component in one cell and the turned velocity of the cell across
-//! the period is handled as a deferred correction: the matrix couples component i to component
-//! i across the face, and [`turn_coupling`] moves the difference to the turned value into the
-//! source, from the latest velocities, every outer iteration. At convergence the coupling is
+//! into each cell's frame by the operators. The velocity components are solved one at a time:
+//! the matrix of component i holds what component i of the cell across the period makes of its
+//! turned velocity, and what the other two make goes into the source, from the latest velocities
+//! ([`turn_matrix`], and [`turn_neighbours`] for the fluxes). At convergence the coupling is
 //! exact. Every velocity gradient is made with the turned neighbour velocities
 //! ([`velocity_gradient`], [`component_gradients`]), its limiter goes by them
 //! ([`convected_gradient`]), the face fluxes turn the neighbour's velocity before it is
@@ -160,9 +159,9 @@ fn velocity_across(m: &FvMesh, u: &[ScalarField], f: usize, o: usize) -> V3 {
 }
 
 /// The gradient `g` of velocity component `i` as convection with `scheme` takes it: [`grad::for_convection`], or with
-/// `limit` [`grad::barth_jespersen`], against the velocities across rotational faces as the cell sees them.
+/// `limit` [`grad::limited_for_convection`], against the velocities across rotational faces as the cell sees them.
 pub fn convected_gradient(m: &FvMesh, u: &[ScalarField; 3], i: usize, g: &[V3], scheme: Convection, limit: bool) -> Vec<V3> {
-    let mut limited = if limit { grad::barth_jespersen(m, &u[i], g) } else { grad::for_convection(m, &u[i], g, scheme) };
+    let mut limited = if limit { grad::limited_for_convection(m, &u[i], g) } else { grad::for_convection(m, &u[i], g, scheme) };
     if m.mesh.coupled().is_some_and(|c| c.rotates()) {
         for c in rotational_cells(m) {
             limited[c] = convected_gradient_at(m, u, i, g[c], c, scheme, limit);
@@ -173,10 +172,31 @@ pub fn convected_gradient(m: &FvMesh, u: &[ScalarField; 3], i: usize, g: &[V3], 
 
 /// [`convected_gradient`] in cell `c`.
 fn convected_gradient_at(m: &FvMesh, u: &[ScalarField; 3], i: usize, g: V3, c: usize, scheme: Convection, limit: bool) -> V3 {
-    if limit || m.poor || grad::extrapolates(scheme) && m.overreaching().is_some_and(|o| o[c]) {
-        grad::barth_jespersen_among(m, &u[i], g, c, |f, o| velocity_across(m, u, f, o)[i])
+    let across = |f: usize, o: usize| velocity_across(m, u, f, o)[i];
+    if let Some(l) = m.bent_layers().filter(|l| l.holds(c)) {
+        l.slope(m, &u[i], g, c, across)
+    } else if limit || m.poor || grad::extrapolates(scheme) && m.overreaching().is_some_and(|o| o[c]) {
+        grad::barth_jespersen_among(m, &u[i], g, c, across)
     } else {
         g
+    }
+}
+
+/// The slopes `g` of the velocity `u` (its first `dims` components) for taking it to the faces that the fluid crosses, over the ways of
+/// [`FvMesh::way`]: made along the layer in the thin cells of layers that bend ([`grad::layers`]), and with `hold` only a part of them in cells
+/// that overreach beside a much thinner one ([`FvMesh::kept_slopes`]).
+pub(crate) fn slopes_to_faces(m: &FvMesh, u: &[ScalarField], g: &mut [Vec<V3>], dims: usize, hold: bool) {
+    let (layers, kept) = (m.bent_layers(), m.kept_slopes().filter(|_| hold));
+    if layers.is_none() && kept.is_none() {
+        return;
+    }
+    for (i, g) in g.iter_mut().enumerate().take(dims) {
+        let across = |f: usize, o: usize| velocity_across(m, u, f, o)[i];
+        let new = crate::team::map(m.n_cells(), crate::par::MIN_LEN, |c| match layers.filter(|l| l.holds(c)) {
+            Some(l) => l.slope(m, &u[i], g[c], c, across),
+            None => kept.map_or(g[c], |kept| g[c].map(|x| kept[c] * x)),
+        });
+        *g = new;
     }
 }
 
@@ -221,21 +241,21 @@ fn ls_matrix(m: &FvMesh, phi: &ScalarField, c: usize) -> [[f64; 3]; 3] {
 }
 
 /// The velocity on coupled internal face `f` (periodic or interface) in its owner's frame:
-/// each cell's value extrapolated with its gradient to the face as that cell sees it, the
-/// neighbour's turned into the owner's frame, then interpolated with the face's weight. `v`
-/// holds the cell values per component, `grads` their gradients (the first `dims`).
+/// each cell's value extrapolated with its gradient to the face as that cell sees it (over the
+/// way of [`FvMesh::way`]), the neighbour's turned into the owner's frame, then the mean of the two
+/// by their shares of the way between the centres. `v` holds the cell values per component, `grads` their gradients (the first `dims`).
 pub fn face_vector(m: &FvMesh, f: usize, v: &[Vec<f64>], grads: &[Vec<V3>], dims: usize) -> V3 {
     let (p, n) = (m.mesh.owner()[f], m.mesh.neighbour()[f]);
     let cc = m.mesh.cell_centres();
-    let (xp, xn) = (m.mesh.face_centres()[f], m.mesh.face_centre_seen_by(f, n));
+    let (xp, xn) = (m.way(f, p, sub(m.mesh.face_centres()[f], cc[p])), m.way(f, n, sub(m.mesh.face_centre_seen_by(f, n), cc[n])));
     let mut vp = [0.0; 3];
     let mut vn = [0.0; 3];
     for i in 0..dims {
-        vp[i] = v[i][p] + dot(grads[i][p], sub(xp, cc[p]));
-        vn[i] = v[i][n] + dot(grads[i][n], sub(xn, cc[n]));
+        vp[i] = v[i][p] + dot(grads[i][p], xp);
+        vn[i] = v[i][n] + dot(grads[i][n], xn);
     }
     let vn = m.from_neighbour(f, vn);
-    let w = m.weight[f];
+    let w = m.share_of_way(f);
     let mut out = [0.0; 3];
     for i in 0..dims {
         out[i] = w * vp[i] + (1.0 - w) * vn[i];
@@ -271,11 +291,39 @@ pub fn vector_laplacian(m: &FvMesh, u: &[ScalarField; 3], grad_u: &[Vec<V3>]) ->
     net
 }
 
-/// Deferred correction of the momentum equation of component `i` (matrix `a`, after its
-/// assembly) for rotational periodic faces: the matrix couples component i of the two cells, the
-/// physics couples component i of one cell to the turned velocity of the other. The difference
-/// goes to the source, from the current velocities. Does nothing without rotational faces.
-pub fn turn_coupling(m: &FvMesh, u: &[ScalarField; 3], i: usize, a: &mut LduMatrix) {
+/// The cell across a rotational period in the momentum equation of component `i` (matrix `a`, after its assembly): the
+/// matrix couples component i of the two cells, the physics couples component i of one cell to the turned velocity of the
+/// other. What component i itself makes of that velocity goes into the matrix, what the other two make goes to the source,
+/// from the current velocities. Does nothing without rotational faces.
+///
+/// The friction between two such cells takes ½a|u_p − R u_n|² off, and every component in its turn now makes the least of
+/// it, so it never grows, whatever the angle. With all of the difference in the source it grew where the faces of the pair
+/// hold a cell harder than its relaxation and its time step do, as beside thin cells in a slice of half a turn.
+pub fn turn_matrix(m: &FvMesh, u: &[ScalarField; 3], i: usize, a: &mut LduMatrix) {
+    let Some(c) = m.mesh.coupled().filter(|c| c.rotates()) else { return };
+    let (own, nb) = (m.mesh.owner(), m.mesh.neighbour());
+    let of_the_others = |c: usize| {
+        let mut v = [u[0].cells[c], u[1].cells[c], u[2].cells[c]];
+        v[i] = 0.0;
+        v
+    };
+    let mut along = [0.0; 3];
+    along[i] = 1.0;
+    for cf in c.faces() {
+        let f = cf.face;
+        let Some(t) = c.rotation_of(f) else { continue };
+        let (p, n) = (own[f], nb[f]);
+        a.source[p] -= a.upper[f] * t.rotate_back(of_the_others(n))[i];
+        a.source[n] -= a.lower[f] * t.rotate(of_the_others(p))[i];
+        let own_part = t.rotate(along)[i];
+        a.upper[f] *= own_part;
+        a.lower[f] *= own_part;
+    }
+}
+
+/// What the cells across a rotational period bring into `h`, the momentum equation of component `i` without its own
+/// cell's part, beyond the plain coupling of component i to component i in `a`: the turned velocity's difference from it.
+pub fn turn_neighbours(m: &FvMesh, u: &[ScalarField; 3], i: usize, a: &LduMatrix, h: &mut [f64]) {
     let Some(c) = m.mesh.coupled().filter(|c| c.rotates()) else { return };
     let (own, nb) = (m.mesh.owner(), m.mesh.neighbour());
     let vel = |c: usize| [u[0].cells[c], u[1].cells[c], u[2].cells[c]];
@@ -284,31 +332,43 @@ pub fn turn_coupling(m: &FvMesh, u: &[ScalarField; 3], i: usize, a: &mut LduMatr
         let Some(t) = c.rotation_of(f) else { continue };
         let (p, n) = (own[f], nb[f]);
         let (up, un) = (vel(p), vel(n));
-        let un_in_p = t.rotate_back(un);
-        let up_in_n = t.rotate(up);
-        a.source[p] -= a.upper[f] * (un_in_p[i] - un[i]);
-        a.source[n] -= a.lower[f] * (up_in_n[i] - up[i]);
+        h[p] -= a.upper[f] * (t.rotate_back(un)[i] - un[i]);
+        h[n] -= a.lower[f] * (t.rotate(up)[i] - up[i]);
     }
+}
+
+/// How the momentum equation made the face values of the velocity, for [`turn_explicit`].
+#[derive(Clone, Copy)]
+pub enum Carried<'a> {
+    /// Those of the upwind cells.
+    Upwind,
+    /// With a scheme that weighs the whole velocity: the shares of [`ops::velocity_shares`].
+    Shares(&'a [f64]),
+    /// With another scheme ([`Convection::weighs`]), whose gradients are limited always with `limit`, else on a poor mesh. `blend` has the upwind weights of the
+    /// cells of [`ops::convection_hybrid`], where the hybrid scheme takes them, and `to_faces` the gradients that convection takes
+    /// in place of the full ones, where there are any (`grad::walls`).
+    Scheme { scheme: Convection, blend: Option<&'a [f64]>, limit: bool, to_faces: Option<&'a [Vec<V3>; 3]> },
 }
 
 /// Deferred correction of the explicit parts of the momentum equation of component `i` (matrix
 /// `a`) at rotational periodic faces. The operators form them one component at a time, from
 /// the other cell's component i: the higher-order part of convection ([`ops::convection`] with
-/// `scheme` and the volume fluxes `flux`; its gradient limited as the momentum equation limits
-/// it, always with `limit`, else on a poor mesh) and the non-orthogonal part of diffusion
+/// the volume fluxes `flux`, as `carried` says) and the non-orthogonal part of diffusion
 /// ([`ops::laplacian`] with `gamma` on the faces). Here each cell gets them from the other cell's
 /// turned velocity and velocity gradient, as across an ordinary face; the difference goes to the
-/// source. `blend` has the upwind weights of the cells of [`ops::convection_hybrid`], where the hybrid
-/// scheme takes them. Does nothing without rotational faces.
-#[allow(clippy::too_many_arguments)]
-pub fn turn_explicit(m: &FvMesh, u: &[ScalarField; 3], i: usize, a: &mut LduMatrix, flux: &[f64], gamma: &[f64], scheme: Convection, blend: Option<&[f64]>, limit: bool) {
+/// source. Does nothing without rotational faces.
+pub fn turn_explicit(m: &FvMesh, u: &[ScalarField; 3], i: usize, a: &mut LduMatrix, flux: &[f64], gamma: &[f64], carried: Carried) {
     let Some(c) = m.mesh.coupled().filter(|c| c.rotates()) else { return };
     let (own, nb) = (m.mesh.owner(), m.mesh.neighbour());
     let (fc, cc) = (m.mesh.face_centres(), m.mesh.cell_centres());
     let vel = |c: usize| [u[0].cells[c], u[1].cells[c], u[2].cells[c]];
     // the velocity gradient of a cell, one row per component, and as convection limits it
     let tensor = |c: usize| [0, 1, 2].map(|j| gradient_at(m, u, j, c));
-    let limited = |c: usize, g: [V3; 3]| [0, 1, 2].map(|j| convected_gradient_at(m, u, j, g[j], c, scheme, limit));
+    let limited = |c: usize, g: [V3; 3]| {
+        let Carried::Scheme { scheme, limit, to_faces, .. } = carried else { return g };
+        let g = to_faces.map_or(g, |g| [0, 1, 2].map(|j| g[j][c]));
+        [0, 1, 2].map(|j| convected_gradient_at(m, u, j, g[j], c, scheme, limit))
+    };
     let times = |g: &[V3; 3], x: V3| [dot(g[0], x), dot(g[1], x), dot(g[2], x)];
     for cf in c.faces() {
         let f = cf.face;
@@ -325,46 +385,31 @@ pub fn turn_explicit(m: &FvMesh, u: &[ScalarField; 3], i: usize, a: &mut LduMatr
         // other one gets the change turned
         let extrapolated = |share: f64, a: &mut LduMatrix| {
             if from_p {
-                let du = times(&limited(p, gp), sub(fc[f], cc[p]));
+                let du = times(&limited(p, gp), m.way(f, p, sub(fc[f], cc[p])));
                 a.source[n] += share * fl * (t.rotate(du)[i] - du[i]);
             } else {
-                let du = times(&limited(n, gn), sub(m.mesh.face_centre_seen_by(f, n), cc[n]));
+                let du = times(&limited(n, gn), m.way(f, n, sub(m.mesh.face_centre_seen_by(f, n), cc[n])));
                 a.source[p] -= share * fl * (t.rotate_back(du)[i] - du[i]);
             }
         };
-        match scheme {
-            Convection::Upwind => {}
-            Convection::LinearUpwind => extrapolated(1.0, a),
-            Convection::Central | Convection::LimitedLinear | Convection::BoundedCentral | Convection::Hybrid => {
-                // the hybrid scheme's share of linear upwind
+        // how much of the scheme is linear upwind, and how much linear interpolation
+        let (upwind, linear) = match carried {
+            Carried::Upwind | Carried::Scheme { scheme: Convection::Upwind, .. } => (0.0, 0.0),
+            Carried::Shares(s) => (0.0, s[f]),
+            Carried::Scheme { scheme: Convection::LinearUpwind, .. } => (1.0, 0.0),
+            Carried::Scheme { blend, .. } => {
                 let upwind = blend.map_or(0.0, |s| s[p].max(s[n]).clamp(0.0, 1.0));
-                if upwind > 0.0 {
-                    extrapolated(upwind, a);
-                }
-                // the upwind cell's change towards the downwind one, in the upwind cell's frame
-                let du = if from_p { times(&limited(p, gp), m.delta_from(f, p)) } else { times(&limited(n, gn), m.delta_from(f, n)) };
-                let corr = |xp: f64, xn: f64, dd: f64| {
-                    let (x_up, x_dn) = if from_p { (xp, xn) } else { (xn, xp) };
-                    let linear = w * xp + (1.0 - w) * xn - x_up;
-                    match scheme {
-                        Convection::Central | Convection::Hybrid => return (1.0 - upwind) * linear,
-                        Convection::BoundedCentral => return ops::bounded_central_weight(x_up, x_dn, dd) * linear,
-                        _ => {}
-                    }
-                    let jump = x_dn - x_up;
-                    if jump.abs() <= 1e-300 {
-                        return 0.0;
-                    }
-                    let r = 2.0 * dd / jump - 1.0;
-                    (2.0 * r).clamp(0.0, 1.0) * linear
-                };
-                let plain = corr(vp[i], vn[i], du[i]);
-                let (du_p, du_n) = if from_p { (du, t.rotate(du)) } else { (t.rotate_back(du), du) };
-                let in_p = corr(vp[i], t.rotate_back(vn)[i], du_p[i]);
-                let in_n = corr(t.rotate(vp)[i], vn[i], du_n[i]);
-                a.source[p] -= fl * (in_p - plain);
-                a.source[n] += fl * (in_n - plain);
+                (upwind, 1.0 - upwind)
             }
+        };
+        if upwind > 0.0 {
+            extrapolated(upwind, a);
+        }
+        if linear > 0.0 {
+            let more = |xp: f64, xn: f64| linear * (w * xp + (1.0 - w) * xn - if from_p { xp } else { xn });
+            let plain = more(vp[i], vn[i]);
+            a.source[p] -= fl * (more(vp[i], t.rotate_back(vn)[i]) - plain);
+            a.source[n] += fl * (more(t.rotate(vp)[i], vn[i]) - plain);
         }
 
         // diffusion: the non-orthogonal part, from the face gradient w G_p + (1 − w) R⁻¹ G_n R
@@ -794,7 +839,7 @@ pub fn add_drivers(flow: &mut Simple, reg: &Region, node: &str, pairs: &[PairRep
 mod tests {
     use super::*;
     use crate::field::Bc;
-    use fluidcraft_mesh::block::BlockMesh;
+    use fluidcraft_mesh::block::{BlockMesh, CellShape};
     use fluidcraft_mesh::PatchKind;
 
     fn joined() -> (FvMesh, fluidcraft_mesh::periodic::PairReport) {
@@ -835,6 +880,41 @@ mod tests {
         let g = grad::least_squares(&m, &phi);
         for (c, gc) in g.iter().enumerate() {
             assert!((gc[0]).abs() < 1e-9 && (gc[1] - 1.0).abs() < 1e-9 && (gc[2] - 2.0).abs() < 1e-9, "cell {c}: {gc:?}");
+        }
+    }
+
+    /// The slopes that take the velocity to the faces know nothing of the axes: those of a velocity that is turned are the slopes, turned.
+    #[test]
+    fn the_slopes_to_the_faces_turn_with_the_velocity() {
+        for shape in [CellShape::Hex, CellShape::Prism, CellShape::Tet, CellShape::Poly] {
+            // (cells 32 times as long as high and uneven, the lowest row pressed flat: many of them overreach, and boxes and bricks are thin cells of layers that bend)
+            let mut mesh = BlockMesh::new([10, 7, 7], [0.0; 3], [320.0, 7.0, 7.0]).shape(shape).distort(0.2).build().unwrap();
+            mesh.set_points(mesh.points().iter().map(|&[x, y, z]| [x, if y < 1.0 { 0.15 * y } else { y - 0.85 }, z]).collect());
+            let m = FvMesh::new(mesh);
+            assert!(m.kept_slopes().is_some() || matches!(shape, CellShape::Hex | CellShape::Poly) && m.bent_layers().is_some(), "{shape:?}");
+            let noise = |c: usize, i: usize| ((c * c * 7919 + 331 * i) % 1009) as f64 / 1009.0 - 0.5;
+            let turn = |v: V3| fluidcraft_mesh::coupled::Rigid::rotation([1.0, 2.0, -0.5], [0.0; 3], 0.7).rotate(v);
+            let slopes = |of: &dyn Fn(usize) -> V3| {
+                let u = [0, 1, 2].map(|i| {
+                    let mut s = ScalarField::uniform(&m, "u", 0.0, Bc::ZeroGradient);
+                    s.cells = (0..m.n_cells()).map(|c| of(c)[i]).collect();
+                    s.update_boundary(&m, None);
+                    s
+                });
+                let mut g = velocity_gradients(&m, &u);
+                slopes_to_faces(&m, &u, &mut g, 3, true);
+                g
+            };
+            let plain = slopes(&|c| [0, 1, 2].map(|i| noise(c, i)));
+            let turned = slopes(&|c| turn([0, 1, 2].map(|i| noise(c, i))));
+            let (mut most, mut off) = (0.0f64, 0.0f64);
+            for c in 0..m.n_cells() {
+                for k in 0..3 {
+                    let (had, got) = (turn([0, 1, 2].map(|i| plain[i][c][k])), [0, 1, 2].map(|i| turned[i][c][k]));
+                    (0..3).for_each(|i| (most, off) = (most.max(got[i].abs()), off.max((got[i] - had[i]).abs())));
+                }
+            }
+            assert!(off < 1e-11 * most, "{shape:?}: {off:.1e} off of {most:.1e}");
         }
     }
 

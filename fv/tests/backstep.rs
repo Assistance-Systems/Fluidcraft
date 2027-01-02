@@ -23,8 +23,8 @@ const SST_VS_EXPERIMENT: Limits = Limits {
 };
 
 /// SST against CFL3D SST on TMR's grid (code to code). Measured on the coarse and the fine grid:
-/// x_r 0.18 and 0.15 H short, C_f within 0.4 % ahead of the step, 3 % at the strongest backflow
-/// and 4 % in the recovery, u/U_ref rms at most 0.010.
+/// x_r 0.17 and 0.13 H short, C_f within 0.3 % ahead of the step, 1 % at the strongest backflow
+/// and 4 % in the recovery, u/U_ref rms at most 0.007.
 const SST_VS_CFL3D: Limits = Limits {
     x_r: 0.25,
     cf_upstream: 0.02,
@@ -72,8 +72,8 @@ fn backstep_sst_all_y_plus() {
     sst(Grid::coarse(), WallTreatment::AllYPlus, &Controls::default());
 }
 
-/// Twice as fine in each direction (about 47 000 cells, y+ ≈ 0.5); about 6 300 iterations,
-/// close to an hour. Each iteration moves the solution less on this grid, so the default
+/// Twice as fine in each direction (about 47 000 cells, y+ ≈ 0.5); about 5 900 iterations,
+/// a quarter of an hour. Each iteration moves the solution less on this grid, so the default
 /// settle criterion would stop it further from convergence: the recovery's wall shear has to
 /// stay within half the band over twice the window.
 #[test]

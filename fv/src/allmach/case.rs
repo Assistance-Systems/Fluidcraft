@@ -22,9 +22,10 @@
 //!   treatment of the physics decides); the model transports k and ω without the density
 //!   (kinematically), and takes the molecular viscosity of every cell and wall face from the gas
 //!   ([`crate::local_viscosity`]).
-//! * **Relaxation.** A steady run takes SIMPLEC with a momentum under-relaxation of 0.9 and the
-//!   pressure as it is (1.0 on hexahedra): the gas settles at Mach 0.8 with it and not with the
-//!   incompressible solver's 0.6.
+//! * **Relaxation.** A steady run takes SIMPLEC with the velocity's under-relaxation of any other flow
+//!   (0.6) and the pressure as it is (1.0 on hexahedra). The gas settles at Mach 0.8 with it because
+//!   the pressure takes the velocity's step in pseudo-time and the inlets do not feed the sound waves
+//!   ([`crate::density`]).
 //!
 //! Shock waves are not captured: the energy equation is not the conservative one a shock needs (the
 //! advisor warns from Mach 0.7, and the density-based solver captures them). What else this version
@@ -38,9 +39,10 @@
 #![allow(clippy::result_large_err)]
 
 use crate::density::{Compressible, Gas, Law, Temperature, VariableDensity, ViscosityLaw};
+use crate::field::ScalarField;
 use crate::simple::Simple;
 use fluidcraft_case::field::FieldInfo;
-use fluidcraft_case::gas::{Viscosity, R_UNIVERSAL};
+use fluidcraft_case::gas::{total_pressure_ratio, Viscosity, R_UNIVERSAL};
 use fluidcraft_case::setup::{Boundary, BoundaryKind, Continuum, Material, Region, Setup};
 use fluidcraft_case::solver::SolverError;
 use fluidcraft_case::species::GasProperties;
@@ -165,8 +167,10 @@ pub fn check_boundary(b: &Boundary, bnode: &str) -> Result<(), SolverError> {
 /// Build the compressible gas into `flow`, after its temperature scalar and its starting
 /// pressure: the density from the absolute pressure and the temperature, the pressure
 /// equation's compressibility, the pressure work and the viscous heating of the energy equation.
-/// `transient`: the run is in time.
-pub fn build(flow: &mut Simple, plan: &GasPlan, transient: bool, pnode: &str) -> Result<(), SolverError> {
+///
+/// The relaxation is that of any other flow. A steady gas had 0.9 for the velocity until 2026-12-26, whatever the mesh. It had
+/// been tried on boxes: in a straight duct and a nozzle of tetrahedra or prisms the flow was lost.
+pub fn build(flow: &mut Simple, plan: &GasPlan, pnode: &str) -> Result<(), SolverError> {
     let t = flow.scalar_index("T").ok_or_else(|| err("an ideal gas needs its temperature: the energy equation is off", pnode, "switch heat on in the physics"))?;
     let props = GasProperties {
         molar_mass: plan.molar_mass,
@@ -179,35 +183,49 @@ pub fn build(flow: &mut Simple, plan: &GasPlan, transient: bool, pnode: &str) ->
     let density = VariableDensity::new(&flow.m, law, ViscosityLaw::Gas(plan.viscosity), plan.rho_ref, None);
     flow.enable_variable_density(density).map_err(|e| err(e, pnode, "check the temperatures of the boundaries and the starting temperature"))?;
     flow.enable_compressible(Compressible::new(plan.specific_heat, plan.prandtl)).map_err(|e| err(e, pnode, "check the gas's heat properties"))?;
-    // SIMPLEC with the pressure as it is settles the gas up to Mach 0.8 (the incompressible
-    // solver's 0.6 does not at the top of the range); a run in time keeps its own
-    if !transient {
-        flow.settings.alpha_u = 0.9;
-    }
     Ok(())
 }
 
-/// The fields of the gas for the field list: the density, the absolute pressure, the Mach number,
-/// the total temperature and total pressure, the viscosity. Empty without a compressible gas.
+/// The fields of the gas for the field list: the density, what its state makes ([`state`]) and the viscosity. Empty without a
+/// compressible gas.
 pub fn fields(flow: &Simple) -> Vec<(FieldInfo, Vec<f64>)> {
-    let Some(d) = flow.density.as_ref().filter(|d| d.compressible.is_some()) else { return vec![] };
-    let (Law::IdealGas { pressure: p_ref, temperature: Temperature::Scalar(ti), gases }, Some(c)) = (&d.law, d.compressible) else { return vec![] };
+    let (Some(d), Some(made)) = (&flow.density, state(flow, |f| &f.cells)) else { return vec![] };
+    let mut v = vec![(info("Density", "kg/m³"), d.cells.iter().map(|r| r * d.rho_ref).collect())];
+    v.extend(made);
+    v.push((info("Viscosity", "Pa·s"), d.mu.iter().map(|m| m * d.rho_ref).collect()));
+    v
+}
+
+/// The same on the boundary faces, for the reports there: what the gas's state makes of the values on them. Empty without a
+/// compressible gas.
+pub fn face_fields(flow: &Simple) -> Vec<(FieldInfo, Vec<f64>)> {
+    state(flow, |f| &f.boundary).unwrap_or_default()
+}
+
+fn info(name: &str, unit: &str) -> FieldInfo {
+    FieldInfo { name: name.into(), unit: unit.into(), components: 1 }
+}
+
+/// What the pressure, the temperature and the speed of the gas make together where `at` reads them (in the cells, or on the
+/// boundary faces): the absolute pressure, the Mach number, the total temperature, and the total pressure. That one is measured
+/// from the reference pressure, as the pressure is, so that a coefficient of it and a loss between two sections are those of the
+/// other solvers; the absolute total pressure is measured from vacuum. `None` without a compressible gas.
+fn state(flow: &Simple, at: fn(&ScalarField) -> &[f64]) -> Option<Vec<(FieldInfo, Vec<f64>)>> {
+    let d = flow.density.as_ref()?;
+    let (Law::IdealGas { pressure: p_ref, temperature: Temperature::Scalar(ti), gases }, Some(c)) = (&d.law, d.compressible) else { return None };
     let r = R_UNIVERSAL / gases.first().map_or(0.028_964_7, |g| g.props.molar_mass);
     let gamma = c.cp / (c.cp - r);
-    let temp = &flow.scalars[*ti].field.cells;
-    let info = |name: &str, unit: &str| FieldInfo { name: name.into(), unit: unit.into(), components: 1 };
-    let n = flow.m.n_cells();
-    let speed2 = |i: usize| (0..3).map(|k| flow.u[k].cells[i].powi(2)).sum::<f64>();
-    let absolute: Vec<f64> = flow.p.cells.iter().map(|p| p_ref + d.rho_ref * p).collect();
-    let mach: Vec<f64> = (0..n).map(|i| (speed2(i) / (gamma * r * temp[i].max(1.0))).sqrt()).collect();
-    let total_t: Vec<f64> = (0..n).map(|i| temp[i] + speed2(i) / (2.0 * c.cp)).collect();
-    let total_p: Vec<f64> = (0..n).map(|i| absolute[i] * (1.0 + 0.5 * (gamma - 1.0) * mach[i] * mach[i]).powf(gamma / (gamma - 1.0))).collect();
-    vec![
-        (info("Density", "kg/m³"), d.cells.iter().map(|r| r * d.rho_ref).collect()),
+    let (p, temp, u) = (at(&flow.p), at(&flow.scalars[*ti].field), [0, 1, 2].map(|k| at(&flow.u[k])));
+    let speed2 = |i: usize| u.iter().map(|u| u[i].powi(2)).sum::<f64>();
+    let absolute: Vec<f64> = p.iter().map(|p| p_ref + d.rho_ref * p).collect();
+    let mach: Vec<f64> = (0..p.len()).map(|i| (speed2(i) / (gamma * r * temp[i].max(1.0))).sqrt()).collect();
+    let total_t: Vec<f64> = (0..p.len()).map(|i| temp[i] + speed2(i) / (2.0 * c.cp)).collect();
+    let total_p: Vec<f64> = absolute.iter().zip(&mach).map(|(p, m)| p * total_pressure_ratio(gamma, *m)).collect();
+    Some(vec![
         (info("Absolute pressure", "Pa"), absolute),
         (info("Mach number", ""), mach),
         (info("Total temperature", "K"), total_t),
-        (info("Total pressure", "Pa"), total_p),
-        (info("Viscosity", "Pa·s"), d.mu.iter().map(|m| m * d.rho_ref).collect()),
-    ]
+        (info("Total pressure", "Pa"), total_p.iter().map(|p| p - p_ref).collect()),
+        (info("Absolute total pressure", "Pa"), total_p),
+    ])
 }

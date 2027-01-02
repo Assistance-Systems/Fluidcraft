@@ -40,9 +40,8 @@ fn fingerprint(s: &FvSolver) -> u64 {
             eat(&x.to_bits().to_le_bytes());
         }
     }
-    // the flow on every boundary face (velocity, pressure, mass flux), shown for surface reports
-    // since these fingerprints were taken (#228), is left out: the solver works it out from the same state
-    for info in f.boundary_names(0).into_iter().filter(|i| !REPORT_FACE_FIELDS.contains(&i.name.as_str())) {
+    // (less what it shows on the faces for reports, which it works out from the same state)
+    for info in f.boundary_names(0).into_iter().filter(|i| !golden::for_reports(&i.name)) {
         for x in f.boundary_values(0, &info.name).unwrap().iter() {
             eat(&x.to_bits().to_le_bytes());
         }
@@ -52,9 +51,6 @@ fn fingerprint(s: &FvSolver) -> u64 {
     }
     h
 }
-
-/// The boundary-face fields the solver shows for surface reports.
-const REPORT_FACE_FIELDS: [&str; 3] = ["Velocity", "Pressure", "Mass flux"];
 
 /// Still air in the box with `physics` merged into the physics: a feeder wall on the left, a
 /// drain on the right, the floor and the roof walls.
@@ -131,7 +127,11 @@ fn film_fingerprints() -> [u64; 3] {
 /// `golden/mod.rs`).
 /// The third was taken again on 2026-12-25 (it was 12620882387336065771), when the face fluxes of
 /// the gas were worked out in another order: every field is the same within 2·10⁻¹³ of itself.
-const FILMS_BEFORE: [u64; 3] = [517612029811563897, 5264249733872997609, 3255266177589443522];
+/// The third was taken again on 2027-01-01 (it was 3255266177589443522), when the pressure on a
+/// wall came to count what the air beside it does: the pressure, 0.006 Pa at most, moved by up to
+/// 4 %, the speed of the air by less than 10⁻³ of itself. The films that run in still air kept
+/// theirs.
+const FILMS_BEFORE: [u64; 3] = [517612029811563897, 5264249733872997609, 4597627525331109277];
 
 /// Film runs without heat, evaporation or icing give the same results as before, bit for bit.
 #[test]

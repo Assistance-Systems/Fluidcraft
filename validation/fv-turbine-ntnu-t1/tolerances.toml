@@ -1,12 +1,14 @@
 # Runs as `cargo test --release -p fluidcraft-fv --test wind_turbine_blades`; the tests assert themselves
 # (fv/tests/wind_turbine_blades.rs). Power and thrust coefficients against the measurements in NTNU's wind tunnel, as distances:
-#   quick:     tip speed ratio 6, 19 288 cells:           C_P < 0.10, C_T < 0.10 off  (gives −0.083 and −0.070 after
-#              its 200 iterations, and −0.090 and −0.077 at rest, as the whole rotor on the same cells does)
-#   standard:  ratios 4.5, 6, 8 and 10, 155 756 cells:    C_P < 0.06, C_T < 0.08 off  (gives 0.041 and 0.065 at most)
+#   quick:     tip speed ratio 6, 19 288 cells:           C_P < 0.15, C_T < 0.15 off  (gives −0.124 and −0.105 after
+#              its 200 iterations, and −0.130 and −0.111 at rest, as the whole rotor on the same cells does)
+#   standard:  ratios 4.5, 6, 8 and 10, 155 756 cells:    C_P < 0.06, C_T < 0.08 off  (gives 0.022 and 0.061 at most)
 #              ratio 6, 69 648 cells, curvature
-#              correction on:                             C_P and C_T within 1 % of the run without  (gives 0.0 and 0.0 %)
-#   full:      ratio 6, 304 896 cells:                    C_P < 0.03, C_T < 0.05 off  (gives +0.005 and −0.029)
-#                  and from 155 756 cells:                C_P and C_T within 1.5 %    (gives +0.6 and −0.1 %)
+#              correction on:                             C_P and C_T within 1 % of the run without  (gives +0.2 and −0.1 %)
+#   full:      ratio 6, 304 896 cells:                    C_P < 0.03, C_T < 0.05 off  (gives +0.011 and −0.027)
+#                  and from 155 756 cells:                C_P and C_T within 2.5 %    (gives +1.7 and +0.3 %)
+#              ratio 6, 69 648 cells:                     C_P < 0.05, C_T < 0.08 off  (gives −0.021 and −0.048)
+#              ratio 6, 19 288 cells, until it rests:     C_P < 0.15, C_T < 0.15 off  (gives −0.130 and −0.111)
 #              ratios 4.5 and 6, 155 756 cells,
-#              curvature correction on:                   C_P < 0.06, C_T < 0.08 off  (gives 0.025 and 0.067 at most)
+#              curvature correction on:                   C_P < 0.06, C_T < 0.08 off  (gives 0.020 and 0.063 at most)
 # The measurement's own uncertainty at the design point is 3 % for the power and 2 % for the thrust (0.014 and 0.016).

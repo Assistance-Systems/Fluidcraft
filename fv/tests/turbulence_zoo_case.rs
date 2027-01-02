@@ -165,15 +165,20 @@ fn fingerprints(extra: &Value) -> Vec<u64> {
 /// 0x44e6_e7b7_f7af_9719, 0x6800_dded_4ba8_bad1, 0xd290_3ea1_b1bf_c33e, 0xcd99_0b7f_c88f_2802, 0x466a_4dfa_6799_7ed5,
 /// 0xd632_8a4c_870f_5a34, 0xc35d_d824_3e83_2b78 and 0xcce4_9834_e767_fdac). In the six steady runs only the speed across the channel
 /// moved by more than 4·10⁻⁵ of itself, and it was 2·10⁻⁶ m/s at most. The LES and the DES run had let 0.1 m/s through the planes.
+/// All eight were taken again on 2027-01-01 (they were 0x6736_9749_93af_b5ff, 0x9e5a_d48d_a423_f7cf, 0xb09f_4f78_d98e_c5e4,
+/// 0x5066_83ca_db4b_8678, 0x4dd9_bc17_60e0_b8d3, 0x60d3_fd3f_9bea_c6fb, 0xd1de_3c2d_026e_f8b5 and 0x6896_f4c4_5888_ac26), when the pressure
+/// on a wall came to count what the fluid beside it does, a steady run came to be held back by a time step of its own, the turbulent stress
+/// got its transposed half, and the scheme that limits the velocity came to do so with one share for all of it. By how much is told in
+/// `local_viscosity_unchanged.rs`, which has the same channel.
 const BEFORE: [u64; 8] = [
-    0x6736_9749_93af_b5ff,
-    0x9e5a_d48d_a423_f7cf,
-    0xb09f_4f78_d98e_c5e4,
-    0x5066_83ca_db4b_8678,
-    0x4dd9_bc17_60e0_b8d3,
-    0x60d3_fd3f_9bea_c6fb,
-    0xd1de_3c2d_026e_f8b5,
-    0x6896_f4c4_5888_ac26,
+    0x1e87_8d3d_bef3_b324,
+    0x2395_62bd_b296_c6ce,
+    0x6fdf_7f5f_4188_05fd,
+    0xfb48_8543_fb37_fd25,
+    0xd83e_9832_fd69_ee08,
+    0xa474_7e50_04ce_fc99,
+    0x8b70_2b4e_655a_e609,
+    0xdf53_5b75_bc47_7061,
 ];
 
 #[test]

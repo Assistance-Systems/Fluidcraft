@@ -5,7 +5,7 @@ title = "Plane Poiseuille flow with SIMPLEC"
 # case data (physical set-up) for the solver or test that reads it.
 [harness]
 solver = "fv"
-status = "partial"
+status = "verified"
 work_package = "VAL-02"
 tests = "SIMPLEC pressure-velocity coupling, Rhie-Chow, second-order velocity on five cell shapes"
 doc = "VALIDATION.md#finite-volume-solver-laminar-flow-with-simplec"

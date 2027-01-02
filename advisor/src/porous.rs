@@ -37,6 +37,9 @@ pub struct PorousFacts {
     pub twine_re: Option<f64>,
     /// The zone as the case has it (without provenance), for fixes (`zone.set`).
     pub zone_json: serde_json::Value,
+    /// The run has a free surface, whose solver loses a part of the pressure drop at the zone's faces.
+    #[serde(default)]
+    pub free_surface: bool,
     /// The solver of the case when it does not include porous zones and nets ("the density-based
     /// solver"); None when the zone acts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -55,7 +58,7 @@ pub const MIN_CELLS_ACROSS: f64 = 3.0;
 pub const RESISTIVE: f64 = 100.0;
 
 /// The pressure drop per cell along the flow, in dynamic pressures, above which the jump in
-/// resistance at a porous zone's faces costs a visible share of its pressure drop.
+/// resistance at a porous zone's faces costs a visible share of its pressure drop under a free surface.
 pub const CELL_LOSS: f64 = 2.0;
 
 fn node(p: &PorousFacts) -> NodePath {
@@ -94,7 +97,9 @@ pub(crate) fn rules(f: &Facts, v: &mut Vec<Issue>) {
             screen_range(p, v);
         } else {
             units(p, v);
-            cell_loss(p, v);
+            if p.free_surface {
+                cell_loss(p, v);
+            }
         }
         if steady && !p.net {
             if let Some(k) = p.loss.filter(|k| *k > RESISTIVE) {
@@ -138,13 +143,12 @@ fn cells_across(p: &PorousFacts, v: &mut Vec<Issue>) {
     }
 }
 
-/// A porous zone whose cells each take much of the dynamic pressure: at its faces, where the
-/// resistance jumps, the collocated coupling makes the cell velocities wiggle and the pressure
-/// drop comes out low by about one cell's share. The share, `1.7 λ / (λ + 1.6)` cells with λ half
-/// the dynamic pressures per cell, is fitted to the pressure difference across a uniform zone
-/// in a channel (validation/fv-packed-bed-ergun): 0.4 cells at λ = 0.5, 1 at λ = 2, 1.5 at λ = 8;
-/// the zone's reported pressure drop (power over flow rate) misses a little less (1.2 cells at
-/// λ = 8).
+/// A porous zone in a free-surface run whose cells each take much of the dynamic pressure: at its faces, where the
+/// resistance jumps, the solver takes the pressure halfway between the cells, so the velocities of the cells there are off
+/// and the pressure drop comes out low by up to one cell's share. The share, `λ / (λ + 3.5)` cells with λ half
+/// the dynamic pressures per cell, is fitted to the pressure difference across a slab 20 cells thick in a channel full of
+/// water: 0.25 cells at λ = 1, 0.52 at λ = 4, 0.82 at λ = 20, 0.98 at λ = 200. (With a single fluid the resistance acts
+/// through the faces, and nothing is lost.)
 fn cell_loss(p: &PorousFacts, v: &mut Vec<Issue>) {
     let (Some(loss), Some(across), Some(cell)) = (p.loss, p.across, p.cell) else { return };
     if !(across > 0.0 && cell > 0.0) {
@@ -156,12 +160,12 @@ fn cell_loss(p: &PorousFacts, v: &mut Vec<Issue>) {
         return;
     }
     let lambda = 0.5 * per_cell;
-    let error = 100.0 * 1.7 * lambda / (lambda + 1.6) / n;
+    let error = 100.0 * lambda / (lambda + 3.5) / n;
     v.push(
         Issue::info(
             node(p),
             format!(
-                "zone \"{}\" takes about {} dynamic pressures in each cell along the flow ({:.0} cells of {} m): where the resistance jumps at its faces the cell velocities wiggle and its pressure drop comes out low by about one cell's share, here roughly {} %; finer cells in the zone (a refinement zone around it) shrink both",
+                "zone \"{}\" takes about {} dynamic pressures in each cell along the flow ({:.0} cells of {} m): with a free surface the velocities in the cells at its faces are off, and its pressure drop comes out low by roughly {} %; finer cells in the zone (a refinement zone around it) shrink the error",
                 p.zone,
                 short(per_cell),
                 n,

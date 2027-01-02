@@ -77,74 +77,76 @@ Lengths in step heights H = 1, x = 0 at the step.
 
 | Mesh | Cells | y+ (mean, max) | Wall treatment | Iterations | x_r/H | vs experiment 6.26 ± 0.10 | vs CFL3D SST 6.543 |
 |---|---|---|---|---|---|---|---|
-| coarse | 11 744 | 1.00, 1.6 | LowYPlus | 1 900 | 6.360 | +0.100 (+1.6 %) | −0.183 (−2.8 %) |
-| coarse | 11 744 | 1.00, 1.6 | AllYPlus | 1 875 | 6.360 | +0.100 (+1.6 %) | −0.183 (−2.8 %) |
-| fine | 46 976 | 0.50, 0.93 | LowYPlus | 6 125 | 6.397 | +0.137 (+2.2 %) | −0.146 (−2.2 %) |
+| coarse | 11 744 | 1.00, 1.6 | LowYPlus | 1 700 | 6.375 | +0.115 (+1.8 %) | −0.168 (−2.6 %) |
+| coarse | 11 744 | 1.00, 1.6 | AllYPlus | 1 700 | 6.375 | +0.115 (+1.8 %) | −0.168 (−2.6 %) |
+| fine | 46 976 | 0.50, 0.93 | LowYPlus | 5 925 | 6.409 | +0.149 (+2.4 %) | −0.134 (−2.0 %) |
 | CFL3D SSTm, TMR's second-finest grid | ≈ 320 000 | | | | 6.543 | +0.283 (+4.5 %) | |
 
-At y+ ≈ 1 the two wall treatments give the same flow: x_r/H is 6.360 with both, C_f differs by
-0.1 % at most and the highest C_p by 0.0001. The all-y+ blend is the low-Reynolds wall there,
-and SST's wall ω is the same in both. Only the iterations differ a little on the way (x_r/H
-6.010 and 6.086 at iteration 475; from iteration 1 075 on the printed x_r agree within
-0.001 H).
+Run again on 2027-01-01, with the solver's corrections of that week (see the change log): the
+bubble is 0.015 H longer on the coarse grid and 0.012 H on the fine one, and C_f and C_p lie a
+little nearer to CFL3D's.
+
+At y+ ≈ 1 the two wall treatments give the same flow: x_r/H is 6.375 with both, C_f differs by
+0.1 % at most and the highest C_p by less than 0.0001. The all-y+ blend is the low-Reynolds
+wall there, and SST's wall ω is the same in both. Only the iterations differ a little on the way
+(x_r/H 6.222 and 6.102 at iteration 275; from iteration 1 025 on the printed x_r agree).
 
 **Skin friction on the lower wall** (LowYPlus):
 
 | x/H | coarse | fine | experiment | CFL3D SST | coarse vs CFL3D | fine vs CFL3D |
 |---|---|---|---|---|---|---|
-| −3.956 | 2.937e-3 | 2.939e-3 | 2.880e-3 | 2.934e-3 | +0.1 % | +0.2 % |
-| −0.804 | 3.127e-3 | 3.130e-3 | 3.110e-3 | 3.139e-3 | −0.4 % | −0.3 % |
-| 1.804 | −5.20e-4 | −4.86e-4 | −1.10e-4 | −3.66e-4 | | |
-| 3.804 (strongest backflow) | −1.390e-3 (lowest, at 3.70) | −1.39e-3 (lowest, at 3.69) | −1.02e-3 | −1.429e-3 | −3 % | −3 % |
-| 7.090 | 4.42e-4 | 4.18e-4 | 4.50e-4 | 3.55e-4 | | |
-| 11.196 | 1.504e-3 | 1.495e-3 | 1.540e-3 | 1.521e-3 | −1.1 % | −1.7 % |
-| 20.196 | 1.819e-3 | 1.810e-3 | 2.020e-3 | 1.838e-3 | −1.0 % | −1.5 % |
-| 35.994 | 1.921e-3 | 1.903e-3 | 2.300e-3 | 1.977e-3 | −2.8 % | −3.8 % |
+| −3.956 | 2.936e-3 | 2.939e-3 | 2.880e-3 | 2.934e-3 | +0.1 % | +0.2 % |
+| −0.804 | 3.129e-3 | 3.132e-3 | 3.110e-3 | 3.139e-3 | −0.3 % | −0.2 % |
+| 1.804 | −5.16e-4 | −4.82e-4 | −1.10e-4 | −3.66e-4 | | |
+| 3.804 (strongest backflow) | −1.416e-3 (lowest, at 3.70) | −1.414e-3 (lowest, at 3.69) | −1.02e-3 | −1.429e-3 | −1 % | −1 % |
+| 7.090 | 4.35e-4 | 4.12e-4 | 4.50e-4 | 3.55e-4 | | |
+| 11.196 | 1.499e-3 | 1.490e-3 | 1.540e-3 | 1.521e-3 | −1.4 % | −2.0 % |
+| 20.196 | 1.816e-3 | 1.810e-3 | 2.020e-3 | 1.838e-3 | −1.2 % | −1.5 % |
+| 35.994 | 1.934e-3 | 1.906e-3 | 2.300e-3 | 1.977e-3 | −2.2 % | −3.6 % |
 
-A coarse run continued to 4 000 iterations (residuals u 8.6e-7 and 7.0e-7, p 5.3e-7, turbulence
-4.0e-6) keeps x_r/H at 6.360 and changes C_f by −0.2 % at x/H = 20.2, +0.6 % at 28.1, +1.4 % at
-32.2 and +2.1 % at 36.0 (1.962e-3, 0.8 % below CFL3D's): the recovery within 1.3 % of CFL3D's
-instead of 2.8 %, ahead of the step and in the bubble unchanged.
+A coarse run continued to 4 000 iterations (residuals u 3.4e-7 and 2.0e-7, p 1.5e-7, turbulence
+2.3e-6) has x_r/H at 6.374 and changes C_f by −0.2 % at x/H = 20.2, +0.6 % at 28.1, +1.0 % at
+32.2 and +1.3 % at 36.0 (1.960e-3, 0.9 % below CFL3D's): the recovery within 1.6 % of CFL3D's
+instead of 2.2 %, ahead of the step and in the bubble unchanged.
 
-On the coarse grid the corner bubble at the foot of the step ends at x/H = 0.99 (CFL3D 1.34),
-on the fine grid at 1.05. **Pressure:** C_p follows CFL3D within 0.019 on the coarse grid; the
+On the coarse grid the corner bubble at the foot of the step ends at x/H = 1.19 (CFL3D 1.34),
+on the fine grid at 1.25. **Pressure:** C_p follows CFL3D within 0.016 on the coarse grid; the
 largest differences are at x/H = 3.5–5, where the pressure starts to rise a little earlier in
-the shorter bubble. Lowest C_p −0.204 at x/H = 2.1, highest 0.025 at x/H = 9.4 (CFL3D 0.023 at
-9); the rise through reattachment is 0.228, the measured one 0.230. Both codes sit 0.03 below
-the measured C_p ahead of the step and 0.015 below its maximum. **Velocity profiles:** rms
-difference of u/U_ref from CFL3D 0.003, 0.010, 0.007, 0.006 and 0.004 at x/H = −4, 1, 4, 6 and
-10; from the experiment 0.016, 0.039, 0.045, 0.068 and 0.058, which is CFL3D's own difference
+the shorter bubble. Lowest C_p −0.208 at x/H = 2.1, highest 0.023 at x/H = 9.4 (CFL3D 0.023 at
+9); the rise through reattachment is 0.231, the measured one 0.230. Both codes sit 0.03 below
+the measured C_p ahead of the step and 0.016 below its maximum. **Velocity profiles:** rms
+difference of u/U_ref from CFL3D 0.002, 0.007, 0.007, 0.006 and 0.005 at x/H = −4, 1, 4, 6 and
+10; from the experiment 0.016, 0.038, 0.045, 0.069 and 0.059, which is CFL3D's own difference
 from the experiment (0.016, 0.037, 0.044, 0.072, 0.057).
 
-**Fine grid.** x_r/H moves by +0.037 H to 6.397 (before the ω change it moved by −0.019 H, from
-6.453 to 6.434), and the corner bubble ends at x/H = 1.05. C_f ahead of the step and at the
-strongest backflow no longer depends on the height of the wall cells: it changes by 0.1 % or
-less from y+ 1 to y+ 0.5, and stays within 0.4 % of CFL3D's ahead of the step on both grids.
-In the recovery C_f is 0.5–0.9 % lower than on the coarse grid, 1.5–3.8 % below CFL3D (x/H =
-11–36). C_p (lowest −0.204 at 2.1, highest 0.024 at 9.5, rise 0.2275, 0.9 % below the measured
-one) and the velocity profiles (rms 0.002–0.009 from CFL3D, 0.016–0.069 from the experiment)
+**Fine grid.** x_r/H moves by +0.034 H to 6.409 (before the ω change it moved by −0.019 H, from
+6.453 to 6.434), and the corner bubble ends at x/H = 1.25. C_f ahead of the step and at the
+strongest backflow no longer depends on the height of the wall cells: it changes by 0.2 % or
+less from y+ 1 to y+ 0.5, and stays within 0.3 % of CFL3D's ahead of the step on both grids.
+In the recovery C_f is 0.3–1.5 % lower than on the coarse grid, 1.5–3.6 % below CFL3D (x/H =
+11–36). C_p (lowest −0.207 at 2.1, highest 0.024 at 9.5, rise 0.2306, 0.4 % above the measured
+one) and the velocity profiles (rms 0.002–0.006 from CFL3D, 0.016–0.070 from the experiment)
 barely change from the coarse grid. The fine run settled by the stricter criterion (the
 recovery's wall shear within 0.25 % over 600 iterations).
 
 ### Convergence
 
-The quick test stops (Settled) after 1 900 iterations with LowYPlus and 1 875 with AllYPlus:
-u residuals 1.1e-5 and 8.3e-6, p 3.9e-6, turbulence 3.3e-5 and 3.2e-8; x_r has stayed within
-0.0004 H over the last 300 iterations, and the recovery's mean wall shear within 0.47 % (0.49 %
-with AllYPlus). The solution settles from the step outwards: x_r is 6.331 after 1 000
-iterations and 6.361 after 1 500, and C_f at x/H = 20, 30 and 40 rises by 1.3, 4.6 and 6.6 %
-in those 500 iterations (1.792, 1.792 and 1.764e-3 to 1.816, 1.875 and 1.881e-3). The test
-stops while the far recovery still creeps: continued to 4 000 iterations, C_f at x/H = 20, 30
-and 40 reads 1.812, 1.921 and 1.990e-3, against 1.816, 1.907 and 1.940e-3 at 2 000 iterations
-(x_r/H stays at 6.360 from iteration 1 975 on; the C_f table above changes by 0.2 % or less up
-to x/H = 24).
+The quick test stops (Settled) after 1 700 iterations, with both treatments: u residuals 4.2e-6
+and 5.9e-6, p 2.4e-6, turbulence 3.9e-5 and 2.9e-8; x_r has stayed within 0.0005 H over the
+last 300 iterations, and the recovery's mean wall shear within 0.49 %. The solution settles
+from the step outwards: x_r is 6.350 after 1 000 iterations and 6.375 after 1 500, and C_f at
+x/H = 20, 30 and 40 rises by 1.5, 3.5 and 4.6 % in those 500 iterations (1.786, 1.831 and
+1.853e-3 to 1.812, 1.895 and 1.939e-3). The test stops while the far recovery still creeps:
+continued to 4 000 iterations, C_f at x/H = 20, 30 and 40 reads 1.809, 1.919 and 1.989e-3,
+against 1.812, 1.913 and 1.971e-3 at 2 000 iterations (x_r/H stays at 6.374 to 6.375 from
+iteration 1 400 on; the C_f table above changes by 0.2 % or less up to x/H = 24).
 
 The fine grid settles more slowly, its far recovery slowest of all. With the coarse grid's
 criterion (0.5 % over 300 iterations) it stopped after 4 400 iterations, before the ω change,
 with C_f falling from x/H ≈ 25 to the outlet (1.77e-3 to 1.74e-3), where it rises on the
 coarse grid and in CFL3D, and the shape check failed. With 0.25 % over 600 iterations it stops
-after 6 125 iterations with u residuals 1.8e-6 and 1.9e-6, p 5.1e-7 and C_f rising to the
-outlet; that took 4 272 s while other runs shared the PC, 2 740 s alone. Before the ω change C_f
+after 5 925 iterations with u residuals 2.0e-6 and 2.0e-6, p 5.9e-7 and C_f rising to the
+outlet; that took 857 s on one of GitHub's machines. Before the ω change C_f
 in the far recovery approached its final value with a time constant of about 2 700 iterations
 at x/H = 40 on the fine grid, against about 500 at x/H = 34 on the coarse grid (not measured
 again). Why it is so slow there has not been looked into; the long cells of the recovery (up
@@ -179,19 +181,19 @@ then: x_r/H 6.433 on the first, 6.452 on this one.
 The test asserts, besides convergence and the shape checks:
 
 * **Against CFL3D SST** (measured values in parentheses, coarse grid; fine grid): x_r within
-  0.25 H (−0.183; −0.146); C_f within 2 % ahead of the step (−0.4 to +0.1 %; −0.3 to +0.2 %),
-  6 % at the strongest backflow (−3 %; −3 %) and 6 % in the recovery, x/H = 16–36 (−1.0 to
-  −2.8 %; −1.5 to −3.8 %); u/U_ref rms per profile within 0.02 (at most 0.010; 0.009).
-* **Against the experiment:** x_r within 0.20 H (+0.100; +0.137); C_f within 8 % ahead of the
-  step (+0.6 to +6.1 %; +0.6 to +6.2 %), 45 % at the strongest backflow (+36 %; +36 %) and 22 %
-  in the recovery (−7.7 to −16.5 %; −8.7 to −17.3 %); u/U_ref rms within 0.08 (at most 0.068;
-  0.069). These hold the solver to what SST gives on this case, not to the experiment's band:
+  0.25 H (−0.168; −0.134); C_f within 2 % ahead of the step (−0.3 to +0.1 %; −0.2 to +0.2 %),
+  6 % at the strongest backflow (−1 %; −1 %) and 6 % in the recovery, x/H = 16–36 (−1.2 to
+  −2.2 %; −1.5 to −3.6 %); u/U_ref rms per profile within 0.02 (at most 0.007; 0.006).
+* **Against the experiment:** x_r within 0.20 H (+0.115; +0.149); C_f within 8 % ahead of the
+  step (+0.6 to +6.2 %; +0.7 to +6.3 %), 45 % at the strongest backflow (+39 %; +39 %) and 22 %
+  in the recovery (−7.8 to −15.9 %; −9.0 to −17.1 %); u/U_ref rms within 0.08 (at most 0.069;
+  0.070). These hold the solver to what SST gives on this case, not to the experiment's band:
   SST itself reattaches 0.28 H late in CFL3D and gives a backflow 40 % stronger than measured.
 * **Shape (any model):** reattachment between x/H = 4 and 9; C_f lowest between 1.5 and
   0.8 x_r; a corner bubble ending between 0.1 and 2.5; no second separation from x_r + 0.5 to
   x/H = 40; C_f rising at every measured station from x_r + 2 on; C_p lowest before 0.75 x_r and
   highest between x_r and x_r + 8; the pressure rise through reattachment within 25 % of the
-  measured 0.230 (−0.7 %); C_p falling from its maximum + 2 H to x/H = 40.
+  measured 0.230 (+0.7 %; +0.4 %); C_p falling from its maximum + 2 H to x/H = 40.
 
 The limits sit at 1.5 to 2 times the differences measured on the two grids; they would catch
 the return of the 6 % C_f deficit that the cell-mean ω sources closed. Tighten them as the
@@ -199,9 +201,9 @@ solver improves.
 
 ## Known limitations
 
-* **Status partial.** Against CFL3D, C_f (within 0.4 % ahead of the step, 3 % at the strongest
-  backflow and 4 % in the recovery), C_p (within 0.02) and the profiles (rms at most 0.010)
-  agree. The reattachment is 0.15–0.18 H short of CFL3D's 6.543 and 0.10–0.14 H past the
+* **Status partial.** Against CFL3D, C_f (within 0.3 % ahead of the step, 1 % at the strongest
+  backflow and 4 % in the recovery), C_p (within 0.02) and the profiles (rms at most 0.007)
+  agree. The reattachment is 0.13–0.17 H short of CFL3D's 6.543 and 0.12–0.15 H past the
   measured 6.26 (band ± 0.10 H); SST in CFL3D reattaches 0.28 H late. Why ours is shorter than
   CFL3D's has not been looked into (TMR's grid, its time-accurate run and the details of its
   SST variant differ from ours). The target for validated, the fine grid within 0.05 H of
@@ -216,7 +218,7 @@ solver improves.
   the mesh keeps rectangles; the shear layer is resolved by the fine rows along y = 1, which
   run on to the outlet. `Grid::spread` keeps the option.
 * **Slow recovery.** The recovery downstream of x/H ≈ 20 settles last, and more slowly the
-  finer the grid (see Convergence): the coarse test leaves 1.4 % in C_f at x/H = 32 and 2.1 %
+  finer the grid (see Convergence): the coarse test leaves 1.0 % in C_f at x/H = 32 and 1.3 %
   at x/H = 36, below the value of a run continued to 4 000 iterations. The fine test was not
   continued.
 * **Incompressible.** TMR runs M = 0.128; compressibility effects are negligible at that Mach
@@ -231,9 +233,8 @@ BACKSTEP_OUT=out/backstep cargo test --release -p fluidcraft-fv --test backstep 
 cargo xtask validate fv-backstep
 ```
 
-Each coarse test takes about 1 900 iterations, 400–450 s on 4 cores shared with other jobs
-(not timed on an idle machine). The fine test takes about 6 100 iterations, 46 minutes alone on
-a 13th-generation Core i9; every 500 iterations the tests print the residuals, x_r and C_f in
+Each coarse test takes about 1 700 iterations, 64 to 91 s on GitHub's machines. The fine test
+takes about 5 900 iterations, 14 minutes there; every 500 iterations the tests print the residuals, x_r and C_f in
 the recovery.
 
 ## Sources (clean-room)

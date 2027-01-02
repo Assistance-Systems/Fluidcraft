@@ -26,7 +26,7 @@ impl Simple {
     /// the time scheme), so the space conservation law holds as long as every cell's faces sweep
     /// what its volume changes (nothing, for a zone that turns rigidly). The wall state of a
     /// turbulence model is built again on the new faces; the wall distance is kept.
-    pub fn replace_mesh(&mut self, m: FvMesh, from: &[Option<usize>], swept: &[f64], wall: Option<&[V3]>) {
+    pub fn replace_mesh(&mut self, mut m: FvMesh, from: &[Option<usize>], swept: &[f64], wall: Option<&[V3]>) {
         let t = self.transient.as_ref().expect("replacing the mesh needs a transient run: call start_transient first");
         let (dt, scheme) = (t.dt, t.scheme);
         let nf = m.mesh.n_faces();
@@ -34,25 +34,23 @@ impl Simple {
         assert_eq!(m.mesh.patches().len(), self.m.mesh.patches().len(), "the new mesh must have the same patches");
         assert!(from.len() == nf && swept.len() == nf, "one entry per face of the new mesh");
         if self.motion.is_none() {
-            self.motion =
-                Some(MeshMotionState { reference: vec![], mesh_flux: vec![], swept: None, swept_old: None, vol_old: Some(self.m.mesh.cell_volumes().to_vec()), vol_old_old: None });
+            self.motion = Some(MeshMotionState {
+                reference: vec![],
+                mesh_flux: vec![],
+                swept: None,
+                swept_old: None,
+                vol_old: Some(self.m.mesh.cell_volumes().to_vec()),
+                vol_old_old: None,
+                walls: vec![],
+            });
         }
+        self.walls_as_before();
         let olds = self.old_flux_levels();
         let before: Vec<Option<Vec<f64>>> = olds.iter().map(|v| v.as_ref().map(|v| self.face_flux(v))).collect();
         let fc_old = self.m.mesh.face_centres().to_vec();
+        let ni_old = self.m.n_internal();
+        m.tell_sides(self.m.sides().to_vec());
         self.m = m;
-        let after: Vec<Option<Vec<f64>>> = olds.iter().map(|v| v.as_ref().map(|v| self.face_flux(v))).collect();
-        let now: Vec<Vec<f64>> = self.u.iter().map(|c| c.cells.clone()).collect();
-        let fresh = self.face_flux(&now);
-        self.flux = (0..nf).map(|f| from[f].map_or(fresh[f], |o| self.flux[o])).collect();
-        let t = self.transient.as_mut().unwrap();
-        for (level, (b, a)) in [&mut t.flux_old, &mut t.flux_old_old].into_iter().zip(before.into_iter().zip(after)) {
-            let Some(fl) = level.as_mut() else { continue };
-            *fl = match (b, a) {
-                (Some(b), Some(a)) => (0..nf).map(|f| from[f].map_or(a[f], |o| fl[o] + a[f] - b[o])).collect(),
-                _ => (0..nf).map(|f| from[f].map_or(fresh[f], |o| fl[o])).collect(),
-            };
-        }
         let bdf2 = scheme == TimeScheme::Bdf2 && self.u[0].old_old.is_some();
         let mm = self.motion.as_mut().unwrap();
         mm.swept_old = mm.swept_old.as_ref().map(|v| (0..nf).map(|f| from[f].map_or(0.0, |o| v[o])).collect());
@@ -64,6 +62,22 @@ impl Simple {
             .collect();
         mm.swept = Some(swept.to_vec());
         mm.reference = self.m.mesh.points().to_vec();
+        self.see_who_sends();
+        let after: Vec<Option<Vec<f64>>> = olds.iter().map(|v| v.as_ref().map(|v| self.face_flux(v))).collect();
+        let now: Vec<Vec<f64>> = self.u.iter().map(|c| c.cells.clone()).collect();
+        let fresh = self.face_flux(&now);
+        self.flux = (0..nf).map(|f| from[f].map_or(fresh[f], |o| self.flux[o])).collect();
+        // (what the bodies in the flow make the pressure fall by is made again from the fluxes)
+        self.resisted = None;
+        self.walls = (self.m.n_internal()..nf).map(|f| from[f].map_or(0.0, |o| o.checked_sub(ni_old).map_or(0.0, |b| self.walls[b]))).collect();
+        let t = self.transient.as_mut().unwrap();
+        for (level, (b, a)) in [&mut t.flux_old, &mut t.flux_old_old].into_iter().zip(before.into_iter().zip(after)) {
+            let Some(fl) = level.as_mut() else { continue };
+            *fl = match (b, a) {
+                (Some(b), Some(a)) => (0..nf).map(|f| from[f].map_or(a[f], |o| fl[o] + a[f] - b[o])).collect(),
+                _ => (0..nf).map(|f| from[f].map_or(fresh[f], |o| fl[o])).collect(),
+            };
+        }
         let fc_new = self.m.mesh.face_centres();
         let vel: Vec<V3> = match wall {
             Some(w) => w.to_vec(),
@@ -72,6 +86,7 @@ impl Simple {
         for &k in &self.moving_walls {
             set_wall_velocity(&self.m, &mut self.u, k, Some(&vel));
         }
+        self.close_moving_walls();
         if let Some(tb) = self.turbulence.as_mut() {
             let law = tb.wall.law.clone();
             let rough = tb.wall.roughness_by_patch();
@@ -89,16 +104,20 @@ impl Simple {
     /// checkpoint), whose face data the checkpoint holds. `m` has the same cells and patches.
     /// The face fluxes are zero, and the mesh motion and the old fluxes are dropped, until the
     /// checkpoint is read ([`Simple::load_motion`]).
-    pub fn restore_mesh(&mut self, m: FvMesh) {
+    pub fn restore_mesh(&mut self, mut m: FvMesh) {
         assert_eq!(m.n_cells(), self.m.n_cells(), "the new mesh must have the same cells");
         assert_eq!(m.mesh.patches().len(), self.m.mesh.patches().len(), "the new mesh must have the same patches");
         self.flux = vec![0.0; m.mesh.n_faces()];
+        self.resisted = None;
+        self.walls = vec![0.0; m.mesh.n_faces() - m.n_internal()];
+        m.tell_sides(self.m.sides().to_vec());
         self.m = m;
         self.motion = None;
         if let Some(t) = self.transient.as_mut() {
             t.flux_old = None;
             t.flux_old_old = None;
         }
+        self.see_who_sends();
     }
 
     /// Make the face fluxes from the cell velocities again (as [`Simple::set_velocity`] does),
@@ -145,6 +164,7 @@ impl Simple {
             swept_old: read("motion.swept_old", nf)?,
             vol_old: read("motion.vol_old", n)?,
             vol_old_old: read("motion.vol_old_old", n)?,
+            walls: vec![],
         });
         Ok(())
     }

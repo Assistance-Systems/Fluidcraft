@@ -212,6 +212,33 @@ impl std::fmt::Display for GasError {
 
 impl std::error::Error for GasError {}
 
+/// The slopes of a cell's five values, and how much of each the limiter lets through.
+type Slopes = (Vec<[V3; 5]>, Vec<[f64; 5]>);
+
+/// What the convective fluxes are made of: the states of the cells, their limited slopes (none at first order), and the cells at
+/// a strong shock.
+struct Reconstruction<'a> {
+    w: &'a [Prim],
+    slopes: Option<Slopes>,
+    shock: Vec<bool>,
+}
+
+impl Reconstruction<'_> {
+    /// The state of cell `c` at `d` from its centre; the centre's own where the slopes would take the density or the pressure
+    /// below zero.
+    fn at(&self, c: usize, d: V3) -> Prim {
+        let w = self.w[c];
+        let Some((grad, phi)) = &self.slopes else { return w };
+        let v = |k: usize, base: f64| base + phi[c][k] * dot(grad[c][k], d);
+        let r = Prim { rho: v(0, w.rho), u: [v(1, w.u[0]), v(2, w.u[1]), v(3, w.u[2])], p: v(4, w.p) };
+        if r.rho > 0.0 && r.p > 0.0 {
+            r
+        } else {
+            w
+        }
+    }
+}
+
 /// The compressible Euler run.
 pub struct Euler {
     pub mesh: FvMesh,
@@ -447,37 +474,62 @@ impl Euler {
         }
     }
 
+    /// Whether face `f` lies on an empty patch (a 2D mesh's sides), through which nothing goes.
+    fn is_empty_face(&self, f: usize) -> bool {
+        let ni = self.mesh.n_internal();
+        f >= ni && self.bcs[self.mesh.face_patch[f - ni]].is_none()
+    }
+
+    /// The states outside the boundary faces, seen from the cells inside with the states `w`; none on empty patches.
+    fn ghosts(&self, w: &[Prim]) -> Vec<Option<Prim>> {
+        let own = self.mesh.mesh.owner();
+        (self.mesh.n_internal()..self.mesh.mesh.n_faces()).into_par_iter().map(|f| (!self.is_empty_face(f)).then(|| self.ghost(f, &w[own[f]]))).collect()
+    }
+
+    /// What the convective fluxes of the cells' states `w` are made with, `ghosts` the states outside the boundary faces.
+    fn reconstruction<'a>(&self, w: &'a [Prim], ghosts: &[Option<Prim>]) -> Reconstruction<'a> {
+        let slopes = (self.settings.limiter != Limiter::FirstOrder).then(|| self.gradients(w, ghosts));
+        let shock = match (self.settings.flux, self.settings.shock_switch) {
+            (FluxScheme::Hllc | FluxScheme::AusmPlusUp, Some(ratio)) => self.shock_cells(w, ratio),
+            _ => Vec::new(),
+        };
+        Reconstruction { w, slopes, shock }
+    }
+
+    /// The convective flux through the whole of face `f` out of its owner (conserved units per second): none on empty patches.
+    fn convective_flux(&self, s: &Reconstruction, f: usize) -> Cons {
+        if self.is_empty_face(f) {
+            return [0.0; 5];
+        }
+        let m = &self.mesh.mesh;
+        let (ni, o, x) = (self.mesh.n_internal(), m.owner()[f], m.face_centres()[f]);
+        let a = norm(m.face_areas()[f]);
+        let n = scale(m.face_areas()[f], 1.0 / a);
+        let l = s.at(o, sub(x, m.cell_centres()[o]));
+        // (outside a boundary face: the ghost of the state reconstructed on it, which keeps walls exact)
+        let other = (f < ni).then(|| m.neighbour()[f]);
+        let r = other.map_or_else(|| self.ghost(f, &l), |q| s.at(q, sub(x, m.cell_centres()[q])));
+        let near_shock = !s.shock.is_empty() && (s.shock[o] || other.is_some_and(|q| s.shock[q]));
+        let scheme = if near_shock { FluxScheme::Hlle } else { self.settings.flux };
+        flux::flux(scheme, &self.gas, &l, &r, n).map(|x| x * a)
+    }
+
+    /// The mass that leaves the gas through each boundary face in the state with the primitive variables `w`, kg/s: that of the
+    /// scheme's own flux, which is what the steps balance.
+    pub fn boundary_mass_flux_of(&self, w: &[Prim]) -> Vec<f64> {
+        let states = self.reconstruction(w, &self.ghosts(w));
+        (self.mesh.n_internal()..self.mesh.mesh.n_faces()).into_par_iter().map(|f| self.convective_flux(&states, f)[0]).collect()
+    }
+
     /// Net flux into each cell, Σ −F·|S| (conserved units per second), at the stage values `u`
     /// and, with the k-ω model, the rates of ρk and ρω at `q` ([`turbulence::Rates`]).
     fn residual(&self, u: &[Cons], q: Option<&[[f64; 2]]>) -> Stage {
         let m = &self.mesh;
-        let ni = m.n_internal();
         let gas = &self.gas;
         let w: Vec<Prim> = u.par_iter().map(|c| to_prim(gas, c)).collect();
-        let (own, nb) = (m.mesh.owner(), m.mesh.neighbour());
-        let (sf, fc, cc) = (m.mesh.face_areas(), m.mesh.face_centres(), m.mesh.cell_centres());
-        let nf = m.mesh.n_faces();
-        let empty = |f: usize| f >= ni && self.bcs[m.face_patch[f - ni]].is_none();
-        let ghosts: Vec<Option<Prim>> = (ni..nf)
-            .into_par_iter()
-            .map(|f| {
-                if empty(f) {
-                    None
-                } else {
-                    Some(self.ghost(f, &w[own[f]]))
-                }
-            })
-            .collect();
-        let second = self.settings.limiter != Limiter::FirstOrder;
-        let (grad, phi) = if second {
-            self.gradients(&w, &ghosts)
-        } else {
-            (Vec::new(), Vec::new())
-        };
-        let shock = match (self.settings.flux, self.settings.shock_switch) {
-            (FluxScheme::Hllc | FluxScheme::AusmPlusUp, Some(ratio)) => self.shock_cells(&w, ratio),
-            _ => Vec::new(),
-        };
+        let own = m.mesh.owner();
+        let ghosts = self.ghosts(&w);
+        let states = self.reconstruction(&w, &ghosts);
         let vg = self.viscous.map(|v| self.viscous_gradients(&v, &w, &ghosts));
         let sst = match (&self.turbulence, q, &vg) {
             (Some(s), Some(q), Some(vg)) => Some(s.closure(self, &w, vg, q, &ghosts)),
@@ -490,53 +542,14 @@ impl Euler {
             }
             _ => None,
         };
-        let recon = |c: usize, x: V3| -> Prim {
-            let d = sub(x, cc[c]);
-            let g = &grad[c];
-            let l = &phi[c];
-            let v = |k: usize, base: f64| base + l[k] * dot(g[k], d);
-            let r = Prim {
-                rho: v(0, w[c].rho),
-                u: [v(1, w[c].u[0]), v(2, w[c].u[1]), v(3, w[c].u[2])],
-                p: v(4, w[c].p),
-            };
-            if r.rho > 0.0 && r.p > 0.0 {
-                r
-            } else {
-                w[c]
-            }
-        };
-        let fluxes: Vec<Cons> = (0..nf)
+        let fluxes: Vec<Cons> = (0..m.mesh.n_faces())
             .into_par_iter()
             .map(|f| {
-                if empty(f) {
-                    return [0.0; 5];
-                }
-                let a = norm(sf[f]);
-                let n = scale(sf[f], 1.0 / a);
-                let o = own[f];
-                let (l, r) = if f < ni {
-                    if second {
-                        (recon(o, fc[f]), recon(nb[f], fc[f]))
-                    } else {
-                        (w[o], w[nb[f]])
-                    }
-                } else {
-                    let l = if second { recon(o, fc[f]) } else { w[o] };
-                    // the ghost from the reconstructed face state keeps walls exact
-                    (l, self.ghost(f, &l))
-                };
-                let near_shock = !shock.is_empty() && (shock[o] || (f < ni && shock[nb[f]]));
-                let scheme = if near_shock {
-                    FluxScheme::Hlle
-                } else {
-                    self.settings.flux
-                };
-                let fl = flux::flux(scheme, gas, &l, &r, n);
+                let fl = self.convective_flux(&states, f);
                 match &visc {
                     // the viscous flux leaves the cell against the convective one
-                    Some(g) => std::array::from_fn(|k| fl[k] * a - g[f][k]),
-                    None => fl.map(|x| x * a),
+                    Some(g) => std::array::from_fn(|k| fl[k] - g[f][k]),
+                    None => fl,
                 }
             })
             .collect();

@@ -271,6 +271,13 @@ impl FlowState<'_> {
         }
     }
 
+    /// Bring the boundary values of `phi`, a quantity that the flow carries, up to date with its gradients `grad` in the cells
+    /// ([`ScalarField::update_carried`]).
+    pub(crate) fn carry(&self, phi: &mut ScalarField, grad: &[V3]) {
+        let ni = self.m.n_internal();
+        phi.update_carried(self.m, grad, self.flux, |f| self.wall.position(f - ni).is_some());
+    }
+
     /// The molecular kinematic viscosity at wall face number `i` of [`WallState::faces`], m²/s.
     #[inline]
     pub fn nu_wall(&self, i: usize) -> f64 {
@@ -454,6 +461,11 @@ pub trait RansModel: Send + Sync {
     /// viscosity. `None` (the default) for eddy-viscosity models.
     fn stress_force(&self, _flow: &StressFlow) -> Option<Vec<V3>> {
         None
+    }
+    /// Whether [`RansModel::stress_force`] is the whole turbulent stress less ν_t ∇u (a Reynolds stress model), not what it has
+    /// beyond the whole of the eddy viscosity's, ν_t (∇u + (∇u)ᵀ).
+    fn gives_the_whole_stress(&self) -> bool {
+        false
     }
     /// One line for the run's output about the model's state, if it has something to say
     /// (the Reynolds stress models: how anisotropic the stresses got). None by default.
@@ -1078,7 +1090,9 @@ pub fn solve_transport(
 ) -> f64 {
     let m = flow.m;
     let vol = m.mesh.cell_volumes();
-    let mut a = ops::convection(m, flow.flux, phi, flow.convection, Some(grad));
+    // (the thin cells of a layer that bends have slopes of their own)
+    let along = crate::grad::unlimited_for_convection(m, phi, grad);
+    let mut a = ops::convection(m, flow.flux, phi, flow.convection, Some(along.as_deref().unwrap_or(grad)));
     a.add(&ops::laplacian(m, gamma_f, phi, Some(grad)));
     // The explicit parts can take more out of a cell than it holds where the field rises by
     // orders of magnitude downstream, as the TVD face value then lies near the far larger

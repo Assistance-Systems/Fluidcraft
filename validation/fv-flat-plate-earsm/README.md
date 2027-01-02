@@ -43,8 +43,8 @@ Smoke runs (`fv/tests/reynolds_stress.rs`), C_f at x = 0.97 against TMR's SST (0
 
 | Mesh | y+ | Wall treatment | C_f(0.97) | against SST | k-ω SST on the same mesh | C_f(0.05) | Iterations |
 |---|---|---|---|---|---|---|---|
-| TMR layout, 30 rows | 40 | AllYPlus | 0.002693 | −0.9 % | | 0.00454 | 322 |
-| TMR layout, 30 rows | 1 | LowYPlus | 0.002528 | −7.0 % | −7.6 % | 0.00407 | 419 |
+| TMR layout, 30 rows | 40 | AllYPlus | 0.002693 | −0.9 % | | 0.00476 | 309 |
+| TMR layout, 30 rows | 1 | LowYPlus | 0.002528 | −7.0 % | −7.6 % | 0.00407 | 420 |
 | TMR layout, 50 rows | 1 | LowYPlus | 0.002606 | −4.1 % | −5.4 % | 0.00417 | |
 | TMR layout, 80 rows | 1 | LowYPlus | 0.002638 | −2.9 % | −4.3 % | 0.00422 | |
 

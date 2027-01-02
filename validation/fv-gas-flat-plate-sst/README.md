@@ -24,9 +24,9 @@ Full write-up: [VALIDATION.md, compressible pressure-based k-ω SST flat plates]
 
 | Mach number | c_f at x = 0.97 | against the Resource's | against van Driest II, mean (worst) from Re_θ 5000 to 12 000 | wall's temperature rise over the 0.89 recovery's | y⁺ of the first cell |
 |---|---|---|---|---|---|
-| 0.2 | 0.002691 | −0.96 % | −2.66 % (3.30 %) | 98.0 % | 0.94 to 1.03 |
-| 0.5 | 0.002645 | (no reference) | −2.78 % (3.38 %) | 97.9 % | 0.89 to 0.98 |
-| 0.8 | 0.002567 | (no reference) | −3.08 % (3.71 %) | 97.9 % | 0.81 to 0.89 |
+| 0.2 | 0.002691 | −0.95 % | −2.66 % (3.30 %) | 98.0 % | 0.94 to 1.03 |
+| 0.5 | 0.002645 | (no reference) | −2.77 % (3.37 %) | 97.9 % | 0.89 to 0.98 |
+| 0.8 | 0.002567 | (no reference) | −3.07 % (3.72 %) | 97.9 % | 0.81 to 0.89 |
 
   The model's offset from the correlation changes by 0.4 points from Mach 0.2 to 0.8: the fall of the friction with the
   Mach number follows van Driest II. That is the cost of the kinematic transport of k and ω, at most 0.4 % of c_f up to

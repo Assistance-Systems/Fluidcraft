@@ -41,10 +41,20 @@
 //! reads once after the last, so the numbers are the same and the solve takes as long.
 //!
 //! The rule and the normalisation are those of [`crate::solve`]: the residual is
-//! `Σ|b − A x| / Σ(|A x − A x̄| + |b − A x̄|)` with `x̄` the mean of `x` on entry, a solve stops when
+//! `Σ|b − A x| / Σ(|A x − A x̄| + |b − A x̄|)` with `x̄` the mean of `x` on entry, and added to the sum below what a field that is the
+//! same everywhere counts as at least ([`crate::matrix::LduMatrix::norm_factor`]). A solve stops when
 //! it is below [`Controls::tolerance`] or [`Controls::rel_tol`] times the initial residual, or after
 //! [`Controls::max_iter`] iterations. The preconditioner is Jacobi (the inverse diagonal), which
 //! runs in parallel; the iteration counts are those of that preconditioner, not of the CPU's DIC.
+//!
+//! # Breakdowns
+//!
+//! BiCGStab can break down, or its residual can grow until the numbers hold nothing of the answer any more (soonest in 32-bit
+//! numbers, on cells a thousand times as long as high). The best solution it has had is kept on the device, and the
+//! host starts the method again from it as long as that gains something ([`Course`]). So a solve that does not converge
+//! never ends with a worse solution than it began with. The residual of the recurrence drifts off the true one by the rounding of the
+//! largest it has been on the way: where that is more than the controls ask for, the true one is made before the solve counts as
+//! converged. [`crate::solve::bicgstab`] has the same rules.
 
 use super::context::{Packets, Precision};
 use super::field::{DeviceMatrix, GpuArray};
@@ -70,6 +80,7 @@ mod tail {
     pub const BI_CHECK: u32 = 9;
     pub const INIT: u32 = 10;
     pub const MEAN: u32 = 11;
+    pub const BI_AGAIN: u32 = 12;
 }
 
 /// A scalar step: the code `k_final` runs it by, and the entry point of the stand-alone kernel.
@@ -86,6 +97,7 @@ const BI_OMEGA: Step = Some((tail::BI_OMEGA, "s_bi_omega"));
 const BI_CHECK: Step = Some((tail::BI_CHECK, "s_bi_check"));
 const INIT: Step = Some((tail::INIT, "s_init"));
 const MEAN: Step = Some((tail::MEAN, "s_mean"));
+const BI_AGAIN: Step = Some((tail::BI_AGAIN, "s_bi_again"));
 
 /// A Krylov method's work vectors and its lists of dispatches.
 pub struct Prog {
@@ -99,6 +111,11 @@ pub struct Prog {
     pub(super) init: Vec<Op>,
     /// One iteration.
     pub(super) iter: Vec<Op>,
+    /// Puts the better one of the last solution and the one that was put aside back and starts the method again from it (see [`Course`]);
+    /// nothing for a method that does not break down.
+    again: Vec<Op>,
+    /// The rounding of the numbers it computes in.
+    rounding: f64,
     /// `rho` of the iteration before the first: 0 for CG (its first `beta` is 0), 1 for BiCGStab.
     rho_old: f64,
     /// The iteration is long (an AMG cycle): read back after a first short block, then after
@@ -213,15 +230,22 @@ impl Work {
         ops
     }
 
-    /// `r = b - t` and its norm into `sc[RAW]`, then the start of the solve (`init_step`).
+    /// The sum of the sizes of the diagonal into `sc[DSUM]`, `r = b - t` and its norm into `sc[RAW]`, then the start of the solve (`init_step`).
     fn residual_setup(&self, b: &wgpu::Buffer, t: &wgpu::Buffer, r: &wgpu::Buffer) -> Vec<Op> {
+        let mut ops = Vec::from(self.reduce_ops("k_l1", Some(&self.diag), None, None, slot::DSUM, false));
+        ops.extend(self.residual_then(b, t, r, INIT));
+        ops
+    }
+
+    /// `r = b - t` and its norm into `sc[RAW]`, then the scalar step `then`.
+    fn residual_then(&self, b: &wgpu::Buffer, t: &wgpu::Buffer, r: &wgpu::Buffer, then: Step) -> Vec<Op> {
         if self.fuse.krylov {
             let mut ops = vec![self.vec_op("k_waxpy_l1", Some(b), Some(t), Some(r), slot::ONE, 0, -1, false)];
-            ops.extend(self.fin_step(slot::RAW, None, false, INIT));
+            ops.extend(self.fin_step(slot::RAW, None, false, then));
             ops
         } else {
             let mut ops = vec![self.vec_op("k_waxpy", Some(b), Some(t), Some(r), slot::ONE, 0, -1, false)];
-            ops.extend(self.reduce_step("k_l1", Some(r), None, None, slot::RAW, false, INIT));
+            ops.extend(self.reduce_step("k_l1", Some(r), None, None, slot::RAW, false, then));
             ops
         }
     }
@@ -311,7 +335,7 @@ impl Work {
         iter.extend(self.residual_update(&q, r));
         let init = vec![self.vec_op("k_fill", None, None, Some(&p), slot::ZERO, 0, 1, false)];
         let mean = self.mean_ops();
-        Prog { _vectors: vec![z, p, q], mean, setup, init, iter, rho_old: 0.0, adaptive: false, pace: Cell::new(0.0) }
+        Prog { _vectors: vec![z, p, q], mean, setup, init, iter, again: Vec::new(), rounding: self.prec.rounding(), rho_old: 0.0, adaptive: false, pace: Cell::new(0.0) }
     }
 
     /// `r -= alpha q` and its norm into `sc[RAW]`, then the stopping rule of CG.
@@ -400,12 +424,12 @@ impl Work {
         vectors.extend(zo);
         let init = vec![self.vec_op("k_fill", None, None, Some(&p), slot::ZERO, 0, 1, false)];
         let mean = self.mean_ops();
-        Prog { _vectors: vectors, mean, setup, init, iter, rho_old: 0.0, adaptive: true, pace: Cell::new(0.0) }
+        Prog { _vectors: vectors, mean, setup, init, iter, again: Vec::new(), rounding: self.prec.rounding(), rho_old: 0.0, adaptive: true, pace: Cell::new(0.0) }
     }
 
     fn build_bicgstab(&self) -> Prog {
         let f = self.fuse.krylov;
-        let [rhat, p, v, y, s, zz, t] = ["rhat", "p", "v", "y", "s", "zz", "t"].map(|l| self.vector(l));
+        let [rhat, p, v, y, s, zz, t, best] = ["rhat", "p", "v", "y", "s", "zz", "t", "best"].map(|l| self.vector(l));
         let (x, b, r, dinv) = (&self.x, &self.b, &self.r, &self.dinv);
         let mut setup = vec![self.vec_op("k_fill", None, None, Some(&y), slot::MEAN, 0, 1, false)];
         setup.extend(self.spmv_ops(x, &t, None, false));
@@ -444,7 +468,8 @@ impl Work {
             iter.extend(self.reduce_ops("k_dot", Some(&t), Some(&t), None, slot::TT, true));
             iter.extend(self.reduce_step("k_dot", Some(&t), Some(&s), None, slot::TS, true, BI_OMEGA));
         }
-        iter.push(self.vec_op("k_xupd2", Some(&y), Some(&zz), Some(x), slot::ALPHA, slot::OMEGA, 1, true));
+        let step = Params { n: self.n as u32, i0: slot::ALPHA, i1: slot::OMEGA, sgn: 1, guard: 1, ..Default::default() };
+        iter.push(self.op_with_part("k_xupd2", Some(&y), Some(&zz), Some(x), &best, step, self.dims));
         if f {
             iter.push(self.vec_op("k_waxpy_l1", Some(&s), Some(&t), Some(r), slot::OMEGA, 0, -1, true));
             iter.extend(self.fin_step(slot::RAW, None, true, BI_CHECK));
@@ -452,8 +477,14 @@ impl Work {
             iter.push(self.vec_op("k_waxpy", Some(&s), Some(&t), Some(r), slot::OMEGA, 0, -1, true));
             iter.extend(self.reduce_step("k_l1", Some(r), None, None, slot::RAW, true, BI_CHECK));
         }
+        let mut again = vec![self.op_with_part("k_better", None, None, Some(x), &best, Params { n: self.n as u32, ..Default::default() }, self.dims)];
+        again.extend(self.spmv_ops(x, &t, None, false));
+        again.extend(self.residual_then(b, &t, r, BI_AGAIN));
+        again.push(self.vec_op("k_fill", None, None, Some(&p), slot::ZERO, 0, 1, false));
+        again.push(self.vec_op("k_fill", None, None, Some(&v), slot::ZERO, 0, 1, false));
+        again.push(self.vec_op("k_shadow", Some(r), None, Some(&rhat), 0, 0, 1, false));
         let mean = self.mean_ops();
-        Prog { _vectors: vec![rhat, p, v, y, s, zz, t], mean, setup, init, iter, rho_old: 1.0, adaptive: false, pace: Cell::new(0.0) }
+        Prog { _vectors: vec![rhat, p, v, y, s, zz, t, best], mean, setup, init, iter, again, rounding: self.prec.rounding(), rho_old: 1.0, adaptive: false, pace: Cell::new(0.0) }
     }
 
     /// Jacobi sweeps, `x += D⁻¹ (b − A x)`, for any matrix: the stationary iteration of the same rule as the Krylov
@@ -478,7 +509,18 @@ impl Work {
         iter.extend(self.spmv_ops(x, r, Some(b), true));
         iter.extend(self.reduce_step("k_l1", Some(r), None, None, slot::RAW, true, PCG_CHECK));
         let mean = self.mean_ops();
-        Prog { _vectors: vec![y, zz, t], mean, setup, init: Vec::new(), iter, rho_old: 0.0, adaptive: true, pace: Cell::new(0.0) }
+        Prog {
+            _vectors: vec![y, zz, t],
+            mean,
+            setup,
+            init: Vec::new(),
+            iter,
+            again: Vec::new(),
+            rounding: self.prec.rounding(),
+            rho_old: 0.0,
+            adaptive: true,
+            pace: Cell::new(0.0),
+        }
     }
 
     /// The dispatches of one iteration of the program of `method` as it was last built (0 before the
@@ -640,6 +682,11 @@ impl Work {
         }
     }
 
+    /// The method again from the best solution it had, for `block` iterations (none: only that solution).
+    fn encode_again(&self, j: &Job, block: usize, to: &mut Packets) {
+        self.encode_block(j, self.encoder("again"), &[&j.prog.again], block, to);
+    }
+
     /// Behind what `enc` holds already the dispatches of `head`, `block` iterations, and the answer and the scalars out: in as
     /// many lists of commands as they take submissions.
     fn encode_block(&self, j: &Job, mut enc: wgpu::CommandEncoder, mut head: &[&[Op]], block: usize, to: &mut Packets) {
@@ -761,6 +808,7 @@ pub(super) fn run_jobs_from(lanes: &mut [&mut Work], jobs: &[Job], around: &Arou
     let mut last: Vec<Vec<f64>> = start.unwrap_or_else(|| lanes.iter().map(|_| vec![1.0; N_SCALARS]).collect());
     let mut pending: Vec<usize> = (0..lanes.len()).filter(|&k| fresh || last[k][slot::ACTIVE as usize] != 0.0).collect();
     let mut extras: Vec<Vec<u8>> = Vec::new();
+    let mut courses: Vec<Course> = jobs.iter().map(|_| Course::default()).collect();
     let max_iter = jobs.iter().map(|j| j.c.max_iter).max().unwrap_or(0);
     for round in 0..max_iter + 4 {
         let mut packets = Packets::new(&ctx);
@@ -775,6 +823,8 @@ pub(super) fn run_jobs_from(lanes: &mut [&mut Work], jobs: &[Job], around: &Arou
                     }
                 }
                 lanes[k].encode_first(&jobs[k], &mut packets);
+            } else if let Some(block) = courses[k].again.take() {
+                lanes[k].encode_again(&jobs[k], block, &mut packets);
             } else {
                 lanes[k].encode_more(&jobs[k], &last[k], round == 0, &mut packets);
             }
@@ -803,13 +853,59 @@ pub(super) fn run_jobs_from(lanes: &mut [&mut Work], jobs: &[Job], around: &Arou
             // (all of them share the time: an iteration of one lane beside those of the others)
             pending.iter().for_each(|&k| jobs[k].prog.pace.set(seconds / made));
         }
-        pending.retain(|&k| last[k][slot::ACTIVE as usize] != 0.0);
+        pending.retain(|&k| courses[k].goes_on(&jobs[k], &last[k]));
         if pending.is_empty() {
             break;
         }
     }
     Ok((last.iter().map(|l| info_of(l)).collect(), extras))
 }
+
+/// How a solve goes, for a method that can break down (BiCGStab: its recurrence divides by numbers that may come close to nothing,
+/// and its residual may grow until the rounding of it is all that is left). It starts again then from the best solution it has had,
+/// as long as that gains something, and ends with that solution: never with a worse one than it began with. It starts again too where
+/// it has converged by a residual that is less than the rounding of the largest one: the true residual tells then.
+#[derive(Default)]
+struct Course {
+    /// The starts in a row that did not halve the residual.
+    idle: usize,
+    /// It starts again in the next round, with a block of so many iterations.
+    again: Option<usize>,
+    /// That was only to end with the best solution and its true residual.
+    over: bool,
+}
+
+impl Course {
+    /// Whether the solve needs another round, after one that left the scalars `l`.
+    fn goes_on(&mut self, j: &Job, l: &[f64]) -> bool {
+        let [active, converged, r0, res, it] = [slot::ACTIVE, slot::CONV, slot::R0, slot::RES, slot::ITER].map(|s| l[s as usize]);
+        let [best, from, peak] = [slot::BEST, slot::FROM, slot::PEAK].map(|s| l[s as usize]);
+        // (a residual that is not a number is the worst)
+        let last_is_best = res <= best;
+        if self.over && last_is_best {
+            return false;
+        }
+        if active != 0.0 {
+            return true;
+        }
+        let exact = crate::solve::drifts_less(peak, from, j.prog.rounding, &j.c, r0);
+        if j.prog.again.is_empty() || (converged != 0.0 && exact) || !r0.is_finite() {
+            return false;
+        }
+        let least = if last_is_best { res } else { best };
+        self.idle = if least < 0.5 * from { 0 } else { self.idle + 1 };
+        let left = j.c.max_iter.saturating_sub(it as usize);
+        self.over = self.idle > 1 || left == 0 || least == 0.0;
+        if self.over && last_is_best && exact {
+            return false;
+        }
+        self.again = Some(if self.over { 0 } else { left.min(FIRST_AGAIN) });
+        true
+    }
+}
+
+/// Iterations in the first block after a solve has started again.
+const FIRST_AGAIN: usize = 12;
 
 /// The Krylov method of [`Work::solve_device`].
 #[derive(Clone, Copy, Debug, PartialEq)]

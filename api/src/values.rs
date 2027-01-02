@@ -307,7 +307,7 @@ fn numerics_json(r: &fluidcraft_case::numerics::Row) -> Value {
         explain.push_str(match r.field {
             "turbulence_relaxation" | "turbulence_convection" => " This run has no RANS turbulence model, so it does not use it.",
             "energy_relaxation" => " Only steady runs with heat or transported scalars use it.",
-            "start_iterations" => " Only steady runs use it.",
+            "start_iterations" => " Only steady runs without a turbulence model use it, with the velocity's convection in second order.",
             "time_order" => " Only runs in time use it.",
             _ => " This run does not use it.",
         });

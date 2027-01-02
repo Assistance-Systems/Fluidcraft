@@ -13,9 +13,10 @@
 //! wake or a boundary layer, where the mean flow is ten times the fluctuations, it drains the
 //! resolved eddies. Plain central differencing, the scheme an LES takes
 //! ([`fluidcraft_fv::scale_resolving::convection`]), does not. The bounded central scheme (the
-//! Gamma scheme of Jasak, Weller & Gosman 1999, which this solver took for LES before) goes to upwind
-//! at every extremum of the velocity, which a resolved vortex has every half wavelength, and fails
-//! it: that is measured here for the record and not asserted.
+//! Gamma scheme of Jasak, Weller & Gosman 1999, which this solver took for LES before) goes towards
+//! upwind where the change of the velocity falls off, and a vortex that is carried along loses 43 % of its
+//! energy with it (80 % up to 0.14.0, when each component had a limiter of its own, and 18 % at rest,
+//! where it loses nothing now): that is measured here for the record and not asserted.
 //!
 //! 16 × 16 cells in the plane (8 cells per wavelength: the coarse end of what an LES resolves) and
 //! 4 in the thin direction, viscosity small enough for the exact decay to be 1.6 %, the same time

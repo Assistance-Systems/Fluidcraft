@@ -512,7 +512,7 @@ impl DriftFlux {
                     let ghost = if field.field.bcs[patch] == Bc::Fixed {
                         field.field.boundary[b]
                     } else if phi[f] < 0.0 {
-                        field.backflow[patch].unwrap_or(a[p])
+                        field.backflow[b].unwrap_or(a[p])
                     } else {
                         a[p]
                     };
@@ -783,12 +783,9 @@ impl DriftFlux {
         let t = &mut flow.scalars[self.scalar];
         t.field.cells = a;
         t.field.update_boundary(&flow.m, None);
-        for (k, patch) in flow.m.mesh.patches().iter().enumerate() {
-            let Some(v) = t.backflow[k] else { continue };
-            for f in patch.faces() {
-                if flow.flux[f] < 0.0 {
-                    t.field.boundary[f - ni] = v;
-                }
+        for (b, given) in t.backflow.iter().enumerate() {
+            if let Some(v) = given.filter(|_| flow.flux[ni + b] < 0.0) {
+                t.field.boundary[b] = v;
             }
         }
         t.residual = residual;

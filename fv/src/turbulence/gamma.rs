@@ -98,7 +98,7 @@ pub struct Intermittency {
 impl Intermittency {
     /// γ = 1 everywhere, fixed at 1 on inlets. `bcs` has one entry per patch, in patch order.
     pub fn new(m: &FvMesh, bcs: &[TurbBc]) -> Intermittency {
-        let mut gamma = ScalarField::uniform(m, "intermittency", 1.0, Bc::ZeroGradient);
+        let mut gamma = ScalarField::carried(m, "intermittency", 1.0, Bc::ZeroGradient);
         for (p, bc) in bcs.iter().enumerate() {
             if let TurbBc::Inlet(_) = bc {
                 gamma.bcs[p] = Bc::Fixed;
@@ -186,7 +186,7 @@ impl Intermittency {
             sp[c] = (a + C_E2 * b) * g;
         }
         let g0 = grad::least_squares(m, &self.gamma);
-        self.gamma.update_boundary(m, Some(&g0));
+        flow.carry(&mut self.gamma, &g0);
         let gg = grad::least_squares(m, &self.gamma);
         let diff: Vec<f64> = (0..n).map(|c| flow.nu_at(c) + nut[c] / SIGMA_GAMMA).collect();
         let diff_f = ops::interpolate(m, &diff);

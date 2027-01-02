@@ -32,6 +32,7 @@ use crate::density::{Compressible, Law, Temperature};
 use crate::grad;
 use crate::ops;
 use crate::simple::Simple;
+use crate::turbulence::TurbBc;
 use crate::V3;
 use fluidcraft_case::checkpoint::{CheckpointError, Reader};
 
@@ -93,7 +94,12 @@ impl Simple {
         let n = self.m.n_cells();
         let g = self.velocity_gradients();
         let theta = self.dilatation();
-        let gp = grad::least_squares(&self.m, &self.p);
+        let mut gp = grad::least_squares(&self.m, &self.p);
+        // What a body that holds the gas back takes from it comes back as heat: a gas leaves a filter as warm as it came to it.
+        if let Some(resisted) = &self.resisted {
+            let held = grad::least_squares_of_rises(&self.m, &self.p, resisted);
+            gp.iter_mut().zip(&held).for_each(|(g, h)| (0..3).for_each(|i| g[i] -= h[i]));
+        }
         let ddt = self.transient.as_ref().and_then(|t| {
             let old = self.p.old.as_ref()?;
             let (c0, c1, c2) = crate::ops::ddt_coefficients(t.scheme, self.p.old_old.is_some());
@@ -124,28 +130,24 @@ impl Simple {
             })
             .collect();
         self.scalars[ti].work_source = Some(cs);
-        // a steady run: the pseudo-time of the density's response to the pressure
-        let pseudo = if self.transient.is_none() && gas.pseudo_cfl > 0.0 {
-            let sf = self.m.mesh.face_areas();
-            let vol = self.m.mesh.cell_volumes();
-            let temp = &self.scalars[ti].field.cells;
-            let psi = &self.density.as_ref().map_or(vec![], |d| d.psi.clone());
-            (0..n)
-                .map(|c| {
-                    // the cell's size over the speed a sound wave crosses it at: V over half the
-                    // area of its faces (the cell's length in one dimension)
-                    let area: f64 = self.m.mesh.cell_faces(c).iter().map(|&f| (sf[f][0] * sf[f][0] + sf[f][1] * sf[f][1] + sf[f][2] * sf[f][2]).sqrt()).sum::<f64>() * 0.5;
-                    let r_gas = 1.0 / (psi[c] * temp[c]);
-                    let sound = (gas.cp / (gas.cp - r_gas) / psi[c]).sqrt();
-                    let speed = (self.u[0].cells[c].powi(2) + self.u[1].cells[c].powi(2) + self.u[2].cells[c].powi(2)).sqrt();
-                    (speed + sound) * area / (vol[c] * gas.pseudo_cfl)
-                })
-                .collect()
-        } else {
-            vec![]
-        };
-        if let Some(d) = self.density.as_mut() {
-            d.pseudo_rate = pseudo;
+    }
+
+    /// Let the variable density take the latest pressure (a compressible gas's), temperature and composition, the cells relaxed by
+    /// `alpha`. In a steady run of a compressible gas what comes in through the inlets goes only the share `follows` of the way there
+    /// ([`INFLOW_FOLLOWS`](crate::density::INFLOW_FOLLOWS)).
+    pub(crate) fn take_density(&mut self, alpha: f64, follows: f64) {
+        let Some(d) = self.density.as_mut() else { return };
+        let gas = d.compressible.is_some();
+        let before = if gas && self.transient.is_none() { d.boundary.clone() } else { vec![] };
+        if gas {
+            d.set_pressure(&self.p);
+        }
+        d.update(&self.m, &self.scalars, alpha);
+        let ni = self.m.n_internal();
+        for (b, before) in before.iter().enumerate().filter(|(b, _)| matches!(self.kinds[self.m.face_patch[*b]], TurbBc::Inlet(_))) {
+            let now = before + follows * (d.boundary[b] - before);
+            d.boundary[b] = now;
+            d.faces[ni + b] = now;
         }
     }
 

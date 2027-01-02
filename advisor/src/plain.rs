@@ -249,7 +249,7 @@ const PLAIN: &[(&str, &str)] = &[
     ("bp.domain.sector_angle", "The angle of the repeating section doesn't divide evenly into a full turn. Check it."),
     ("bp.porous.solver", "The chosen solver doesn't support porous zones or nets, so they will be ignored."),
     ("bp.porous.cells_across", "Too few cells across the porous zone. Its effect gets smeared. Refine there."),
-    ("bp.porous.cell_loss", "The porous zone takes a big pressure drop in one cell, which makes the answer unreliable. Use thicker zones or finer cells."),
+    ("bp.porous.cell_loss", "With a water surface, a porous zone that takes a big pressure drop in each cell loses a part of it. Use finer cells there."),
     ("bp.porous.screen_range", "This net is denser than the model was tested for. The drag may be over-predicted."),
     ("bp.porous.units", "The resistance numbers look like they are in the wrong units. Check them."),
     ("bp.porous.steady_convergence", "A very resistive porous zone makes steady runs slow to settle. Be patient or use a time-dependent run."),

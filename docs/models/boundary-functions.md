@@ -95,7 +95,8 @@ A mean far from the number is a sign of a slip in the function.
 * **Speed.** Along the inlet's direction, or normal to each face when the velocity is given normal to
   the boundary. A negative speed is flow out through the inlet.
 * **Flow rates.** Divided by the area of the inlet, as the number is: one speed all over it.
-* **Total pressure.** The pressure of each face is p₀(x, t) − ½ ρ u² at the speed it has.
+* **Total pressure.** The pressure of each face is p₀(x, t) − ½ ρ u² at the speed the flow comes in with,
+  and p₀(x, t) where it goes out.
 * **Heat flux and scalar fluxes.** What goes in at each face, W/m²; the wall's temperature follows
   from the conduction, or the law of the wall, in the cell at it.
 * A function that has no value at some face (a root of a negative number, a division by zero) or no

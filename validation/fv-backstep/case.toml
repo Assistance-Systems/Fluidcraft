@@ -74,7 +74,7 @@ y_plus_mean = 0.50
 settle_window = 600
 settle_recovery_shear = 0.0025
 max_iterations = 12000
-note = "#[ignore] test backstep_sst_low_y_plus_fine; run by hand (cargo test --release -p fluidcraft-fv --test backstep -- --ignored)"
+note = "#[ignore] test backstep_sst_low_y_plus_fine; the run fv-backstep:fine of the full tier (half an hour)"
 
 [harness]
 solver = "fv"
@@ -97,3 +97,11 @@ tier = "standard"
 package = "fluidcraft-fv"
 test = "backstep"
 filter = "backstep_sst_all_y_plus"
+
+[[harness.run]]
+grid = "fine"
+tier = "full"
+package = "fluidcraft-fv"
+test = "backstep"
+filter = "backstep_sst_low_y_plus_fine"
+ignored = true

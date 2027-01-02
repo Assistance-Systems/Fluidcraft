@@ -12,6 +12,8 @@
 mod common;
 #[path = "common/crushed.rs"]
 mod crushed;
+#[path = "common/draught.rs"]
+mod draught;
 #[path = "common/thin_layers.rs"]
 mod thin_layers;
 
@@ -22,7 +24,7 @@ use fluidcraft_fv::simple::{FlowBc, Residuals, Settings, Simple, StepReport};
 use fluidcraft_fv::solve::{self, AmgSettings, Controls, SymSolver};
 use fluidcraft_fv::turbulence::{self, Inflow, Model, WallTreatment};
 use fluidcraft_fv::FvMesh;
-use fluidcraft_mesh::block::BlockMesh;
+use fluidcraft_mesh::block::{BlockMesh, CellShape};
 use fluidcraft_mesh::PatchKind;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -542,6 +544,18 @@ fn the_time_schemes_converge_at_their_order_on_the_device() {
     println!("time discretisation orders on the device (Couette start-up): Euler {o1:.2}, BDF2 {o2:.2} (distances to the finest BDF2 run: {to_ref:?})");
     assert!(o1 > 0.8 && o1 < 1.3, "Euler order {o1}");
     assert!(o2 > 1.6, "BDF2 order {o2}");
+}
+
+/// The old time levels and what the relaxation holds go through the faces of leaning cells by the same rule as the new velocity.
+#[test]
+fn a_draught_through_a_duct_of_leaning_cells_steps_like_the_cpu() {
+    let Some(ctx) = device() else { return };
+    let settings = Settings { nu: 1e-3, alpha_u: 0.8, alpha_p: 0.7, ..Default::default() };
+    for p in precisions(&ctx) {
+        for shape in [CellShape::Tet, CellShape::Prism] {
+            compare_steps(&format!("draught through {shape:?}"), &ctx, &|| draught::duct(shape, 0.5, settings), p, TimeScheme::Bdf2, 0.05, 5, 4, 0.0, &no_hook);
+        }
+    }
 }
 
 #[test]

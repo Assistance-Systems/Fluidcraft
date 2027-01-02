@@ -1,7 +1,5 @@
 # Runs as `cargo test -p fluidcraft-fv --test porous a_packed_bed_takes_ergun_s_pressure_drop`;
-# the test asserts its own tolerances (fv/tests/porous.rs) and pins the known gap: the reported
-# pressure drop is below Ergun's on both grids, by less than 10 % with 20 cells along the bed
-# and by less than 2 % with 80, and the finer grid's error is under a quarter of the coarser's
-# (measured: -6.0 % and -1.0 %). Tighten these when the scheme treats the jump in resistance at
-# the bed's faces (README, known limitations). No [[check]] tables: the harness reads the test's
-# exit status.
+# the test asserts its own tolerance (fv/tests/porous.rs): the reported pressure drop is Ergun's within
+# 0.01 % on both grids (measured: -0.00015 % on both). Up to 0.14.0 it was 6.0 % and 1.0 % low, and the
+# test held it to 10 % and 2 % as a known gap (README). No [[check]] tables: the harness reads the
+# test's exit status.

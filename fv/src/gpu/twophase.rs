@@ -220,6 +220,7 @@ fn view(f: &GpuField) -> GpuField {
         cells: f.cells.clone(),
         boundary: f.boundary.clone(),
         bcs: f.bcs.clone(),
+        carried: f.carried,
         bc_table: f.bc_table.clone(),
         old: f.old.clone(),
         old_old: f.old_old.clone(),
@@ -699,7 +700,7 @@ impl GpuTwoPhase {
         let turb = match &s.turbulence {
             Some(t) => {
                 let nu_w = ph.mu_water / ph.rho_water;
-                Some(GpuTurbulence::from_turbulence(&dev, t, nu_w, Some((1.0, TimeScheme::Euler)), &u, &flux)?)
+                Some(GpuTurbulence::from_turbulence_as_given(&dev, t, nu_w, Some((1.0, TimeScheme::Euler)), &u, &flux)?)
             }
             None => None,
         };
@@ -1849,7 +1850,7 @@ impl GpuTwoPhase {
                     before = Plan::new();
                     self.phase(&mut t, "momentum assembly", |x| &mut x.momentum_assembly, &mut times);
                 }
-                let c = Controls { tolerance: 1e-10, rel_tol: st.predictor_rel_tol, max_iter: 200 };
+                let c = st.predictor_controls();
                 let jobs: Vec<SolveJob> = (0..dims).map(|i| SolveJob { a: &self.bp[i], x: &self.u[i].cells, method: self.options.momentum, c }).collect();
                 let around = SolveAround { before: merged.then_some(&before), after: Some(&self.plans.after_predictor), read: &[] };
                 self.dev.solve_with(&jobs, &around)?;

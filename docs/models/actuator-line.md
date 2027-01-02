@@ -122,7 +122,7 @@ would jump over cells (Troldborg 2008, §3.3).
   The best ε for the blade alone is 0.14 to 0.25 of its chord (Martínez-Tossas, Churchfield &
   Meneveau 2017), which needs cells several times smaller than most meshes have. With ε set by
   the mesh the loads near the tip come out too high, and with them the power: on the NTNU turbine
-  by 18 % at the design point with 8 cells along the radius and 10 % with 16, and by 39 and 23 %
+  by 18 % at the design point with 8 cells along the radius and 10 % with 16, and by 40 and 23 %
   when it turns a third faster. For a rotor's power use the
   [blade-element disk](propeller-disk.md#blade-elements), and the lines for its wake in time.
 * **Points**: at least 25 along each blade, no farther apart than ε (the force ripples along

@@ -6,7 +6,7 @@ title = "Drag and lift of the Ahmed body, 25 and 35 degree slants (Meile et al. 
 solver = "fv"
 status = "partial"
 work_package = "VAL-04"
-tests = "A car in the wind tunnel template as a user gets it: the automated mesh with its wall layers, k-omega SST, steady; the drag, the lift and what each surface has of the drag, with the flow that stays on the slant at 25 degrees and leaves it at 35"
+tests = "A car in the wind tunnel template as a user gets it: the automated mesh with its wall layers, k-omega SST, steady; the drag, the lift and what each surface has of the drag, with the flow that stays on the slant at 25 degrees and leaves it at 35, where the run leaves too much suction on the slant"
 doc = ""
 runner = "cargo-test"
 

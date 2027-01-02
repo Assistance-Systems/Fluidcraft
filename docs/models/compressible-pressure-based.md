@@ -40,13 +40,19 @@ its lift, and with an ideal gas its own inertia ([Smoke, gas and heat](lattice-g
    cell; on the flat plate that costs less than half a per cent of the friction up to Mach 0.8
    (see below).
 
-A steady run uses SIMPLEC with a momentum under-relaxation of 0.9 and a pseudo-time term on the
-density's response (a sound transit time over five): the steady gas settles at Mach 0.8. A run in
-time needs no pressure level (a closed volume keeps the mass it has).
+A steady run uses SIMPLEC with the same momentum under-relaxation as any other flow, 0.6, and the
+density's response to the pressure has the pseudo-time step of the velocity. What comes in through an
+inlet follows the pressure there slowly, 5 % of the way in each iteration: an inlet gives the velocity, so
+it lets in more mass where the pressure is high, and in iterations that are no steps in time that feeds
+the sound waves of the run until they swing for ever. When the run has come to rest the inlet's density
+is the one at the pressure there. The steady gas settles at Mach 0.8, on meshes of boxes, prisms,
+tetrahedra and polyhedra. A run in time needs no pressure level (a closed volume keeps the mass it has).
 
 Scenes and reports get **Density**, **Absolute pressure**, **Mach number**, **Total temperature**,
-**Total pressure** and **Viscosity**; the boundary report has the **Mass flux**. A restart file
-carries the pressure and the temperature, and the density follows.
+**Total pressure**, **Absolute total pressure** and **Viscosity**. The total pressure is measured from
+the reference pressure, as the pressure is; the absolute one is measured from vacuum. A report on a
+boundary takes them on its faces, and its mass flow is the one the solver carries through them. A
+restart file carries the pressure and the temperature, and the density follows.
 
 ## What it refuses
 
@@ -120,9 +126,10 @@ in the six validation cases `fv-gas-*` and in [VALIDATION.md](../../VALIDATION.m
   Re 100 with isothermal walls agrees to 2.6·10⁻⁷.
 * **The vortex street behind the DFG cylinder** (Re 100, a transient run with a real mean flow):
   at Mach 0.004 the peak drag, the peak lift and the Strouhal number are the incompressible
-  solver's to 4·10⁻⁵ (7 periods). At Mach 0.06 and 0.2 the forces rise by the compressibility,
-  the drag by 1.0 and 12.2 % and the lift by 1.7 and 19.9 %, as the square of the Mach number
-  (11.9 and 11.7 times the first rise for 12.25), and the Strouhal number moves by 0.1 and 1.2 %.
+  solver's to 3·10⁻⁵ (7 periods). At Mach 0.06 and 0.2 the forces rise by the compressibility,
+  the drag by 0.9 and 12.3 % and the lift by 1.6 and 19.7 %, as the square of the Mach number
+  (14.2 and 12.0 times the first rise for 12.25; the drag also has a part that goes as the fourth
+  power), and the Strouhal number moves by 0.1 and 1.2 %.
 * **k-ω SST with the gas, a turbulent flat plate** (the Turbulence Modeling Resource's layout
   and free stream, 5 million per metre, adiabatic, 76 × 80 cells, first cell at y⁺ about 1): at
   Mach 0.2 the friction at x = 0.97 is 1.0 % below the Resource's value, and between Re_θ 5000 and
@@ -158,16 +165,17 @@ scalars besides the temperature, turbulence models other than k-ω SST, rough wa
 flux, a convective heat transfer or a backflow temperature.
 
 It agrees with the CPU on a software Vulkan device (every linear solve of both sides taken to the
-same tight tolerance, 21 tests): in 64-bit numbers the fields agree to 1·10⁻¹¹ or better for a
-heated duct, a nozzle from Mach 0.3 to 0.8 with a boundary layer, Sutherland's law and the power
-law, Couette flow with friction heating, the pseudo-time term, a duct from rest and a closed tube's
-sound wave, and to 7·10⁻¹³ for the turbulent nozzle (steady and in time, with a heated wall; k, ω and
-the eddy viscosity to 6·10⁻¹¹). The temperature's law of the wall (all y⁺ and wall functions, on a
-mesh with a first-cell y⁺ of 600 and on one with 0.7 to 8) agrees to 4·10⁻¹². A whole laminar case
-through the run engine gives the CPU's fields to 2·10⁻¹³; a turbulent one agrees to the tolerance
-of the k and ω solves (2.5·10⁻³), which the two sides set apart. In 32-bit numbers the fields agree
-to 2·10⁻⁴ (turbulent nozzle) and 3·10⁻⁴ (the laminar cases), to 1·10⁻³ for the wall law on the
-mesh stretched a thousand to one, and the sound wave only to 3·10⁻³: **use 64-bit numbers for
+same tight tolerance, 23 tests): in 64-bit numbers the fields agree to 1·10⁻¹¹ or better for a
+nozzle from Mach 0.3 to 0.8 with a boundary layer, Sutherland's law and the power law, the density's
+relaxation, a channel with crushed wall layers, a duct of leaning cells, a duct from rest and a closed
+tube's sound wave, to 1.5·10⁻¹⁰ for the first iterations of a heated duct and for Couette flow with
+friction heating, and to 7·10⁻¹³ for the turbulent nozzle (steady and in time, with a heated wall; k, ω
+and the eddy viscosity to 7·10⁻¹¹). The temperature's law of the wall (all y⁺ and wall functions, on a
+mesh with a first-cell y⁺ of 600 and on one with 0.7 to 8) agrees to 6·10⁻¹². A whole laminar case
+through the run engine gives the CPU's fields to 1·10⁻¹³; a turbulent one agrees to the tolerance
+of the k and ω solves (3·10⁻³), which the two sides set apart. In 32-bit numbers the fields agree
+to 2·10⁻⁴ (turbulent nozzle) and 4·10⁻⁴ (the laminar cases), to 8·10⁻⁴ for the wall law on the
+mesh stretched a thousand to one, and the sound wave only to 2·10⁻³: **use 64-bit numbers for
 acoustics.**
 
 **Speed.** On an RTX 4070 Ti (Vulkan over Direct3D 12) against the CPU's 32 threads, a heated duct

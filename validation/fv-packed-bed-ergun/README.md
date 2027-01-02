@@ -5,8 +5,8 @@ Checks the "packed bed" source of a porous zone's resistances (Studio: Resistanc
 bed of spheres): FluidCraft works the viscous and inertial resistances out from the particle
 diameter and the porosity with Ergun's equation, and the finite-volume solver must then give
 Ergun's pressure drop. Packed beds are strongly resistive (each particle diameter of bed takes
-tens of dynamic pressures), so the case also measures how the collocated pressure-velocity
-coupling copes with a large jump in resistance at the bed's faces.
+tens of dynamic pressures), so the case also shows whether the solver copes with a large jump in
+resistance at the bed's faces.
 
 ## Reference
 Ergun, S. (1952), Fluid flow through packed columns, Chemical Engineering Progress 48(2), 89-94:
@@ -35,27 +35,30 @@ To rebuild it in Studio: New zone > Porous medium on the box, Resistance from > 
 spheres, particle diameter 0.05 m, porosity 0.4.
 
 ## Results
-| Grid | Cells along the bed | Dynamic pressures per cell | Reported pressure drop | Ergun | Error |
+| Grid | Cells along the bed | Dynamic pressures per cell | Ergun | Error of the reported pressure drop | Up to 0.14.0 |
 |---|---|---|---|---|---|
-| n40 | 20 | 16 | 154.3 kPa | 164.2 kPa | -6.0 % |
-| n160 | 80 | 4 | 162.6 kPa | 164.2 kPa | -1.0 % |
+| n40 | 20 | 16 | 164.2 kPa | -0.00015 % | -6.0 % |
+| n160 | 80 | 4 | 164.2 kPa | -0.00015 % | -1.0 % |
 
-Measured with `cargo test -p fluidcraft-fv --test porous` on a development machine. The
-coefficients themselves equal Ergun's (unit test `an_ergun_bed_uses_its_coefficients` in
-fv/src/porous.rs). Inside the bed, away from its faces, the pressure gradient equals Ergun's.
+Measured with `cargo test -p fluidcraft-fv --test porous -- --nocapture` on a development machine on
+2026-12-31. The coefficients themselves equal Ergun's (unit test `an_ergun_bed_uses_its_coefficients` in
+fv/src/porous.rs).
+
+Up to 0.14.0 the pressure on the faces between the bed and the free water was taken halfway between
+those in the two cells, though all of the resistance is on the bed's side. The velocities in the two or
+three cells at each face were off (from 0.59 to 1.39 m/s on the coarse grid), and the pressure drop came
+out low by about one cell's share. Now the resistance acts through the cells' faces as the pressure does
+(fv/src/simple/resistance.rs).
 
 ## Tolerances
-The test pins the known gap (tolerances.toml): below Ergun on both grids, within 10 % and 2 %,
-and the error falling faster than the cell size. A promise to tighten once the gap is closed.
+The test holds both grids to 0.01 % (tolerances.toml): the margin covers the 400 iterations it runs, not
+the scheme, which is exact here at convergence.
 
 ## Known limitations
-Where the resistance jumps at the bed's faces, the pressure has a kink that cell-centred
-gradients cannot follow: the velocities in the two or three cells at each face wiggle (from
-0.59 to 1.39 m/s on the coarse grid) and the bed's pressure drop comes out low by about one
-cell's share. The error is small while each cell along the flow takes less than about two
-dynamic pressures and shrinks with finer cells; the advisor says so (`bp.porous.cell_loss`).
-A body-force-weighted face pressure at the zone's faces, as for discontinuous body forces on
-collocated grids (Mencinger and Zun 2007), would remove it: a follow-up.
+- The faces of the bed follow the cells here. Where a zone's edge is jagged, the speeds in the cells
+  beside it are off by some per cent; the pressure drop is not (`fv/tests/stream_through_a_body.rs`).
+- Free-surface runs still take the pressure at a zone's faces halfway between the cells: see the
+  limitations in [porous zones and nets](../../docs/models/porous-and-nets.md).
 
 ## How to run
 `cargo xtask validate fv-packed-bed-ergun` (quick tier, a few seconds), or
@@ -67,4 +70,4 @@ collocated grids (Mencinger and Zun 2007), would remove it: a follow-up.
   media: the Ergun equation revisited, Ind. Eng. Chem. Fundam. 18(3), 199-208.
 - Mencinger, J. and Zun, I. (2007), On the finite volume discretization of discontinuous body
   force field on collocated grid: application to VOF method, J. Comput. Phys.,
-  doi:10.1016/j.jcp.2006.06.021 (the cause of the gap, concept only).
+  doi:10.1016/j.jcp.2006.06.021 (the cause of the error up to 0.14.0, concept only).

@@ -150,8 +150,7 @@ fn a_solid_that_does_not_reach_the_wet_surface_is_refused_with_a_fix() {
 }
 
 /// FNV-1a of every field's bits, without the cell fields "Courant number" and "Wall shear
-/// stress" and the boundary fields "Velocity", "Pressure" and "Mass flux" that main shows for
-/// reports now (the same filter as the other fingerprint tests).
+/// stress" and the boundary fields that the solver shows for reports (the same filter as the other fingerprint tests).
 fn fingerprint(s: &FsiSolver) -> u64 {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
     let mut eat = |v: &[f64]| {
@@ -166,7 +165,7 @@ fn fingerprint(s: &FsiSolver) -> u64 {
     for info in f.names(0).into_iter().filter(|i| i.name != "Courant number" && i.name != "Wall shear stress") {
         eat(&f.cell_values(0, &info.name).unwrap());
     }
-    for info in f.boundary_names(0).into_iter().filter(|i| !["Velocity", "Pressure", "Mass flux"].contains(&i.name.as_str())) {
+    for info in f.boundary_names(0).into_iter().filter(|i| !golden::for_reports(&i.name)) {
         eat(&f.boundary_values(0, &info.name).unwrap());
     }
     eat(&s.monitor_displacement());
@@ -191,12 +190,12 @@ fn fingerprints() -> [u64; 3] {
 }
 
 /// The fingerprints of the beam, the modal model and the spring mount in the channel, taken on
-/// Linux x86-64 with glibc's maths library. Taken again when the flow in time was corrected: what the
-/// fluxes have over the velocities between the cells lasts for the time that the flow takes through a cell,
-/// whatever the step, and the pressure on a wall follows its cell within a step. Over the beam the three
-/// steps moved by 0.01 % in the velocity and 2.4 % in the pressure (over the spring by 0.005 and 0.25 %).
-/// With both corrections switched off the numbers were the old ones to the bit.
-const WITHOUT_SOLID: [u64; 3] = [18062844706413346993, 7472786976400589040, 11461638564860497539];
+/// Linux x86-64 with glibc's maths library. Taken again when the pressure on a wall came to count what
+/// the fluid beside the wall does, and the slopes beside walls and inlets to lean on the value there. Over
+/// the beam the three steps moved by 0.9 % in the pressure and 0.07 % in the velocity, and the middle of
+/// the floor sinks by 1.5 % more (over the spring by 0.2, 0.04 and 0.03 %). With the first rule switched
+/// off less than 0.08 % of the pressure's largest value was left of it, with both less than 0.005 %.
+const WITHOUT_SOLID: [u64; 3] = [6232390277272694533, 9515368323161153147, 15453072345733635923];
 
 /// FSI runs with the beam, the modal model and the spring mount give the same results as
 /// before the solid, bit for bit. Where the maths library is not the reference machine's they

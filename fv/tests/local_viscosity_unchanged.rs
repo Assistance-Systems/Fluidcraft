@@ -64,9 +64,6 @@ fn disturb(s: &mut FvSolver) {
     }
 }
 
-/// The boundary-face fields the solver shows for surface reports.
-const REPORT_FACE_FIELDS: [&str; 3] = ["Velocity", "Pressure", "Mass flux"];
-
 /// FNV-1a over the bits of every field the solver shows (less the report fields added since
 /// these fingerprints were taken, which the solver works out from the same state) and of the
 /// flow's own arrays.
@@ -83,7 +80,7 @@ fn fingerprint(s: &FvSolver) -> u64 {
     for info in s.names(0).into_iter().filter(|i| i.name != "Courant number" && i.name != "Wall shear stress") {
         eat(&s.cell_values(0, &info.name).unwrap());
     }
-    for info in s.boundary_names(0).into_iter().filter(|i| !REPORT_FACE_FIELDS.contains(&i.name.as_str())) {
+    for info in s.boundary_names(0).into_iter().filter(|i| !golden::for_reports(&i.name)) {
         eat(&s.boundary_values(0, &info.name).unwrap());
     }
     let f = &s.flow;
@@ -170,34 +167,44 @@ fn run_one(r: &Run) -> u64 {
 /// All were taken again on 2026-12-25, when a symmetry plane and a slip wall got a speed of exactly zero across them (the ones before: this
 /// file at 4410516). In the steady runs only the speed across the channel moved by more than 2·10⁻⁴ of itself, and it was 2·10⁻⁶ m/s at
 /// most. The seven runs with eddies in time (SAS, LES and DES) had let 0.1 m/s through the planes.
+/// All were taken again on 2027-01-01 (the ones before: this file at 9ba6719c), when the pressure on a wall came to count what the fluid
+/// beside it does, a steady run came to be held back by a time step of its own, the turbulent stress got its transposed half, and the
+/// scheme that limits the velocity came to do so with one share for all of it. In the steady runs the pressure moved by up to 5 % and
+/// everything else by less than 2 % (root mean squares), but for the speed across the channel. That is 0.002 m/s beside 1 m/s along it and
+/// moved by a fifth, and it still differs by that after sixty times as many iterations. QCR, whose normal stresses differ, pushed air
+/// across this straight channel at 0.011 m/s, and does so at 0.0034 now. With elliptic blending, where the eddy viscosity rises a
+/// hundredfold within two cells, the transposed half makes 0.005 m/s where there was none. The seven runs in time are on their way, with
+/// eddies that 240 cells do not hold: their speeds across moved by 20 to 50 %. The LES run is nearer than before to the same run on finer
+/// cells, averaged over these: off by 0.014 m/s along the channel and 0.018 across it where it was 0.017 and 0.023, and by 0.011 and 0.010
+/// on 1920 cells where it was 0.011 and 0.014.
 const BEFORE: [u64; 27] = [
-    0x60ba4756122cc947,
-    0xfe7b08258a622854,
-    0x472a76709d929f50,
-    0x85b11dc26cd3b84,
-    0xb5dbf1cdb242b4f8,
-    0xd2fd7a0b70845faa,
-    0x5cdbf8a661e7fd99,
-    0x33a7ea2edc259a9e,
-    0x33a7ea2edc259a9e,
-    0x7a4a2a41701ec3f8,
-    0x976c29c3d8b0dce5,
-    0xbe949b302453f2a7,
-    0xcef5d4ac9ef716dc,
-    0x8c1954b5fe604d38,
-    0x7d0491dff5b5225,
-    0xee67b419ce87c71b,
-    0xe9540064095f78bf,
-    0xd07f6aa59a7c0880,
-    0x10b24f05bc5fa365,
-    0xb02f199dbf2d84cd,
-    0x586ccfda9435d326,
-    0xf33bfe27496567f1,
-    0xfd8d236b49f30ba4,
-    0xdef314195cd9a165,
-    0x4755ec7f1a7b7ac2,
-    0x3f6621f27cf28888,
-    0x316e8b84fa10e98e,
+    0xb7e52363b5e4417a,
+    0x8630bcb17a299f67,
+    0x13a09a359dfd9c8c,
+    0x61e90f7de82c8841,
+    0xf35e1681bd38c3f2,
+    0xd448f01ee9471db0,
+    0x14d67ec20506828e,
+    0x3ca7ae81290fbab0,
+    0x3ca7ae81290fbab0,
+    0xdda1bcc393e22e22,
+    0xd052701b0958bf21,
+    0xba4fc072c12b8bbe,
+    0x3d25b81bf8eec12f,
+    0xbaba7a80eccafc05,
+    0x15524b52e4834b3e,
+    0x7030dc423afe3c15,
+    0x70d6a292707d7c51,
+    0xd50fddb62a211196,
+    0x4b4a1e285689bc62,
+    0xd67efc6647e04b31,
+    0xb126fcbecdefccff,
+    0x48ed1073296c557f,
+    0xb1a912aabec63fb8,
+    0xeab918012deca96b,
+    0x98b2349856b17f3e,
+    0x1b06922cbfcf22a3,
+    0xdb8d8be0f459ab6c,
 ];
 
 #[test]

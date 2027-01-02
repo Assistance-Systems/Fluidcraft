@@ -27,35 +27,35 @@ the turbulence by 0.8: the solver's own 0.6 takes four times as many iterations 
 and with 0.95 the liquid in the widest one never comes to rest.
 
 ## Results
-With FluidCraft 0.14.0. The torque against the measured law, in per cent, k-ω SST, 6784 cells
+With the version after 0.14.0. The torque against the measured law, in per cent, k-ω SST, 6784 cells
 (8576 from Re 3e6):
 
 | Gap s/a | Re 1e5 | 3e5 | 1e6 | 3e6 | 1e7 |
 |---|---|---|---|---|---|
-| 0.0255 | +10.8 | +1.6 | +1.4 | +5.3 | +7.2 |
-| 0.0637 | +9.1 | +8.8 | +2.2 | +1.2 | +2.6 |
-| 0.115 | +5.7 | +6.6 | +0.4 | −0.4 | +1.0 |
-| 0.217 | +3.2 | +5.3 | −0.4 | −1.4 | +0.1 |
+| 0.0255 | +10.8 | +1.4 | +1.0 | +4.8 | +6.8 |
+| 0.0637 | +9.0 | +8.6 | +2.0 | +0.9 | +2.5 |
+| 0.115 | +5.3 | +6.4 | +0.2 | −0.4 | +1.1 |
+| 0.217 | +3.5 | +5.3 | −0.7 | −1.7 | −0.2 |
 
 Laminar, 4400 cells:
 
 | Gap s/a | Re 1e3 | 1e4 | 1e5 |
 |---|---|---|---|
-| 0.0255 | +2.9 | +12.8 | +4.6 |
-| 0.0637 | +15.7 | +1.1 | +5.2 |
-| 0.115 | −5.5 | +0.1 | +8.3 \* |
-| 0.217 | −2.1 | −0.5 | +4.6 \* |
+| 0.0255 | +2.9 | +12.8 | +4.7 |
+| 0.0637 | +15.7 | +1.1 | +5.3 |
+| 0.115 | −5.5 | +0.1 | +7.3 \* |
+| 0.217 | −2.1 | −0.5 | +5.4 \* |
 
-\* Never at rest: the mean over the second half of the run, in which the disk's torque swings by ±2
-% (gap 0.115) and ±6 % (gap 0.217), and the casing takes up 4 and 7 % less than the disk gives.
+\* Never at rest: the mean over the second half of the run, in which the disk's torque swings by ±3
+% (gap 0.115) and ±4 % (gap 0.217), and the casing takes up 3 and 8 % less than the disk gives.
 
-At Re 1e6 to 1e7 the torque is within −1.4 and +7.2 % of the measurements for all four gaps. The
+At Re 1e6 to 1e7 the torque is within −1.7 and +6.8 % of the measurements for all four gaps. The
 large differences stand at the borders between two regimes (Re 1e4 with the narrowest gap, 1e3 with
 the next), where the flow passes gradually from one law to the other and the laws have a corner, and
 at Re 1e5, where the measured flow is still laminar and k-ω SST is not. A rotating zone and a
-turning wall give the same torque to 0.02 %. At Re 1e6 and the gap 0.115 the torque moves by +0.4 %
+turning wall give the same torque to 0.02 %. At Re 1e6 and the gap 0.115 the torque moves by +0.1 %
 with half the cells each way (1696) and by −0.1 % with twice as many (27 136), where the casing
-takes up 97 % of the disk's torque after 12 000 iterations.
+takes up 99 % of the disk's torque after 3800 iterations.
 
 ## Tolerances
 See tolerances.toml (the tests assert them).

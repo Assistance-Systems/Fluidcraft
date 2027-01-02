@@ -141,7 +141,7 @@ was derived for (Shen et al. 2005).
 Up to 0.14.0 Prandtl's factor multiplied the force too. That keeps the disk's direction of the
 force and loses the drag at the tips, so a turbine takes too much power (Pirrung & van der Laan
 2018): on the NTNU turbine 8 % too much at its design point and 43 % at a tip speed ratio of 10,
-where it is 5 and 27 % now.
+where it is 5 and 30 % now.
 
 **The velocity at the disk** holds the rotor's own induction, which the CFD computes: there are
 no induction factors and no momentum balance as in blade-element momentum theory. It is the
@@ -309,7 +309,7 @@ Blade elements:
 * `fv-blade-ntnu-bt1`: a model wind turbine (D 0.944 m) in NTNU's wind tunnel (Bartl & Sætran
   2017), with the section's measured lift and drag (Sarlak et al. 2018). On 181 000 cells the power
   is +5 % and the thrust +1 % off at the design point, +3 and −4 % at a tip speed ratio of 4.5,
-  +6 and +3 % at 8, and +27 and +13 % at 10; in the open it agrees within 4 % with the
+  +5 and +3 % at 8, and +30 and +13 % at 10; in the open it agrees within 4 % with the
   theory of rotors ([VALIDATION.md](../../VALIDATION.md#rotating-parts-the-same-wind-turbine-without-its-blades-in-the-grid)).
 * `fv-blade-nrel-5mw`: code-to-code against published BEM results for the NREL 5-MW, not run yet.
 * The smoke test `fv/tests/blade_element.rs` runs one in seconds.

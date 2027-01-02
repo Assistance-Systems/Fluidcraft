@@ -29,6 +29,7 @@ struct V { x: real, y: real, z: real }
 
 const WG: u32 = 256u;
 const K_FIXED: u32 = 0u;
+const K_ZERO: u32 = 1u;
 const K_GRAD: u32 = 2u;
 const K_EMPTY: u32 = 3u;
 
@@ -37,11 +38,17 @@ fn gid(g: vec3<u32>, nw: vec3<u32>) -> u32 {
 }
 
 fn dotv(a: V, b: V) -> real { return a.x * b.x + a.y * b.y + a.z * b.z; }
+fn addv(a: V, b: V) -> V { return V(a.x + b.x, a.y + b.y, a.z + b.z); }
 fn subv(a: V, b: V) -> V { return V(a.x - b.x, a.y - b.y, a.z - b.z); }
 fn scalev(a: V, s: real) -> V { return V(a.x * s, a.y * s, a.z * s); }
 fn negv(a: V) -> V { return V(-a.x, -a.y, -a.z); }
 
 fn sf_at(f: u32) -> V { return V(sf[f], sf1[f], sf2[f]); }
+fn sf_part(f: u32, i: u32) -> real {
+    if (i == 0u) { return sf[f]; }
+    if (i == 1u) { return sf1[f]; }
+    return sf2[f];
+}
 fn fc_at(f: u32) -> V { return V(fc[f], fc1[f], fc2[f]); }
 // the centre of face f as cell c, one of its two cells, sees it: the neighbour of a periodic face sees it across the
 // period (`fcn` is the face centres themselves on a mesh without periodic faces)
@@ -310,8 +317,9 @@ fn k_grad_lsl(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgrou
 fn whole(thousands: real, ones: real) -> u32 { return u32(thousands) * 4096u + u32(ones); }
 
 // The gradient of the cells of crushed stacks, after the least-squares one of all cells: the sum of v dphi over the
-// cell's faces with the vectors v made on the host (grad::by_faces).  own, nbr, cst, cfc; ia phi, ib boundary values;
-// ig the list, p.i0 numbers for each cell: its number and the v of its faces in their order; oa gradient.
+// cell's faces with the vectors v made on the host (grad::by_faces).  own, nbr, cst, cfc; ia phi, ib boundary values, or with
+// p.i1 = 1 how much more there is on the boundary than in the cell; ig the list, p.i0 numbers for each cell: its number and
+// the v of its faces in their order; oa gradient.
 @compute @workgroup_size(256)
 fn k_grad_by_faces(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
     let i = gid(g, nw);
@@ -325,7 +333,8 @@ fn k_grad_by_faces(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_wor
         let f = cfc[k];
         var x: real;
         if (f >= p.ni) {
-            x = ib[f - p.ni] - vc;
+            x = ib[f - p.ni];
+            if (p.i1 == 0u) { x = x - vc; }
         } else if (own[f] == c) {
             x = ia[nbr[f]] - vc;
         } else {
@@ -370,6 +379,23 @@ fn k_grad_gg(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroup
     oa[2u * p.nc + c] = gz / vl;
 }
 
+// how much of the gradient gc cell c can keep without giving one of its faces more than hi over its own value, or less than
+// lo (below zero) under it (grad::share_between)
+fn share_between(c: u32, gc: V, lo: real, hi: real) -> real {
+    let cv = cc_at(c);
+    var psi = real(1);
+    for (var k = cst[c]; k < cst[c + 1u]; k = k + 1u) {
+        let x = subv(fcv_at(cfc[k], c), cv);
+        let d = dotv(gc, x);
+        // square to the gradient (grad.rs LEVEL): the sign of d is rounding
+        if (d * d <= LEVEL2 * dotv(gc, gc) * dotv(x, x)) { continue; }
+        var to = lo;
+        if (d > real(0)) { to = hi; }
+        psi = min(psi, min(to / d, real(1)));
+    }
+    return psi;
+}
+
 // Barth-Jespersen limiter (grad::barth_jespersen): each cell's gradient scaled so that the
 // values it reconstructs at the face centres stay between the smallest and largest of the cell
 // and its neighbours.  ia phi, ib boundary values, ie gradient; oa limited gradient.
@@ -393,18 +419,7 @@ fn limit_gradient(c: u32) {
         }
     }
     let gc = gr_at(c);
-    let cv = cc_at(c);
-    var psi = real(1);
-    for (var k = s0; k < s1; k = k + 1u) {
-        let f = cfc[k];
-        let x = subv(fcv_at(f, c), cv);
-        let d = dotv(gc, x);
-        // square to the gradient (grad.rs LEVEL): the sign of d is rounding
-        if (d * d <= LEVEL2 * dotv(gc, gc) * dotv(x, x)) { continue; }
-        var to = lo;
-        if (d > real(0)) { to = hi; }
-        psi = min(psi, min((to - vc) / d, real(1)));
-    }
+    let psi = share_between(c, gc, lo - vc, hi - vc);
     oa[c] = gc.x * psi;
     oa[p.nc + c] = gc.y * psi;
     oa[2u * p.nc + c] = gc.z * psi;
@@ -417,31 +432,19 @@ fn k_bj(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw
     limit_gradient(c);
 }
 
-// The same in the cells that overreach (grad::for_convection), where ig is 1; the others keep their gradient.
-@compute @workgroup_size(256)
-fn k_bj_marked(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
-    let c = gid(g, nw);
-    if (c >= p.n) { return; }
-    if (ig[c] > real(0)) {
-        limit_gradient(c);
-        return;
-    }
-    oa[c] = ie[c];
-    oa[p.nc + c] = ie[p.nc + c];
-    oa[2u * p.nc + c] = ie[2u * p.nc + c];
-}
-
 // ---- face values and fluxes (one thread per face) -----------------------------------------------
 
 // linear interpolation of a cell field to the faces (ops::interpolate); a boundary face takes the
-// owner's value, or with p.i0 = 1 the boundary value (ScalarField::face_value).
+// owner's value, or with p.i0 = 1 the boundary value (ScalarField::face_value). With p.i1 = 1 each cell counts by its
+// share of the way instead (simple::coefficient::mean_by_way).
 // ia cell values, ib boundary values; oa face values.
 @compute @workgroup_size(256)
 fn k_interp(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
     let f = gid(g, nw);
     if (f >= p.n) { return; }
     if (f < p.ni) {
-        let w = wt[f];
+        var w = wt[f];
+        if (p.i1 != 0u) { w = real(1) - w; }
         oa[f] = w * ia[own[f]] + (real(1) - w) * ia[nbr[f]];
     } else if (p.i0 != 0u) {
         oa[f] = ib[f - p.ni];
@@ -537,6 +540,28 @@ fn k_update_bnd(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgr
     }
 }
 
+// What the flow carries out through the zero-gradient face of an opening keeps the share id of the gradient along it (grad::openings), after k_update_bnd.
+// own, fpat; ia phi, ic conditions, id one number for each boundary face; oa boundary values.
+@compute @workgroup_size(256)
+fn k_keep_along(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+    let i = gid(g, nw);
+    if (i >= p.n) { return; }
+    let f = p.ni + i;
+    if (id[i] == real(1) || bc_kind(f) != K_ZERO) { return; }
+    let cell = ia[own[f]];
+    oa[i] = cell + id[i] * (oa[i] - cell);
+}
+
+// what the flow brings in through a zero-gradient face is like the fluid in the cell it comes into (ScalarField::update_carried), after
+// k_update_bnd.  own, fpat; ia phi, ib the flux that carries it, ic conditions, id 1 for each patch that is a wall; oa boundary values.
+@compute @workgroup_size(256)
+fn k_carry_in(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+    let i = gid(g, nw);
+    if (i >= p.n) { return; }
+    let f = p.ni + i;
+    if (ib[f] < real(0) && bc_kind(f) == K_ZERO && id[fpat[i]] == real(0)) { oa[i] = ia[own[f]]; }
+}
+
 // ---- matrix terms --------------------------------------------------------------------------------
 //
 // A term is assembled in two steps. The face kernels add the coefficients of the faces to `upper`
@@ -545,12 +570,8 @@ fn k_update_bnd(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgr
 // gets its negative on an inner face). `k_gather` then adds every cell's shares to its diagonal and
 // source, in increasing face order.
 
-// face kernels of a Laplacian term (ops::laplacian), inner faces.  ia phi, id gamma, ie gradient
-// (p.i0 = 1), p.i1 = 1 on a poor mesh; oa upper, ob lower, oc, od, oe scratch.
-@compute @workgroup_size(256)
-fn k_lap_int(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
-    let f = gid(g, nw);
-    if (f >= p.n) { return; }
+// one inner face of a Laplacian term, with the weight `w` that the owner's gradient has in the slanted part
+fn lap_int(f: u32, w: real) {
     let po = own[f];
     let q = nbr[f];
     let s = sf_at(f);
@@ -562,7 +583,6 @@ fn k_lap_int(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroup
     if (p.i0 != 0u) {
         let r = ss / ds;
         let k = V(s.x - d.x * r, s.y - d.y * r, s.z - d.z * r);
-        let w = way_weight(wt[f]);
         let gp = gr_at(po);
         let gn = gr_at(q);
         let gf = V(w * gp.x + (real(1) - w) * gn.x, w * gp.y + (real(1) - w) * gn.y, w * gp.z + (real(1) - w) * gn.z);
@@ -573,6 +593,21 @@ fn k_lap_int(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroup
     oc[f] = coef;
     od[f] = coef;
     oe[f] = corr;
+}
+
+// face kernels of a Laplacian term (ops::laplacian), inner faces.  ia phi, id gamma, ie gradient
+// (p.i0 = 1), p.i1 = 1 on a poor mesh; oa upper, ob lower, oc, od, oe scratch.
+@compute @workgroup_size(256)
+fn k_lap_int(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+    let f = gid(g, nw);
+    if (f < p.n) { lap_int(f, way_weight(wt[f])); }
+}
+
+// the same where the owners' gradients weigh as `ig` says (ops::laplacian_by).
+@compute @workgroup_size(256)
+fn k_lap_int_by(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+    let f = gid(g, nw);
+    if (f < p.n) { lap_int(f, ig[f]); }
 }
 
 // boundary faces of a Laplacian term; thread i is face ni + i.  ia phi, ib boundary values, ic
@@ -606,14 +641,8 @@ fn k_lap_bnd(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroup
     oe[f] = src;
 }
 
-// the face fluxes of a Laplacian term (ops::laplacian_flux_after), all faces; thread f is face f.  ia phi,
-// ib boundary values, ic conditions, id gamma, ie gradient (p.i0 = 1), p.i1 = 1 on a poor mesh; ig the
-// cell values the matrix was made with (phi itself where nothing was solved); oa the flux, positive out
-// of the owner.
-@compute @workgroup_size(256)
-fn k_lap_flux(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
-    let f = gid(g, nw);
-    if (f >= p.n) { return; }
+// the flux of a Laplacian term through face f, with the weight `w` that the owner's gradient has in the slanted part of an inner face
+fn lap_flux(f: u32, w: real) {
     let po = own[f];
     let s = sf_at(f);
     let ss = dotv(s, s);
@@ -627,7 +656,6 @@ fn k_lap_flux(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgrou
         if (p.i0 != 0u) {
             let r = ss / ds;
             let k = V(s.x - d.x * r, s.y - d.y * r, s.z - d.z * r);
-            let w = way_weight(wt[f]);
             let gp = gr_at(po);
             let gn = gr_at(q);
             let gf = V(w * gp.x + (real(1) - w) * gn.x, w * gp.y + (real(1) - w) * gn.y, w * gp.z + (real(1) - w) * gn.z);
@@ -650,6 +678,29 @@ fn k_lap_flux(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgrou
         }
     }
     oa[f] = fl;
+}
+
+// the face fluxes of a Laplacian term (ops::laplacian_flux_after), all faces; thread f is face f.  ia phi,
+// ib boundary values, ic conditions, id gamma, ie gradient (p.i0 = 1), p.i1 = 1 on a poor mesh; ig the
+// cell values the matrix was made with (phi itself where nothing was solved); oa the flux, positive out
+// of the owner.
+@compute @workgroup_size(256)
+fn k_lap_flux(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+    let f = gid(g, nw);
+    if (f >= p.n) { return; }
+    var w = real(0);
+    if (f < p.ni) { w = way_weight(wt[f]); }
+    lap_flux(f, w);
+}
+
+// the same where the owners' gradients weigh as `ih` says on the inner faces (ops::laplacian_flux_by).
+@compute @workgroup_size(256)
+fn k_lap_flux_by(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+    let f = gid(g, nw);
+    if (f >= p.n) { return; }
+    var w = real(0);
+    if (f < p.ni) { w = ih[f]; }
+    lap_flux(f, w);
 }
 
 // Convection terms (ops::convection): the implicit part is upwind, the scheme adds its
@@ -770,6 +821,77 @@ fn k_conv_limited(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_work
     conv_store(f, fl, limited_linear(gr_at(up), d, ia[po], ia[q], wt[f], fl >= real(0)));
 }
 
+// ---- one share for the whole velocity (ops::velocity_shares) --------------------------------------
+//
+// A scheme that weighs the slope of the upwind cell against the change to the cell downwind does so along the change of the whole velocity. Each
+// component adds its part to the two numbers that are compared (`k_conv_change`), and once all have, each gets what the scheme adds to upwind
+// (`k_conv_shares`, and `k_gather_source`).
+
+// The part of component p.i0 at inner face f, over the way `d` to the downwind cell: its change squared, and that change times the one that its
+// gradient foretells.  ia the component, ie its gradient; oa (the two planes of the inner faces)
+fn weigh_change(f: u32, up: u32, dn: u32, d: V) {
+    let jump = ia[dn] - ia[up];
+    var size = jump * jump;
+    var along = dotv(gr_at(up), d) * jump;
+    if (p.i0 != 0u) {
+        size = size + oa[f];
+        along = along + oa[p.n + f];
+    }
+    oa[f] = size;
+    oa[p.n + f] = along;
+}
+
+// inner faces.  ia the component p.i0, id flux, ie its gradient; oa.
+@compute @workgroup_size(256)
+fn k_conv_change(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+    let f = gid(g, nw);
+    if (f >= p.n) { return; }
+    if (id[f] >= real(0)) {
+        weigh_change(f, own[f], nbr[f], dl_at(f));
+    } else {
+        weigh_change(f, nbr[f], own[f], negv(dl_at(f)));
+    }
+}
+
+// inner faces, what the scheme p.i0 (3 bounded central, 4 limited linear) adds to upwind for one component, in the owner's source scratch `oe`.
+// ia the component, ib the two numbers, id flux.
+@compute @workgroup_size(256)
+fn k_conv_shares(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+    let f = gid(g, nw);
+    if (f >= p.n) { return; }
+    let fl = id[f];
+    let size = ib[f];
+    let along = ib[p.n + f];
+    var share = real(0);
+    if (p.i0 == 3u) {
+        share = bounded_weight(real(0), size, along);
+    } else if (size > TINY) {
+        share = clamp(real(2) * (real(2) * along / size - real(1)), real(0), real(1));
+    }
+    var up = nbr[f];
+    if (fl >= real(0)) { up = own[f]; }
+    let w = wt[f];
+    oe[f] = -fl * share * (w * ia[own[f]] + (real(1) - w) * ia[nbr[f]] - ia[up]);
+}
+
+// the cells' sums of a source scratch that has the inner faces alone.  ic scratch; ob source.
+@compute @workgroup_size(256)
+fn k_gather_source(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+    let c = gid(g, nw);
+    if (c >= p.n) { return; }
+    var s = real(0);
+    for (var k = cst[c]; k < cst[c + 1u]; k = k + 1u) {
+        let f = cfc[k];
+        if (f >= p.ni) { continue; }
+        if (own[f] == c) {
+            s = s + ic[f];
+        } else {
+            s = s - ic[f];
+        }
+    }
+    ob[c] = ob[c] + s;
+}
+
 // The explicit correction of ops::convection_hybrid on inner faces, in the owner's source scratch
 // `oe` only (run after `k_conv_up`, which fills the rest): (1 - s) * central + s * linear
 // upwind with s the larger of the two cells' upwind weights.
@@ -863,6 +985,9 @@ fn k_conv_bnd(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgrou
     var src = real(0);
     if (kind == K_EMPTY) {
         // nothing crosses
+    } else if (kind == K_FIXED && fl > real(0) && bc_grad(f) > real(0)) {
+        // (the value given is that of what comes in)
+        a = fl;
     } else if (kind == K_FIXED) {
         src = -fl * ib[i];
     } else if (fl >= real(0)) {
@@ -906,17 +1031,19 @@ fn k_gather(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups
 
 // faces.  ia phi, id gamma, ie gradient, ig limited gradient, ih flux, p.i1 = 1 on a poor mesh; oa what comes into the owner
 // beyond the implicit parts (inner faces), ob what the face conducts, gamma ss/ds (all faces).
-@compute @workgroup_size(256)
-fn k_bound_face(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
-    let f = gid(g, nw);
-    if (f >= p.n) { return; }
+fn conducts(f: u32) -> real {
+    let s = sf_at(f);
+    return id[f] * (dotv(s, s) / diffusion_ds(dl_at(f), s));
+}
+
+// inner face f, with the way from the upwind cell to the other as the limited gradient goes it, or nothing of the scheme beyond upwind
+fn bound_face(f: u32, way: V, scheme: bool) {
     let s = sf_at(f);
     let d = dl_at(f);
     let ss = dotv(s, s);
     let r = ss / diffusion_ds(d, s);
     let coef = id[f] * r;
     ob[f] = coef;
-    if (f >= p.ni) { return; }
     let po = own[f];
     let q = nbr[f];
     let k = V(s.x - d.x * r, s.y - d.y * r, s.z - d.z * r);
@@ -927,13 +1054,23 @@ fn k_bound_face(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgr
     let slant = limited(id[f] * dotv(k, gf), coef * (ia[q] - ia[po]), p.i1 != 0u);
     let fl = ih[f];
     var up = q;
-    var way = negv(d);
-    if (fl >= real(0)) {
-        up = po;
-        way = d;
-    }
+    if (fl >= real(0)) { up = po; }
     let gl = V(ig[up], ig[p.nc + up], ig[2u * p.nc + up]);
-    oa[f] = slant - fl * limited_linear(gl, way, ia[po], ia[q], wt[f], fl >= real(0));
+    oa[f] = slant;
+    if (scheme) { oa[f] = slant - fl * limited_linear(gl, way, ia[po], ia[q], wt[f], fl >= real(0)); }
+}
+
+@compute @workgroup_size(256)
+fn k_bound_face(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+    let f = gid(g, nw);
+    if (f >= p.n) { return; }
+    if (f >= p.ni) {
+        ob[f] = conducts(f);
+        return;
+    }
+    var way = dl_at(f);
+    if (!(ih[f] >= real(0))) { way = negv(way); }
+    bound_face(f, way, true);
 }
 
 // Inner face f as cell c, one of its two, sees it: the cell on the other side, the implicit parts' coefficient, what comes in
@@ -1072,6 +1209,8 @@ fn k_plain_src(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgro
         var src = real(0);
         if (kind == K_EMPTY) {
             // nothing crosses
+        } else if (kind == K_FIXED && fl > real(0) && bc_grad(f) > real(0)) {
+            // (the value given is that of what comes in)
         } else if (kind == K_FIXED) {
             src = -fl * ib[i];
         } else if (fl >= real(0)) {

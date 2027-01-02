@@ -104,8 +104,9 @@ fn the_thin_cells_on_a_part_neither_set_the_time_step_nor_raise_a_warning() {
     let st = finish(&mut s);
     let number = |st: &Value, name: &str| st[name].as_f64().unwrap_or(f64::NAN);
     let (all, away, dt) = (number(&st, "courant_max"), number(&st, "courant_away_from_walls"), number(&st, "time_step_s"));
-    // (3.1 against 0.87 with the layers the mesher makes round this ball: they are thinner on a finer mesh)
-    assert!(away > 0.3 && away < 5.0 && all > 2.0 * away, "{st}");
+    // (2.0 against 1.1 with the layers the mesher makes round this ball: they are thinner on a finer mesh. It was 3.1 against 0.87 while the
+    // ball kept stacks a few hundredths as high as the cell over them, which the mesher leaves out since: `fluidcraft_mesh::layers::crushed`)
+    assert!(away > 0.3 && away < 5.0 && all > 1.5 * away, "{st}");
     assert!(rule_issue(&mut s, "bp.run.courant").is_none(), "{all} {away}");
     // adaptive time steps come to the same cells' targets, not to a small fraction of the step
     execute(&mut s, "value.set", json!({"node": "physics/Fluid", "field": "time_stepping", "value": {"type": "adaptive", "target_max_courant": 1.0, "target_mean_courant": 1.0}}))

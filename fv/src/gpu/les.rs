@@ -147,8 +147,10 @@ impl GpuLes {
             Ok(())
         };
         // 1. the velocity gradients with the boundary values from them
+        dev.look_beside_walls(&mut plan, [&u[0], &u[1], &u[2]], 3, &me.grad_u[0])?;
         for i in 0..3 {
             dev.grad_least_squares(&mut plan, &u[i], &me.grad_u[i])?;
+            dev.take_walls_off(&mut plan, i, &me.grad_u[i])?;
             dev.update_boundary(&mut plan, &u[i], Some(&me.grad_u[i]))?;
             dev.grad_least_squares_again(&mut plan, &u[i], &me.grad_u[i])?;
         }

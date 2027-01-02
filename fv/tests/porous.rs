@@ -66,7 +66,7 @@ fn a_porous_zone_from_the_case_takes_its_pressure_drop() {
     run(&mut f, 300);
     let notes = f.report_lines();
     let dp = figure(&notes, "Filter", "pressure drop");
-    assert!((dp - 20.0).abs() < 0.1, "Δp = {dp} Pa: {notes:?}");
+    assert!((dp - 20.0).abs() < 0.01, "Δp = {dp} Pa: {notes:?}");
     // the force on the filter: Δp over the 0.1 × 0.1 m cross-section
     let fx = figure(&notes, "Filter", "force x");
     assert!((fx - 0.2).abs() < 0.001, "{notes:?}");
@@ -84,9 +84,8 @@ fn a_packed_bed_takes_ergun_s_pressure_drop() {
     let s = setup(json!([{"name": "Bed", "shape": {"type": "box", "min": [0.25, -1, -1], "max": [0.75, 1, 1]},
                           "model": {"type": "porous", "viscous": [0, 0, 0], "inertial": [0, 0, 0], "porosity": 0.4,
                                     "fit": {"from": "packed_bed", "diameter": 0.05}}}]));
-    // Each cell of the bed takes 16 (20 cells along) or 4 (80 cells) dynamic pressures: at the
-    // bed's faces the cell velocities wiggle and the pressure drop comes out low by about one
-    // cell's share (a known gap of the collocated scheme, validation/fv-packed-bed-ergun).
+    // Each cell of the bed takes 16 (20 cells along) or 4 (80 cells) dynamic pressures. Up to 0.14.0 the pressure drop
+    // came out low by about one cell's share.
     let error = |n: usize| {
         let mut f = FvSolver::new(&s, "Channel", mesh_n(n)).unwrap();
         run(&mut f, 400);
@@ -94,21 +93,21 @@ fn a_packed_bed_takes_ergun_s_pressure_drop() {
         figure(&notes, "Bed", "pressure drop") / ergun - 1.0
     };
     let (coarse, fine) = (error(40), error(160));
-    assert!(coarse < 0.0 && coarse > -0.1, "{coarse}");
-    assert!(fine < 0.0 && fine > -0.02 && fine > coarse / 4.0, "{fine} against {coarse}");
+    println!("a packed bed's pressure drop against Ergun's: {coarse:.1e} off with 20 cells along it, {fine:.1e} with 80");
+    assert!(coarse.abs() < 1e-4 && fine.abs() < 1e-4, "{coarse} with 20 cells along the bed, {fine} with 80");
 }
 
 #[test]
 fn a_net_across_the_channel_reports_its_drag() {
-    // Sn = 0.25, flow straight through: C_D = 0.33·0.25 + 6.54·0.0625 − 4.88·0.015625 = 0.41625;
-    // drag ½ ρ C_D u² A = 0.5 · 1000 · 0.4163 · 0.01 = 2.08 N
+    // Sn = 0.25, flow straight through: C_D = 0.33·0.25 + 6.54·0.0625 − 4.88·0.015625 = 0.415;
+    // drag ½ ρ C_D u² A = 0.5 · 1000 · 0.415 · 0.01 = 2.075 N
     let s = setup(json!([{"name": "Net", "shape": {"type": "box", "min": [0.45, -1, -1], "max": [0.55, 1, 1]},
                           "model": {"type": "net", "solidity": 0.25, "twine_diameter": 0.002, "bar_length": 0.02, "open_water": false}}]));
     let mut f = FvSolver::new(&s, "Channel", mesh()).unwrap();
     run(&mut f, 300);
     let notes = f.report_lines();
     let drag = figure(&notes, "Net", "drag");
-    assert!((drag - 2.081).abs() < 0.05, "drag {drag} N: {notes:?}");
+    assert!((drag - 2.075).abs() < 0.001, "drag {drag} N: {notes:?}");
     assert!(figure(&notes, "Net", "lift").abs() < 1e-3);
     assert!((figure(&notes, "Net", "net solidity") - 0.25).abs() < 1e-9);
 }
@@ -138,6 +137,7 @@ fn a_net_cage_slows_the_flow_inside_and_reports_its_drag() {
     let notes = f.report_lines();
     let drag = figure(&notes, "Cage", "drag");
     let inside = figure(&notes, "Cage", "speed inside");
+    println!("the cage: drag {drag:.1} N, speed inside {inside:.1} % of the inflow");
     // the cage holds the flow back: of the order of ½ ρ C_D U² over the front and the back of
     // the net (C_D0 ≈ 0.41 for Sn ≈ 0.23, 0.81 m² each, more in open water): a few hundred N
     assert!(drag > 100.0 && drag < 600.0, "{notes:?}");

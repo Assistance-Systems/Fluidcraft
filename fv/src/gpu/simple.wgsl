@@ -70,24 +70,6 @@ fn k_hbya(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) 
     oa[c] = (h + (ii[c] - id[c]) * ie[c]) / ii[c] - ig[c] * ih[p.i0 * p.nc + c];
 }
 
-// The boundary values of HbyA's field: those of the velocity, shifted by the change of the owner
-// cell's value where the patch is not fixed (a fixed or empty patch keeps them).
-// own, fpat; ia HbyA, ib the new velocity, ic its conditions, id its boundary values; oa out.
-// One thread per boundary face.
-@compute @workgroup_size(256)
-fn k_shift_bnd(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
-    let i = gid(g, nw);
-    if (i >= p.n) { return; }
-    let f = p.ni + i;
-    let kind = bc_kind(f);
-    if (kind == K_FIXED || kind == K_EMPTY) {
-        oa[i] = id[i];
-    } else {
-        let c = own[f];
-        oa[i] = id[i] + (ia[c] - ib[c]);
-    }
-}
-
 // One component of the face velocity of Rhie-Chow's HbyA, written to oa (one array of nf for each of the three, so that no array is three planes of faces long):
 // on an inner face the linear interpolation of the cells' values, each extrapolated to the face
 // with its gradient (so that linear fields are exact on skewed faces); on a boundary face the
@@ -104,7 +86,8 @@ fn k_flux_vf(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroup
         if (p.i1 == 0u) {
             let pc = own[f];
             let q = nbr[f];
-            let w = wt[f];
+            // by the shares of the way (simple/coefficient.rs)
+            let w = real(1) - wt[f];
             let xp = fc_at(f);
             let xn = fcv_at(f, q);
             let gp = V(ie[pc], ie[p.nc + pc], ie[2u * p.nc + pc]);

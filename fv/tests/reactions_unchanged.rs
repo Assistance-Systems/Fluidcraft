@@ -32,16 +32,12 @@ fn fingerprint(s: &FvSolver) -> u64 {
     for info in f.names(0).into_iter().filter(|i| i.name != "Courant number" && i.name != "Wall shear stress") {
         eat(&f.cell_values(0, &info.name).unwrap());
     }
-    // the flow on every boundary face (velocity, pressure, mass flux), shown for surface reports
-    // since these fingerprints were taken, is left out: the solver works it out from the same state
-    for info in f.boundary_names(0).into_iter().filter(|i| !REPORT_FACE_FIELDS.contains(&i.name.as_str())) {
+    // (less what it shows on the faces for reports, which it works out from the same state)
+    for info in f.boundary_names(0).into_iter().filter(|i| !golden::for_reports(&i.name)) {
         eat(&f.boundary_values(0, &info.name).unwrap());
     }
     h
 }
-
-/// The boundary-face fields the solver shows for surface reports.
-const REPORT_FACE_FIELDS: [&str; 3] = ["Velocity", "Pressure", "Mass flux"];
 
 fn mesh(nx: usize, ny: usize, size: [f64; 2], kinds: [PatchKind; 4]) -> PolyMesh {
     BlockMesh::new_2d(nx, ny, [0.0, 0.0], size, 0.1).side(0, "xmin", kinds[0]).side(1, "xmax", kinds[1]).side(2, "bottom", kinds[2]).side(3, "top", kinds[3]).build().unwrap()
@@ -119,7 +115,11 @@ fn fingerprints() -> [u64; 2] {
 /// they have over the interpolated velocity for a time that goes by the flow and not by the step: in
 /// its first steps the speed along the wall moved by up to 6 % and the one across it, 0.07 m/s at
 /// most, by up to 24 %. In the channel every field is the same within 10⁻¹³ of itself.
-const BEFORE: [u64; 2] = [10544580390898226892, 12942246693303819281];
+/// Both were taken again on 2027-01-01 (they were 10544580390898226892 and 12942246693303819281),
+/// when the pressure on a wall came to count what the gas beside it does, and a gas that weighs
+/// came to be held by the pressure through the faces of its cells: the pressure moved by up to 3 %,
+/// and everything else by less than 0.7 %.
+const BEFORE: [u64; 2] = [18189661673048785048, 11848287556140744807];
 
 /// Species runs without reactions give the same results as before, bit for bit.
 #[test]

@@ -269,8 +269,8 @@ impl GammaReTheta {
     /// γ = 1 everywhere and on inlets; R̃e_θt set from the flow at the first update. `bcs` has
     /// one entry per patch, in patch order.
     pub fn new(m: &FvMesh, bcs: &[TurbBc]) -> GammaReTheta {
-        let mut gamma = ScalarField::uniform(m, "intermittency", 1.0, Bc::ZeroGradient);
-        let mut re_theta = ScalarField::uniform(m, "re_theta_t", START, Bc::ZeroGradient);
+        let mut gamma = ScalarField::carried(m, "intermittency", 1.0, Bc::ZeroGradient);
+        let mut re_theta = ScalarField::carried(m, "re_theta_t", START, Bc::ZeroGradient);
         let mut inlets = vec![];
         for (p, bc) in bcs.iter().enumerate() {
             if let TurbBc::Inlet(_) = bc {
@@ -376,7 +376,7 @@ impl GammaReTheta {
             sp[c] = rate;
         }
         let gr0 = grad::least_squares(m, &self.re_theta);
-        self.re_theta.update_boundary(m, Some(&gr0));
+        flow.carry(&mut self.re_theta, &gr0);
         let gr = grad::least_squares(m, &self.re_theta);
         let diff: Vec<f64> = (0..n).map(|c| SIGMA_THETA_T * (flow.nu_at(c) + nut[c])).collect();
         let diff_f = ops::interpolate(m, &diff);
@@ -415,7 +415,7 @@ impl GammaReTheta {
             sp[c] = C_E1 * a * g.sqrt() + C_E2 * b * g;
         }
         let gg0 = grad::least_squares(m, &self.gamma);
-        self.gamma.update_boundary(m, Some(&gg0));
+        flow.carry(&mut self.gamma, &gg0);
         let gg = grad::least_squares(m, &self.gamma);
         let diff: Vec<f64> = (0..n).map(|c| flow.nu_at(c) + nut[c] / SIGMA_F).collect();
         let diff_f = ops::interpolate(m, &diff);

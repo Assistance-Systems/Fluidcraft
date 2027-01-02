@@ -141,8 +141,8 @@ fn couette_flow_stays_put_while_the_mesh_slides_under_it() {
         let e = exact(cc[c]);
         err = err.max((s.u[0].cells[c] - e[0]).abs().max((s.u[1].cells[c] - e[1]).abs()));
     }
-    // (the mesh's own error: 0.015 for the steady flow on the same mesh at rest)
-    assert!(err < 0.02, "largest velocity error {err}");
+    // (the mesh's own error: 0.006 for the steady flow on the same mesh at rest)
+    assert!(err < 0.01, "largest velocity error {err}");
 }
 
 /// The same flow after the inner half of the gap has turned by 0.3 rad in steps of `dt` (BDF2),

@@ -263,8 +263,8 @@ impl KEpsilon {
         let eps_of = |t: Inflow| (c_mu * t.k * t.omega).max(EPS_FLOOR);
         let k0 = start.k.max(K_FLOOR);
         let e0 = eps_of(start);
-        let mut k = ScalarField::uniform(m, "k", k0, Bc::ZeroGradient);
-        let mut epsilon = ScalarField::uniform(m, "epsilon", e0, Bc::ZeroGradient);
+        let mut k = ScalarField::carried(m, "k", k0, Bc::ZeroGradient);
+        let mut epsilon = ScalarField::carried(m, "epsilon", e0, Bc::ZeroGradient);
         let ni = m.n_internal();
         for (p, (patch, bc)) in m.mesh.patches().iter().zip(bcs).enumerate() {
             if let TurbBc::Inlet(t) = *bc {
@@ -339,7 +339,7 @@ impl RansModel for KEpsilon {
             }
         }
         let gk0 = grad::least_squares(m, &self.k);
-        self.k.update_boundary(m, Some(&gk0));
+        flow.carry(&mut self.k, &gk0);
         let gk = grad::least_squares(m, &self.k);
         let gam_k: Vec<f64> = (0..n).map(|c| flow.nu_at(c) + self.nut[c] / cst.sigma_k).collect();
         let gam_kf = ops::interpolate(m, &gam_k);
@@ -402,7 +402,7 @@ impl RansModel for KEpsilon {
         // ε equation: production C1 (ε/k) P and sink C2* ε²/k, with the k just solved in both, and ε
         // held back at the rate `d` (see the module doc).
         let ge0 = grad::least_squares(m, &self.epsilon);
-        self.epsilon.update_boundary(m, Some(&ge0));
+        flow.carry(&mut self.epsilon, &ge0);
         let ge = grad::least_squares(m, &self.epsilon);
         let gam_e: Vec<f64> = (0..n).map(|c| flow.nu_at(c) + self.nut[c] / cst.sigma_eps).collect();
         let gam_ef = ops::interpolate(m, &gam_e);
@@ -518,7 +518,9 @@ fn solve_epsilon(
 ) -> f64 {
     let m = flow.m;
     let vol = m.mesh.cell_volumes();
-    let mut a = ops::convection(m, flow.flux, phi, flow.convection, Some(grad));
+    // (the thin cells of a layer that bends have slopes of their own)
+    let along = crate::grad::unlimited_for_convection(m, phi, grad);
+    let mut a = ops::convection(m, flow.flux, phi, flow.convection, Some(along.as_deref().unwrap_or(grad)));
     a.add(&ops::laplacian(m, gamma_f, phi, Some(grad)));
     let mut plain = ops::convection(m, flow.flux, phi, Convection::Upwind, None);
     plain.add(&ops::laplacian(m, gamma_f, phi, None));

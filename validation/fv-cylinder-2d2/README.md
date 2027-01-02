@@ -10,8 +10,9 @@ Full write-up: [VALIDATION.md, SIMPLEC](../../VALIDATION.md#finite-volume-solver
   mesh (input h = D/10, 60 cylinder faces, 2 808 cells); Δt = 0.01 (about 33 steps a shedding period,
   Courant number up to about 5), from rest to t = 8 s; peaks and the period (from the upward
   zero crossings of the lift) over the last third.
-* **Result (2026-12-03):** max C_D 3.2209 (+0.03 %, inside the band), Strouhal number 0.2951
-  (−2.3 %, at the lower edge of the band), max C_L 0.9511 (−3.5 %, below the band). On the
+* **Result (2027-01-01):** max C_D 3.2210 (+0.03 %, inside the band), Strouhal number 0.2945
+  (−2.4 %, just below the band), max C_L 0.9658 (−2.0 %, below the band; it was −3.5 % before the
+  pressure pushed through the faces of each cell). On the
   finer mesh of the example (input h = D/20, Δt = 0.005) the peak drag and the Strouhal number lie inside
   the band and the peak lift 1.2 % below it (VALIDATION.md).
 * **Tolerances:** 1 % on the peak drag, 5 % on the peak lift, 3 % on the Strouhal number, and at

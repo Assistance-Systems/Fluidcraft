@@ -450,8 +450,8 @@ impl Case {
     }
 
     /// What the finite-volume numerics' automatic values depend on: whether the run goes in
-    /// time, whether its physics has a RANS model (DES runs one under it), and whether it
-    /// transports heat or scalars.
+    /// time, whether its physics has a RANS model (DES runs one under it), whether it
+    /// transports heat or scalars, and whether they make the fluid rise or sink.
     pub fn numerics_shape(&self) -> fluidcraft_case::numerics::RunShape {
         let s = &self.setup;
         let phys = s.regions.get(0).and_then(|r| s.physics.by_name(&r.physics)).or(s.physics.get(0));
@@ -459,6 +459,7 @@ impl Case {
             transient: self.solver.method.run_kind() == RunKind::Transient,
             turbulence: phys.is_some_and(|p| p.turbulence.is_rans() || p.turbulence == fluidcraft_case::setup::Turbulence::Des),
             heat: phys.is_some_and(|p| p.energy.is_some() || !p.scalars.is_empty() || p.species.is_some()),
+            buoyant: phys.is_some_and(|p| p.gravity.is_some() && s.weight_varies(p)),
         }
     }
 }
@@ -3703,18 +3704,14 @@ impl Case {
         synced.sync_setup();
         v.extend(self.surface_report_issues(&synced));
         v.extend(synced.stat_report_issues());
-        // the lattice has a turbulence model of its own: its run and the advisor say when a rough wall is smooth to it
+        // the lattice has a turbulence model of its own: its run and the advisor say when a rough wall is smooth to it. And what comes in through its open
+        // sides is as warm as the surroundings were when the run started, where they say nothing else
         let lattice = matches!(synced.solver.method, SolverMethod::Lbm { .. }) && synced.is_tunnel_region();
+        let not_there = |i: &CaseIssue| lattice && matches!(i.rule.as_str(), "boundary.roughness_unused" | "boundary.opening_temperature");
         // with an ideal gas the pressure-based solver stops at what these say of the density-based one, which leaves it out
         let runner = synced.runner();
         let of_the_other = |i: &CaseIssue| runner == Some(Runner::Gas) && i.rule.ends_with(".density_based");
-        v.extend(
-            synced
-                .setup
-                .issues()
-                .into_iter()
-                .filter(|i| i.rule != "geometry.none" && !of_the_other(i) && !(i.rule == "boundary.roughness_unused" && lattice)),
-        );
+        v.extend(synced.setup.issues().into_iter().filter(|i| i.rule != "geometry.none" && !of_the_other(i) && !not_there(i)));
         // settings the solver of the run refuses or leaves out
         if let (Some(runner), Some(r)) = (runner, synced.setup.regions.get(0)) {
             // the start a wind tunnel has from its speed is not one you chose

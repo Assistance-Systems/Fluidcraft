@@ -35,7 +35,7 @@ Still to be built as a runnable case:
 
 ## Results
 None yet. The quick tier checks the building block: a net of solidity 0.25 straight across a
-slip channel (open water off) takes 2.065 N against Loland's 2.081 N (0.8 % low), no lift.
+slip channel (open water off) takes the 2.075 N of Loland's formula within 0.001 N, and no lift.
 The unit test `a_net_panel_in_uniform_flow_takes_the_screen_formula_force` (fv/src/porous.rs)
 checks drag and lift at an angle against the screen formula.
 

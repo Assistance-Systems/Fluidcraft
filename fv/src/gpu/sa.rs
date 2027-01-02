@@ -196,8 +196,10 @@ impl GpuSa {
         {
             let plan = &mut a;
             // 1. the velocity gradients with the boundary values from them, and Ω²
+            dev.look_beside_walls(plan, [&u[0], &u[1], &u[2]], 3, &tb.grad_u[0])?;
             for i in 0..3 {
                 dev.grad_least_squares(plan, &u[i], &tb.grad_u[i])?;
+                dev.take_walls_off(plan, i, &tb.grad_u[i])?;
                 dev.update_boundary(plan, &u[i], Some(&tb.grad_u[i]))?;
                 dev.grad_least_squares_again(plan, &u[i], &tb.grad_u[i])?;
             }
@@ -229,13 +231,16 @@ impl GpuSa {
             // 4. the gradient of ν̃ (boundary values from it), the face diffusivity
             dev.grad_least_squares(plan, &tb.nu_tilde, &tb.grad_nu_tilde)?;
             dev.update_boundary(plan, &tb.nu_tilde, Some(&tb.grad_nu_tilde))?;
+            dev.carry_in(plan, &tb.nu_tilde, flux, &t.wall.patches)?;
             dev.grad_least_squares_again(plan, &tb.nu_tilde, &tb.grad_nu_tilde)?;
             let op = dev.op("k_sa_gam", &[Own, Nbr, Wt], &[(Ia, &tb.nu_tilde.cells.buf), (Ib, &tb.nu_tilde.boundary.buf), (Oa, &gamma.buf)], &[nu], &[], dev.n_faces())?;
             nu_ops.push(op.clone());
             plan.push(Step::Dispatch(op));
             // 5. the matrix: convection and diffusion, the plain upwind version for the linearisation, the time term, sources
+            let spare = dev.spare_slopes()?;
+            let along = dev.along_layers(plan, &tb.nu_tilde, &tb.grad_nu_tilde, &spare)?;
             dev.zero_matrix(plan, &tb.matrix);
-            dev.convection(plan, &tb.matrix, flux, &tb.nu_tilde, scheme, Some(&tb.grad_nu_tilde))?;
+            dev.convection(plan, &tb.matrix, flux, &tb.nu_tilde, scheme, Some(along))?;
             dev.laplacian(plan, &tb.matrix, &gamma, &tb.nu_tilde, Some(&tb.grad_nu_tilde))?;
             dev.plain_boundary_source(plan, &plain, flux, &gamma, &tb.nu_tilde)?;
             step(

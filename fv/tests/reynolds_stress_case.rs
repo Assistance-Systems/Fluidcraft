@@ -168,7 +168,14 @@ fn zoo_fingerprints() -> Vec<u64> {
 /// 0x7e0b_df51_3044_6aa6, 0x9fb4_976a_791c_d214 and 0x19b8_c0de_04e9_a8b1). In the five steady runs only
 /// the speed across the channel moved by more than 2·10⁻⁵ of itself, and it was 10⁻⁵ m/s at most. The
 /// SAS run had let 0.1 m/s through the planes.
-const ZOO_BEFORE: [u64; 6] = [0x3e66_8da1_89b4_17f2, 0xffbd_8510_964a_2499, 0x32b0_0d41_e180_8aaa, 0x8d5b_1536_232a_b608, 0xc66_45a6_3ca1_a187, 0xdf30_44da_aaa2_eb4b];
+/// All six were taken again on 2027-01-01 (they were 0x3e66_8da1_89b4_17f2, 0xffbd_8510_964a_2499,
+/// 0x32b0_0d41_e180_8aaa, 0x8d5b_1536_232a_b608, 0xc66_45a6_3ca1_a187 and 0xdf30_44da_aaa2_eb4b), when
+/// the pressure on a wall came to count what the fluid beside it does, a steady run came to be held
+/// back by a time step of its own, the turbulent stress got its transposed half, and the scheme that
+/// limits the velocity came to do so with one share for all of it. By how much is told in
+/// `local_viscosity_unchanged.rs`, which has the same channel. QCR2013 on Spalart–Allmaras, the fifth,
+/// pushed air across this straight channel at 0.052 m/s, and does so at 0.018 now.
+const ZOO_BEFORE: [u64; 6] = [0x6c96_7e01_2ff6_13ad, 0xae0e_df5c_dde5_0788, 0x2510_a9ff_92e6_bbf0, 0xad97_6ba1_c2dd_dc36, 0x3bbc_f534_86eb_d3c9, 0xc9d6_a55b_3f67_1aa7];
 
 #[test]
 fn the_models_that_were_there_are_unchanged() {

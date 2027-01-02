@@ -147,7 +147,13 @@ fn fingerprints() -> [u64; 3] {
 /// from the fluxes (`vof_walls.rs`). The velocities moved by 0.020 m/s of 0.20 (root mean squares), 74 % of
 /// the square of that in the cells at the inlet, the pressure by 13 Pa of 1084 at most and the fraction of
 /// water by 0.035 at most.
-const BEFORE: [u64; 3] = [0x277b7e301810a78f, 0x220073d8e04a343e, 0x6dae5531e41bd269];
+/// The first two were taken again the same day (they were 0x277b7e301810a78f and
+/// 0x220073d8e04a343e), when the pressure on a wall came to count what the fluid beside it does,
+/// and what weighs came to be held by the pressure through the faces of its cells. In the channel
+/// the pressure, 0.02 Pa at most, moved by up to 1.2 % and the speed by less than 4·10⁻⁵ of itself.
+/// In the tank the slow stir, 1.2 mm/s, moved by up to 5.5 % and the pressure, 0.5 Pa, by up to
+/// 3 %.
+const BEFORE: [u64; 3] = [0xe6cd74efd92d12cb, 0x32cd23d845ac8348, 0x6dae5531e41bd269];
 
 #[test]
 fn runs_without_the_eulerian_model_are_unchanged_bit_for_bit() {

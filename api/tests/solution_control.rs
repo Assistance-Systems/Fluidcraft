@@ -259,7 +259,13 @@ fn clear_solution_forgets_the_flow_or_only_its_history() {
 #[test]
 fn initialize_sets_up_the_solution_and_run_goes_on_from_it() {
     let base = std::env::temp_dir().join(format!("fluidcraft-solution-init-{}", std::process::id()));
-    let mut s = steady_ball(&base.join("a"), 3);
+    // (from half the speed that comes in: an even flow at the full speed is the potential flow of this straight tunnel)
+    let slow = |tag: &str| {
+        let mut s = steady_ball(&base.join(tag), 3);
+        execute(&mut s, "initial.set", json!({"physics": "Fluid", "initial": {"type": "uniform", "velocity": [0.5, 0.0, 0.0]}})).unwrap();
+        s
+    };
+    let mut s = slow("a");
     let row = execute(&mut s, "value.explain", json!({"node": "physics/Fluid", "field": "start"})).unwrap().json;
     assert_eq!((&row["value"], &row["auto"]), (&json!("potential_flow"), &json!(true)), "{row}");
     assert!(row["explain"].as_str().unwrap().contains("potential flow"), "{row}");
@@ -275,7 +281,7 @@ fn initialize_sets_up_the_solution_and_run_goes_on_from_it() {
     assert_eq!((&st["step"], &st["reason"]), (&json!(3), &json!("Maximum steps")), "{st}");
     let initialized = samples(&mut s);
 
-    let mut b = steady_ball(&base.join("b"), 3);
+    let mut b = slow("b");
     execute(&mut b, "run.start", json!({})).unwrap();
     until_end(&mut b);
     assert_eq!(initialized["rows"], samples(&mut b)["rows"], "the forces of every iteration");

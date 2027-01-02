@@ -5,7 +5,7 @@
 //! than one bind group of fixed layout could hold within a device's limit of storage buffers per
 //! shader stage. So every array has a *role*, a fixed binding number and access, and a kernel's
 //! layout is made from the roles of its first op ([`FvKernels::pipe`]): a kernel binds exactly the
-//! arrays it reads and writes (13 at most).
+//! arrays it reads and writes (13 roles at most; that of a face vector binds its three planes).
 
 use super::context::{GpuContext, Precision};
 use std::collections::HashMap;
@@ -40,6 +40,19 @@ pub enum Role {
     /// Face centres as the neighbour cell sees them: across the period for a periodic face, the
     /// face centre itself elsewhere (planes).
     Fcn,
+    /// What every cell is, one bit for each ([`mark`](super::mark), `u32`).
+    Mrk,
+    /// The normal that the thin cells of layers that bend lie across, zero in the others ([`FvMesh::way`](crate::FvMesh::way),
+    /// planes); only on a mesh that has such layers.
+    Acr,
+    /// For every face the place of its matrix in [`Role::Wsk`], or 0xffffffff where the face is flat (`u32`); only on a mesh
+    /// with other faces.
+    Wpl,
+    /// What an even slope of the pressure pushes aside through a face that is not flat: nine 32-bit floats for each such face, as
+    /// their bits (`u32`).
+    Wsk,
+    /// A table of some cells or faces, laid out by the kernel that reads it (`u32`).
+    Lst,
     Ia,
     Ib,
     Ic,
@@ -74,7 +87,7 @@ pub enum Role {
     Fcn2,
 }
 
-const N_ROLES: usize = 40;
+const N_ROLES: usize = 45;
 
 const ALL: [Role; N_ROLES] = [
     Role::Own,
@@ -89,6 +102,11 @@ const ALL: [Role; N_ROLES] = [
     Role::Dlt,
     Role::Wt,
     Role::Fcn,
+    Role::Mrk,
+    Role::Acr,
+    Role::Wpl,
+    Role::Wsk,
+    Role::Lst,
     Role::Ia,
     Role::Ib,
     Role::Ic,
@@ -141,6 +159,11 @@ impl Role {
             Role::Dlt => "dlt",
             Role::Wt => "wt",
             Role::Fcn => "fcn",
+            Role::Mrk => "mrk",
+            Role::Acr => "acr",
+            Role::Wpl => "wpl",
+            Role::Wsk => "wsk",
+            Role::Lst => "lst",
             Role::Ia => "ia",
             Role::Ib => "ib",
             Role::Ic => "ic",
@@ -183,8 +206,9 @@ impl Role {
         }
     }
 
-    fn is_index(self) -> bool {
-        matches!(self, Role::Own | Role::Nbr | Role::Cst | Role::Cfc | Role::Fpat)
+    /// The arrays of 32-bit integers; the others hold real numbers.
+    pub fn is_index(self) -> bool {
+        matches!(self, Role::Own | Role::Nbr | Role::Cst | Role::Cfc | Role::Fpat | Role::Mrk | Role::Wpl | Role::Wsk | Role::Lst)
     }
 
     /// Outputs are written by the kernels; everything else is read only.
@@ -260,9 +284,27 @@ impl FvKernels {
             ("STRAIGHT", crate::ops::STRAIGHT),
             ("STIFF", crate::ops::STIFF),
             ("NEAR", crate::ops::NEAR),
+            ("SIDE", crate::grad::layers::SIDE),
+            ("LEAST_SENT", crate::grad::edges::LEAST),
+            ("STEEP", crate::grad::walls::STEEP),
+            ("TURNS", crate::grad::walls::TURNS),
+            ("LENGTHWISE", crate::simple::walls::LENGTHWISE),
+            ("LEAST_LEFT", crate::simple::walls::LEAST_LEFT),
+            ("ALIKE", crate::simple::coefficient::ALIKE),
+            ("UNLIKE", crate::simple::coefficient::UNLIKE),
+            ("LOST_IN_ROUNDING", crate::simple::walls::ROUNDING * if prec == Precision::F64 { f64::EPSILON } else { f64::from(f32::EPSILON) }),
         ];
         let limit: String = limits.iter().map(|(name, v)| format!("const {name}: real = {v:?};\n")).collect();
-        let mut src = format!("{}{limit}{}{}{}{}", head(prec), super::turb::prelude(prec), include_str!("fv.wgsl"), include_str!("simple.wgsl"), include_str!("turb.wgsl"));
+        let numbers = super::geom::mark::ALL.iter().copied().chain([("OVER_EDGES", super::geom::OVER_EDGES as u32)]);
+        let marks: String = numbers.map(|(name, bit)| format!("const {name}: u32 = {bit}u;\n")).collect();
+        let mut src = format!("{}{limit}{marks}{}{}{}{}", head(prec), super::turb::prelude(prec), include_str!("fv.wgsl"), include_str!("simple.wgsl"), include_str!("turb.wgsl"));
+        src.push_str(include_str!("layers.wgsl"));
+        src.push_str(include_str!("force.wgsl"));
+        src.push_str(include_str!("parts.wgsl"));
+        src.push_str(include_str!("closed.wgsl"));
+        src.push_str(include_str!("stress.wgsl"));
+        src.push_str(include_str!("openings.wgsl"));
+        src.push_str(include_str!("leaning.wgsl"));
         src.push_str(include_str!("sa.wgsl"));
         src.push_str(include_str!("ke.wgsl"));
         src.push_str(include_str!("les.wgsl"));

@@ -81,10 +81,9 @@ fn poiseuille_flow_converges_at_second_order() {
             "{shape:?} distorted {dist}: L2 velocity error {e1:.2e} -> {e2:.2e} (order {o_u:.2}), dp/dx error {d1:.2e} -> {d2:.2e} (order {o_p:.2})"
         );
         assert!(o_u > 1.7, "{shape:?} {dist}: velocity order {o_u:.2}");
-        // Known limitation: on triangles the pressure gradient in the core is off by 1–2 % and
-        // does not converge yet (the velocity does). See VALIDATION.md.
-        let limit = if shape == CellShape::Prism { 0.03 } else { 0.01 };
-        assert!(d2.abs() < limit, "{shape:?} {dist}: dp/dx error {d2:.2e}");
+        // (up to 0.14.0 the pressure gradient on triangles was off by 1.5 % on the finer cells and did not come nearer: the pressure's push on
+        // a cell came from its slope in it, and not from the pressure on its faces)
+        assert!(d2.abs() < 0.01, "{shape:?} {dist}: dp/dx error {d2:.2e}");
     }
 }
 
@@ -160,8 +159,7 @@ fn cavity(n: usize, shape: CellShape) -> f64 {
 fn lid_driven_cavity_matches_ghia_at_re_100() {
     assert!(cavity(64, CellShape::Hex) < 0.01);
     assert!(cavity(48, CellShape::Poly) < 0.01);
-    // Triangles: same pressure-gradient limitation as in the Poiseuille test (VALIDATION.md).
-    assert!(cavity(48, CellShape::Prism) < 0.03);
+    assert!(cavity(48, CellShape::Prism) < 0.01);
 }
 
 /// DFG benchmark 2D-1 (Schäfer & Turek 1996), cylinder at Re = 20 on the coarse mesh from

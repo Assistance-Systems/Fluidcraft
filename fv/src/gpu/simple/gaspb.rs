@@ -4,7 +4,7 @@
 //! The case is the CPU's ([`crate::allmach`], [`crate::density`]): one ideal gas whose temperature is the transported scalar, its
 //! density `r = ρ/ρ_ref = r0(T) (1 + ρ_ref p / P_ref)` following the temperature and the pressure, the viscosity of its law of the
 //! temperature (constant, Sutherland's or a power law), the energy equation of the static temperature with the pressure work and
-//! the viscous heating, and in a steady run the pseudo-time term of the density's response to the pressure. [`GpuSimple`] takes it
+//! the viscous heating, and in a steady run the velocity's own step in pseudo-time for the density's response to the pressure. [`GpuSimple`] takes it
 //! over when the case has it ([`Simple::gpu_blockers`] names what the device does not have: the gas laminar or with k-ω SST with any wall
 //! treatment, with the temperature given by a value or a zero gradient on its patches).
 //!
@@ -19,8 +19,8 @@
 //! 2. **HbyA** with the transient Rhie-Chow terms of the density's old levels, and the pressure equation's source
 //!    `∇·(r_f HbyA) + V ∂r/∂t`;
 //! 3. **pressure.** The equation `∇·(r_f rAt_f ∇p) = …` gets the density's response to the pressure: the upwind convection matrix of
-//!    `ψ_up F*_f` (with `F*` the volume flux the iterate leaves) added to the matrix and `C p*` to the source, the time term
-//!    `V ψ c0/Δt` (or the steady pseudo-time rate), and is not symmetric, so it is solved by BiCGStab (the incompressible solver's
+//!    `ψ_up F*_f` (with `F*` the volume flux the iterate leaves) added to the matrix and `C p*` to the source (`p*` the pressure the
+//!    iteration began with), the time term `V ψ c0/Δt` (`V ψ/(r rAt)` in a steady run), and is not symmetric, so it is solved by BiCGStab (the incompressible solver's
 //!    multigrid-preconditioned CG needs a symmetric matrix); the pressure is not pinned in a transient run (the mass is in its time
 //!    term). The mass flux is `r_f flux_hbya − r_at∇p flux + ψ_up F*_f (p_up − p*_up)`, the volume flux its quotient by `r_f`;
 //! 4. **energy and density** (after the correction): the density takes the new pressure, the temperature's source `(∂p/∂t +
@@ -39,11 +39,14 @@
 //! [`GpuSimple::begin_step`] as `Simple::begin_step` shifts the host's.
 
 use super::*;
-use crate::density::{Law, Temperature, ViscosityLaw};
+use crate::density::{Law, Temperature, ViscosityLaw, INFLOW_FOLLOWS};
+use crate::field::Bc;
 use crate::matrix::LduMatrix;
 use crate::ops::{interpolate, Convection};
 use crate::scalar::ScalarKind;
+use crate::simple::BUOYANT_RELAX;
 use crate::solve::Controls;
+use crate::turbulence::TurbBc;
 use fluidcraft_case::gas::Viscosity;
 use fluidcraft_case::species::{ideal_gas_density, mixture_molar_mass};
 
@@ -60,6 +63,13 @@ fn flag(b: bool) -> f64 {
     } else {
         0.0
     }
+}
+
+/// The share of its solve that the temperature, the gas's only scalar, goes in a steady iteration: not all of it in a gas that is shut in between walls that
+/// let no heat through (`simple::steady::hold_levels`).
+fn relax_of_temperature(s: &Simple) -> f64 {
+    let alone = s.closed_parts().is_some() && !s.scalars.iter().any(|t| t.field.bcs.contains(&Bc::Fixed));
+    s.scalar_relax.min(if alone { BUOYANT_RELAX } else { 1.0 })
 }
 
 /// The kind and the constants of a viscosity law as `pg_mu` of the kernels has them (see `gaspb.wgsl`).
@@ -80,6 +90,8 @@ pub(super) struct GpuPbGas {
     pub(super) ti: usize,
     /// The temperature, with its conditions and old levels.
     pub(super) t: GpuField,
+    /// The patches that hold the gas: nothing comes in through them.
+    walls: Vec<usize>,
     cp: f64,
     prandtl: f64,
     turb_prandtl: f64,
@@ -87,7 +99,6 @@ pub(super) struct GpuPbGas {
     wall_law: bool,
     /// The law's β(Pr) of the gas's Prandtl number.
     law_beta: f64,
-    pseudo_cfl: f64,
     rho_ref: f64,
     p_ref: f64,
     /// `P_ref M / R_u`: the density of the gas at one kelvin and the reference pressure.
@@ -105,24 +116,24 @@ pub(super) struct GpuPbGas {
     pub(super) r: GpuArray,
     r_old: GpuArray,
     r_oo: GpuArray,
-    rb: GpuArray,
-    rf: GpuArray,
+    pub(super) rb: GpuArray,
+    pub(super) rf: GpuArray,
     mu: GpuArray,
     mub: GpuArray,
     muf: GpuArray,
     psi: GpuArray,
-    pseudo: GpuArray,
+    /// 1 on the boundary faces whose density follows the pressure slowly: the inlets of a steady run ([`INFLOW_FOLLOWS`]).
+    slow: GpuArray,
     /// The mass flux over ρ_ref through every face.
     pub(super) mass: GpuArray,
     work: GpuArray,
-    half_area: GpuArray,
     tsrc: Option<GpuArray>,
     pub(super) has_r_old: bool,
     pub(super) has_r_oo: bool,
     // scratch
     /// The gradients of the velocity components before the iteration's boundary update.
     pub(super) gu: [GpuArray; 3],
-    theta: GpuArray,
+    pub(super) theta: GpuArray,
     gth: GpuArray,
     gmu: GpuArray,
     tf: GpuArray,
@@ -137,7 +148,6 @@ pub(super) struct GpuPbGas {
     fstar: GpuArray,
     gflux: GpuArray,
     extra: GpuArray,
-    pstar: GpuArray,
     comp: DeviceMatrix,
     // the temperature's equation
     at: DeviceMatrix,
@@ -241,21 +251,17 @@ impl GpuPbGas {
             }
             None => None,
         };
-        // half the area of the faces of each cell, for the pseudo-time rate
-        let sf = s.m.mesh.face_areas();
-        let half: Vec<f64> =
-            (0..n).map(|k| s.m.mesh.cell_faces(k).iter().map(|&f| (sf[f][0] * sf[f][0] + sf[f][1] * sf[f][1] + sf[f][2] * sf[f][2]).sqrt()).sum::<f64>() * 0.5).collect();
-        let half_area = cells("gas-half-area")?;
-        half_area.upload(&half)?;
+        let slow = bnd("gas-inlets-that-follow-slowly")?;
+        slow.upload(&s.m.face_patch.iter().map(|&k| flag(s.transient.is_none() && matches!(s.kinds[k], TurbBc::Inlet(_)))).collect::<Vec<f64>>())?;
         let mut g = GpuPbGas {
             ti,
             t,
+            walls: (0..s.kinds.len()).filter(|&k| s.kinds[k] == TurbBc::Wall).collect(),
             cp: c.cp,
             prandtl: c.prandtl,
             turb_prandtl: sc.spec.turbulent_number,
             wall_law: s.turbulence.as_ref().is_some_and(|t| t.wall.treatment != WallTreatment::LowYPlus),
             law_beta: (3.85 * c.prandtl.cbrt() - 1.3).powi(2) + 2.12 * c.prandtl.ln(),
-            pseudo_cfl: c.pseudo_cfl,
             rho_ref: d.rho_ref,
             p_ref: *pressure,
             kq,
@@ -263,7 +269,7 @@ impl GpuPbGas {
             kind,
             visc,
             relax: d.relax,
-            scalar_relax: s.scalar_relax,
+            scalar_relax: relax_of_temperature(s),
             bounds: sc.spec.bounds,
             transient: s.transient.is_some(),
             r: cells("gas-density")?,
@@ -275,10 +281,9 @@ impl GpuPbGas {
             mub: bnd("gas-viscosity-boundary")?,
             muf: faces("gas-viscosity-face")?,
             psi: cells("gas-psi")?,
-            pseudo: cells("gas-pseudo-rate")?,
+            slow,
             mass: faces("gas-mass-flux")?,
             work: cells("gas-temperature-work")?,
-            half_area,
             tsrc,
             has_r_old: false,
             has_r_oo: false,
@@ -298,7 +303,6 @@ impl GpuPbGas {
             fstar: faces("gas-flux-star")?,
             gflux: faces("gas-compressibility-flux")?,
             extra: faces("gas-compressibility-correction")?,
-            pstar: cells("gas-pressure-star")?,
             comp: dev.matrix()?,
             at: dev.matrix()?,
             gt: dev.cell_vector("gas-gradient-t")?,
@@ -355,7 +359,6 @@ impl GpuPbGas {
         muf[ni..].copy_from_slice(&d.mu_boundary);
         self.muf.upload(&muf)?;
         self.psi.upload(&d.psi)?;
-        self.pseudo.upload(&if d.pseudo_rate.len() == n { d.pseudo_rate.clone() } else { vec![0.0; n] })?;
         self.mass.upload(&d.mass_flux)?;
         self.work.upload(&s.scalars[self.ti].work_source.clone().unwrap_or_else(|| vec![0.0; n]))?;
         // the viscosity a turbulence model sees (the device makes it again before the model's next update)
@@ -365,7 +368,7 @@ impl GpuPbGas {
             v.field.boundary.upload(&l.boundary)?;
         }
         self.relax = d.relax;
-        self.scalar_relax = s.scalar_relax;
+        self.scalar_relax = relax_of_temperature(s);
         if let Some(op) = &self.post_state {
             op.set_scalars(&self.state_constants(if self.transient { 1.0 } else { self.relax }));
         }
@@ -379,7 +382,6 @@ impl GpuPbGas {
     pub(super) fn to_host(&self, s: &mut Simple) -> Result<(), String> {
         self.t.to_host(&mut s.scalars[self.ti].field)?;
         s.scalars[self.ti].work_source = Some(self.work.download()?);
-        let steady_pseudo = !self.transient && self.pseudo_cfl > 0.0;
         let local = match &self.local {
             Some(v) => Some((v.field.cells.download()?, v.field.boundary.download()?)),
             None => None,
@@ -394,7 +396,6 @@ impl GpuPbGas {
         d.mu_boundary = self.mub.download()?;
         d.psi = self.psi.download()?;
         d.mass_flux = self.mass.download()?;
-        d.pseudo_rate = if steady_pseudo { self.pseudo.download()? } else { Vec::new() };
         d.set_pressure(&s.p);
         // the turbulence model's viscosity is the one of its last update, which the device holds
         if let (Some((cells, boundary)), Some(t)) = (local, s.turbulence.as_mut()) {
@@ -560,7 +561,7 @@ impl GpuPbGas {
             let level = if l == 0 { self.r_old.clone() } else { self.r_oo.clone() };
             let mut plan = Plan::new();
             let rdt = put(&mut plan, dev.op("k_pg_rdt", &[Vol], &[(Ia, &diag.buf), (Ib, &level.buf), (Oa, &coef_c.buf)], &[dt], &[], dev.n_cells()))?;
-            dev.interpolate(&mut plan, &coef_c, &coef_f)?;
+            dev.mean_by_way(&mut plan, &coef_c, &coef_f)?;
             let add = put(&mut plan, dev.op("k_rc_add", &[], &[(Ia, &coef_f.buf), (Ib, &fl[l].buf), (Ic, &fu.buf), (Oa, &flux_hbya.buf)], &[0.0], &[], dev.n_internal()))?;
             self.rc.push((plan, rdt, add));
         }
@@ -574,11 +575,15 @@ impl GpuPbGas {
         }
     }
 
-    /// The plan of the steps after the flux of HbyA: the divergence of `r_f flux_hbya` plus the density's change in time (the
-    /// pressure equation's source `div_hbya`), and the face coefficient `r_at_f = r_f rAt_f`.
-    pub(super) fn tail(&mut self, dev: &FvDevice, plan: &mut Plan, flux_hbya: &GpuArray, r_at: &GpuArray, r_at_f: &GpuArray, div_hbya: &GpuArray) -> Result<(), String> {
+    /// Where the face coefficient of the volume flux goes, for [`GpuPbGas::tail`].
+    pub(super) fn coefficient(&self) -> &GpuArray {
+        &self.tmpf
+    }
+
+    /// The plan of the steps after the flux of HbyA and the face coefficient `rAt_f` of the volume flux ([`GpuPbGas::coefficient`]): the
+    /// divergence of `r_f flux_hbya` plus the density's change in time (the pressure equation's source `div_hbya`), and `r_at_f = r_f rAt_f`.
+    pub(super) fn tail(&mut self, dev: &FvDevice, plan: &mut Plan, flux_hbya: &GpuArray, r_at_f: &GpuArray, div_hbya: &GpuArray) -> Result<(), String> {
         let nf = dev.n_faces();
-        super::pressure_coefficient(dev, plan, r_at, &self.tmpf)?;
         put(plan, dev.op("k_pg_mul", &[], &[(Ia, &self.rf.buf), (Ib, &flux_hbya.buf), (Oa, &self.rflux.buf)], &[], &[], nf))?;
         let div = self.divm.clone();
         dev.divergence(plan, &self.rflux, &div)?;
@@ -589,7 +594,7 @@ impl GpuPbGas {
 
     /// The density's response to the pressure in the pressure matrix `ap` (`VariableDensity::add_compressibility`), after the
     /// Laplacian and the source of the continuity: the flux `ψ_up F*_f` of the iterate, its upwind convection matrix, `C p*` in the
-    /// source, and the time term (`V ψ c0/Δt`) or the steady pseudo-time term.
+    /// source (`p_old` is p*, the pressure the iteration began with), and the time term (`V ψ c0/Δt`, in a steady run `V ψ/(r rAt)`).
     #[allow(clippy::too_many_arguments)]
     pub(super) fn pressure_terms(
         &mut self,
@@ -597,15 +602,17 @@ impl GpuPbGas {
         plan: &mut Plan,
         ap: &DeviceMatrix,
         p: &GpuField,
+        p_old: &GpuArray,
         gpk: &GpuArray,
         flux_hbya: &GpuArray,
+        r_at: &GpuArray,
         r_at_f: &GpuArray,
+        owners: &GpuArray,
     ) -> Result<(), String> {
         let (n, nf, ni) = (dev.n_cells(), dev.n_faces(), dev.n_internal());
-        // F* = flux_hbya − corr/r_f with the pressure's own flux corr of the iterate, and p* the iterate
-        dev.laplacian_flux(plan, &self.corr0, r_at_f, p, Some(gpk))?;
+        // F* = flux_hbya − corr/r_f with the pressure's own flux corr of the iterate
+        dev.laplacian_flux_by(plan, &self.corr0, r_at_f, p, Some(gpk), &p.cells, Some(owners))?;
         put(plan, dev.op("k_pg_fstar", &[], &[(Ia, &flux_hbya.buf), (Ib, &self.corr0.buf), (Ic, &self.rf.buf), (Oa, &self.fstar.buf)], &[], &[], nf))?;
-        dev.copy(plan, &p.cells, &self.pstar)?;
         put(plan, dev.op("k_pg_gflux", &[Own, Nbr], &[(Ia, &self.fstar.buf), (Ib, &self.psi.buf), (Oa, &self.gflux.buf)], &[], &[], nf))?;
         dev.zero_matrix(plan, &self.comp);
         dev.convection(plan, &self.comp, &self.gflux, p, Convection::Upwind, None)?;
@@ -614,23 +621,26 @@ impl GpuPbGas {
             dev.op(
                 "k_pg_addc",
                 &[Own, Nbr, Cst, Cfc],
-                &[(Ia, &self.comp.diag.buf), (Ib, &self.comp.upper.buf), (Ic, &self.comp.lower.buf), (Id, &p.cells.buf), (Oa, &ap.diag.buf), (Ob, &ap.source.buf)],
+                &[(Ia, &self.comp.diag.buf), (Ib, &self.comp.upper.buf), (Ic, &self.comp.lower.buf), (Id, &p_old.buf), (Oa, &ap.diag.buf), (Ob, &ap.source.buf)],
                 &[],
                 &[],
                 n,
             ),
         )?;
         put(plan, dev.op("k_pg_addoff", &[], &[(Ia, &self.comp.upper.buf), (Ib, &self.comp.lower.buf), (Oa, &ap.upper.buf), (Ob, &ap.lower.buf)], &[], &[], ni))?;
-        // the density in time: V ψ c0/Δt of a transient run, the pseudo-time rate of a steady one
-        if self.transient {
-            let op = put(
-                plan,
-                dev.op("k_pg_ptime", &[Vol], &[(Ia, &self.psi.buf), (Ib, &p.cells.buf), (Ic, &self.pseudo.buf), (Oa, &ap.diag.buf), (Ob, &ap.source.buf)], &[0.0], &[1], n),
-            )?;
-            self.ptime = Some(op);
-        } else if self.pseudo_cfl > 0.0 {
-            put(plan, dev.op("k_pg_ptime", &[Vol], &[(Ia, &self.psi.buf), (Ib, &p.cells.buf), (Ic, &self.pseudo.buf), (Oa, &ap.diag.buf), (Ob, &ap.source.buf)], &[0.0], &[2], n))?;
-        }
+        // the density in time: V ψ c0/Δt of a transient run, the velocity's own step in pseudo-time in a steady one
+        let op = put(
+            plan,
+            dev.op(
+                "k_pg_ptime",
+                &[Vol],
+                &[(Ia, &self.psi.buf), (Ib, &p_old.buf), (Ic, &r_at.buf), (Id, &self.r.buf), (Oa, &ap.diag.buf), (Ob, &ap.source.buf)],
+                &[0.0],
+                &[if self.transient { 1 } else { 2 }],
+                n,
+            ),
+        )?;
+        self.ptime = self.transient.then_some(op);
         Ok(())
     }
 
@@ -642,6 +652,7 @@ impl GpuPbGas {
         dev: &FvDevice,
         plan: &mut Plan,
         p: &GpuField,
+        p_old: &GpuArray,
         flux_hbya: &GpuArray,
         corr: &GpuArray,
         closed: &GpuArray,
@@ -653,7 +664,7 @@ impl GpuPbGas {
             dev.op(
                 "k_pg_extra",
                 &[Own, Nbr, Fpat],
-                &[(Ia, &self.gflux.buf), (Ib, &self.fstar.buf), (Ic, &p.bc_table), (Id, &p.cells.buf), (Ie, &self.pstar.buf), (Oa, &self.extra.buf)],
+                &[(Ia, &self.gflux.buf), (Ib, &self.fstar.buf), (Ic, &p.bc_table), (Id, &p.cells.buf), (Ie, &p_old.buf), (Oa, &self.extra.buf)],
                 &[],
                 &[],
                 nf,
@@ -676,13 +687,25 @@ impl GpuPbGas {
     // ---- the density and the energy ---------------------------------------------------------------
 
     /// The density, its response to the pressure and the viscosity from the temperature and the pressure as they are, on the cells
-    /// (relaxed by `alpha`) and the boundary faces, and the densities and viscosities of all faces (`VariableDensity::update`).
-    fn state_steps(&self, dev: &FvDevice, plan: &mut Plan, p: &GpuField, alpha: f64) -> Result<Op, String> {
+    /// (relaxed by `alpha`) and the boundary faces, and the densities and viscosities of all faces (`Simple::take_density`: what
+    /// comes in through the inlets of a steady run goes the share `follows` of the way).
+    fn state_steps(&self, dev: &FvDevice, plan: &mut Plan, p: &GpuField, alpha: f64, follows: f64) -> Result<Op, String> {
         let (n, nb) = (dev.n_cells(), dev.n_boundary());
         let sc = self.state_constants(alpha);
         let op =
             put(plan, dev.op("k_pg_state", &[], &[(Ia, &self.t.cells.buf), (Ib, &p.cells.buf), (Oa, &self.r.buf), (Ob, &self.psi.buf), (Oc, &self.mu.buf)], &sc, &[self.kind], n))?;
-        put(plan, dev.op("k_pg_stateb", &[], &[(Ia, &self.t.boundary.buf), (Ib, &p.boundary.buf), (Oa, &self.rb.buf), (Ob, &self.mub.buf)], &sc, &[self.kind], nb))?;
+        let on_boundary = [&sc[..], &[follows]].concat();
+        put(
+            plan,
+            dev.op(
+                "k_pg_stateb",
+                &[],
+                &[(Ia, &self.t.boundary.buf), (Ib, &p.boundary.buf), (Ic, &self.slow.buf), (Oa, &self.rb.buf), (Ob, &self.mub.buf)],
+                &on_boundary,
+                &[self.kind],
+                nb,
+            ),
+        )?;
         dev.interpolate_field(plan, &view(&self.t, &self.r, &self.rb), &self.rf)?;
         dev.interpolate_field(plan, &view(&self.t, &self.mu, &self.mub), &self.muf)?;
         Ok(op)
@@ -690,7 +713,7 @@ impl GpuPbGas {
 
     /// The plans of the transport step after the pressure correction: the state of the gas and the temperature's source (`pre`),
     /// the temperature's matrix (`energy`), the temperature's boundary values, the new density and the continuity residual
-    /// (`post`). `gp` is the pressure gradient the correction ends with, `res` the three residual sums of the solver.
+    /// (`post`). `res` has the three residual sums of the solver.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn build_transport(
         &mut self,
@@ -698,14 +721,13 @@ impl GpuPbGas {
         u: &[GpuField; 3],
         p: &GpuField,
         flux: &GpuArray,
-        gp: &GpuArray,
         res: &GpuArray,
         turb: Option<&GpuTurbulence>,
     ) -> Result<(), String> {
         let (n, nf, nb) = (dev.n_cells(), dev.n_faces(), dev.n_boundary());
         // 1. the gas takes the new pressure (the temperature of the iteration's start), then the energy's source
         let mut pre = Plan::new();
-        self.state_steps(dev, &mut pre, p, 1.0)?;
+        self.state_steps(dev, &mut pre, p, 1.0, 0.0)?;
         // the molecular viscosity the turbulence model sees follows the state (the host's `sync_turbulence_viscosity`, after the density's first update)
         if let Some(v) = &self.local {
             put(&mut pre, dev.op("k_pg_nu", &[], &[(Ia, &self.mu.buf), (Ib, &self.r.buf), (Oa, &v.field.cells.buf)], &[self.nu_ref], &[], n))?;
@@ -739,6 +761,8 @@ impl GpuPbGas {
                 n,
             ),
         )?;
+        // (the pressure's own slope, where the force on the cells goes through their faces; the temperature's array is free until its equation)
+        dev.grad_least_squares(&mut pre, p, &self.gt)?;
         let work = put(
             &mut pre,
             dev.op(
@@ -749,7 +773,7 @@ impl GpuPbGas {
                     (Ib, &u[0].cells.buf),
                     (Ic, &u[1].cells.buf),
                     (Id, &u[2].cells.buf),
-                    (Ie, &gp.buf),
+                    (Ie, &self.gt.buf),
                     (Ig, &p.cells.buf),
                     (Ih, &p.old.buf),
                     (Ii, &p.old_old.buf),
@@ -761,27 +785,6 @@ impl GpuPbGas {
             ),
         )?;
         self.work_op = Some(work);
-        if !self.transient && self.pseudo_cfl > 0.0 {
-            put(
-                &mut pre,
-                dev.op(
-                    "k_pg_pseudo",
-                    &[Vol],
-                    &[
-                        (Ia, &u[0].cells.buf),
-                        (Ib, &u[1].cells.buf),
-                        (Ic, &u[2].cells.buf),
-                        (Id, &self.psi.buf),
-                        (Ie, &self.t.cells.buf),
-                        (Ig, &self.half_area.buf),
-                        (Oa, &self.pseudo.buf),
-                    ],
-                    &[self.cp, self.pseudo_cfl],
-                    &[],
-                    n,
-                ),
-            )?;
-        }
         // 2. the temperature's equation
         let mut energy = Plan::new();
         {
@@ -789,6 +792,7 @@ impl GpuPbGas {
             // the boundary values from the cell values (Simple::update_scalar_boundary), then the gradient with them
             dev.grad_least_squares(plan, &self.t, &self.gt)?;
             dev.update_boundary(plan, &self.t, Some(&self.gt))?;
+            dev.carry_in(plan, &self.t, &self.mass, &self.walls)?;
             // the face diffusivity μ_f/Pr + r_f (g_f − D): g_f − D is the eddy part ν_t/Pr_t of the faces, on the wall faces none for a resolved sublayer and Kader's law otherwise
             match turb {
                 Some(t) => {
@@ -819,7 +823,7 @@ impl GpuPbGas {
                 }
             }
             dev.grad_least_squares(plan, &self.t, &self.gt)?;
-            dev.cell_limited(plan, &self.t, &self.gt, &self.glt)?;
+            dev.for_convection(plan, &self.t, &self.gt, Convection::LimitedLinear, &self.glt)?;
             dev.zero_matrix(plan, &self.at);
             dev.transport_bounded(plan, &self.at, &self.mass, &self.gamma_t, &self.t, &self.gt, &self.glt, &self.shares, !self.transient)?;
             if self.transient {
@@ -835,7 +839,8 @@ impl GpuPbGas {
             }
             dev.add_source(plan, &self.at, &self.work)?;
             if !self.transient {
-                self.t_relax = Some(dev.relax(plan, &self.at, &self.t.cells, self.scalar_relax)?);
+                // (what it adds to the diagonal nobody asks for: it goes where the temperature is kept next)
+                self.t_relax = Some(dev.relax_held(plan, 0, &self.at, &self.t.cells, self.scalar_relax, Some(&cont), &self.t_start)?);
             }
             dev.copy(plan, &self.t.cells, &self.t_start)?;
         }
@@ -848,7 +853,8 @@ impl GpuPbGas {
             }
             dev.grad_least_squares(plan, &self.t, &self.gt)?;
             dev.update_boundary(plan, &self.t, Some(&self.gt))?;
-            self.post_state = Some(self.state_steps(dev, plan, p, if self.transient { 1.0 } else { self.relax })?);
+            dev.carry_in(plan, &self.t, &self.mass, &self.walls)?;
+            self.post_state = Some(self.state_steps(dev, plan, p, if self.transient { 1.0 } else { self.relax }, INFLOW_FOLLOWS)?);
             dev.divergence(plan, &self.mass, &div)?;
             let cont = self.cont_t.clone();
             self.continuity(dev, plan, &div, &cont)?;

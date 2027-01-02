@@ -82,6 +82,11 @@ C_f at x = 0.97 against CFL3D (finest grid):
 | CFL3D on TMR's 69 × 49 grid | 3 264 | | | 0.002651 | −2.35 % |
 | CFL3D on TMR's 137 × 97 grid | 13 056 | | | 0.002691 | −0.87 % |
 
+The runs of 76 × 80 cells that the suite repeats were taken again on 2027-01-01, with the solver's
+new rules for the pressure's push: 0.002642 at y+ 1 with low y+ and with all y+, 0.002699 at
+y+ 0.25, 0.002635 and 0.002678 with ten times and a hundredth of TMR's free-stream ω. Each is 0.04
+to 0.08 % more than in the table.
+
 Along the plate the offset is uniform (TMR layout, y+ 1: −2.84 %, −2.84 %, −2.76 %, −2.70 % at
 x = 0.25, 0.5, 1, 1.5; at y+ 0.25: −0.44 %, −0.58 %, −0.65 %, −0.65 %), so the boundary layer
 turns turbulent at the leading edge as CFL3D's does, and the difference is the near-wall

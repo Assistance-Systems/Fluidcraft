@@ -40,7 +40,7 @@
 
 use crate::field::{Bc, ScalarField};
 use crate::grad;
-use crate::ops::{self, TimeScheme};
+use crate::ops::{self, Convection, TimeScheme};
 use crate::scalar::{LinearSource, ScalarKind};
 use crate::simple::Simple;
 use crate::turbulence::TurbBc;
@@ -644,10 +644,11 @@ impl Properties {
             bcs: tf.bcs.clone(),
             old: self.delta_cells(flow, ti, 1),
             old_old: self.delta_cells(flow, ti, 2),
-            shut: Vec::new(),
+            shut: tf.shut.clone(),
+            carried: tf.carried,
         };
         let g = grad::least_squares(m, &field);
-        let gl = grad::cell_limited(m, &field, &g);
+        let gl = grad::for_convection(m, &field, &g, Convection::LimitedLinear);
         // turbulent diffusion only (conduction acts on the temperature itself)
         let mut gamma = vec![0.0; m.mesh.n_faces()];
         if let Some(turb) = &flow.turbulence {

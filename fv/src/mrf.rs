@@ -33,20 +33,38 @@
 //! through the faces ([`MomentumSource::frame_flux`]), which [`crate::simple::Simple`]
 //! subtracts from the flux that carries momentum, turbulence and scalars.
 //!
-//! The force couples the velocity components, so it is explicit, from the velocities u* at the
-//! start of the outer iteration, with a shift that cancels at convergence: f = −Ω × u* +
-//! s (u* − u). With s = 0 an error of a cell grows by Ω/A per outer iteration (A the cell's
-//! own convection and diffusion coefficient per unit volume), which diverges on coarse cells
-//! and in fluid turning with the frame; s = Ω²/A makes the factor Ω/√(A² + Ω²) < 1
-//! ([`RotatingZone::add`]).
+//! # The force in the iterations
 //!
-//! The force is also balanced against the pressure ([`MomentumSource::balanced_force`]): in a
-//! solid-body rotation its centrifugal part Ω²r holds up the pressure rise ½ρΩ²r². The solver
-//! carries it to the face fluxes with the pressure's own coefficient, and the pressure at the
-//! walls rises along it. Through H/a instead, the product of 1/a (which changes next to walls)
-//! and a force that changes linearly gave a false flux, and a false swirl of 20 % of the tip
-//! speed in a closed rotating box on 12 × 12 cells; with it the error is 1 % there and falls
-//! with the mesh (the cell pressure gradient next to a wall is first order).
+//! The force couples the velocity components, so it is explicit. It turns a velocity round and makes it no larger, but a step along the force as it is at the
+//! start ends further out, √(1 + (Ω/R)²) times as far for a time step of 1/R, and an iteration of a steady run is such a step (`simple/steady.rs`). So every
+//! small disturbance that is even over many cells grew: up to 0.14.0 air at rest in a closed box, with a zone in it whose frame turns, set itself spinning with up
+//! to 8 m/s in 40 iterations where next to no friction held it. (A shift Ω²/A, with A what flows and diffuses through the cell, stopped the disturbances from
+//! cell to cell alone.)
+//!
+//! So a steady run takes the force ahead, from the velocities that the iteration is on its way to, u + (u − u_before), and holds the zone's cells back
+//! by R = 2Ω at least ([`MomentumSource::inertia`]): one iteration goes no further than the frame turns in half a radian. From there on every disturbance dies
+//! out, whatever flows and diffuses through the cell, and below it some grow. Both leave nothing behind once the iterations converge. A run in time settles
+//! within each of its steps. There the force is that of the round before, held back by Ω²Δt, which makes what a round leaves of an error less than it was.
+//!
+//! # What the pressure holds up
+//!
+//! In a fluid that turns with the frame the force is Ω²r, outwards, and the pressure ½ρΩ²r² stands against it. Where the fluid turns λ times as fast the force is
+//! λΩ²r. The pressure holds λ²Ω²r of it, and the frame's flux takes the rest away as it carries the velocity round. The two parts go different ways:
+//!
+//! - What the pressure holds goes to the faces as what it asks of the pressure ([`MomentumSource::balanced_force`]): the rise over the way from the centre of one
+//!   cell to that of the next, ½(f₁ + f₂)·d, which is what ½Ω²r² rises by between any two points.
+//! - The rest goes there with the cells' velocities, as what the frame's flux takes away does, and the two cancel on the faces as they do in the cells. With the
+//!   whole force as such a rise they do not: ½(f₁ + f₂) has nothing left of a wave from cell to cell, which the flux carries on. A rotor that hovers lost its
+//!   lift that way, after 250 iterations on 26 000 cells.
+//!
+//! Each cell gets its whole force, and λ² times what the pressure's operators in it are off by for a fluid that turns with the frame, which is known beforehand.
+//! So a closed box that turns is exact on cells of any shape. Put in the cells alone the force left a false swirl of 20 % of the tip speed in such a box of
+//! 12 × 12 cells, for 1/a changes next to the walls. Carried to the faces with the pressure's coefficient (up to 0.14.0) it left 1 % on boxes, 4 % on cells laid
+//! like bricks and 22 % where those were stretched four times.
+//!
+//! Where the zone ends inside a fluid that turns with it, the force ends too, but the pressure goes on rising: outside the zone the fluid brings its own momentum
+//! along. A fluid that turns as one body through such an edge is still off by 3 to 12 % of the walls' speed there, in a box of 12 × 12 cells that turns with it
+//! (13 to 21 % up to 0.14.0). A zone should end where the fluid does not turn.
 //!
 //! # Which faces carry the frame's flux
 //!
@@ -72,6 +90,18 @@
 //! revolution φ is zero; on a stair-stepped one the correction stays in the cells along it
 //! (it alternates in sign with the steps). G_f = |S_f|/|d_f| (any positive weights give a
 //! divergence-free flux; these give the smallest change in the least-squares sense).
+//!
+//! # The force along an edge that goes in steps
+//!
+//! In a stream that is the same all the way round, what the frame's flux takes away as it carries the velocity round is just what −Ω × u brings, so the frame
+//! leaves the stream alone. Along the steps the corrected flux goes round slower than the frame: it has to go past the corners, and hardly any of it reaches
+//! into a cell that stands out by itself. So the force in a cell goes by how fast the flux turns there, −αΩ × u, with α the flux's mean velocity in the cell
+//! along the frame's own over that of the frame ([`rates`]). It is 1 inside the zone, and everywhere in one whose surface the mesh follows, as
+//! far as the faces are plane: the flux through warped ones is corrected too, by a thousandth or so.
+//!
+//! With the whole force up to its edge a zone took swirl from all that left it, or gave it some if the frame turned the other way: a third of Ωr times the
+//! size of a cell, whatever the stream had. Water with r u_θ = 0.36 that went out at r = 1.5 through the edge of an empty zone with Ω = 1 kept 0.310 of it on
+//! cells of 0.1 there and 0.335 on cells of 0.05. Now it keeps it to 0.002 and 0.0004, and the velocities are as near to the exact ones as without a zone.
 //!
 //! # Rotating walls
 //!
@@ -100,9 +130,7 @@
 //! moments and wall shear stress of every report take it into account.
 //!
 //! Sources: G. K. Batchelor (1967), An Introduction to Fluid Dynamics, Cambridge University
-//! Press (the equation of motion relative to rotating axes). S. V. Patankar (1980),
-//! Numerical Heat Transfer and Fluid Flow, Hemisphere (ch. 4, source-term linearisation).
-//! M. M. Francois et al. (2006), A balanced-force algorithm for continuous and sharp
+//! Press (the equation of motion relative to rotating axes). M. M. Francois et al. (2006), A balanced-force algorithm for continuous and sharp
 //! interfacial surface tension models within a volume tracking framework, J. Comput. Phys.
 //! 213, 141–173 (a force and the pressure gradient discretised alike). H. P. Greenspan (1968),
 //! The Theory of Rotating Fluids, Cambridge University Press (ch. 1). J. Y. Luo, R. I. Issa and
@@ -112,10 +140,12 @@
 //! rotating disks, ASME J. Basic Eng. 82, 217–230.
 #![allow(clippy::needless_range_loop)]
 
-use crate::simple::Simple;
+use crate::field::{Bc, ScalarField};
+use crate::simple::{ways, Simple};
 use crate::solve::{self, Arith, Controls};
-use crate::sources::{cells_in, MomentumSource, SourceContext};
+use crate::sources::{cells_in, Balanced, MomentumSource, SourceContext};
 use crate::{FvMesh, LduMatrix, PatchKind, V3};
+use fluidcraft_case::checkpoint::{CheckpointError, Reader, Writer};
 use fluidcraft_case::rotation::{spin_of, RotatingMode, Spin, WallMotion};
 use fluidcraft_case::setup::{Boundary, BoundaryKind, Region, ZoneShape};
 use fluidcraft_case::zones::{PhysicsZone, Rotating, ZoneModel};
@@ -138,8 +168,17 @@ pub struct RotatingZone {
     cells: Vec<usize>,
     inside: Vec<bool>,
     flux: Vec<f64>,
-    /// The diagonal shift s = Ω²/A of each cell of `cells` (see [`RotatingZone::prepare`]).
-    shift: Vec<f64>,
+    /// What the pressure's operators make, in each cell of `cells`, of the pressure in a fluid that turns with the frame, beyond Ω²r: nothing on cells
+    /// that are all alike.
+    beyond: Vec<V3>,
+    /// How fast the frame's flux goes round in each cell of `cells`, over how fast the frame does ([`rates`]).
+    rates: Vec<f64>,
+    /// The force on each cell of `cells` in this iteration ([`RotatingZone::prepare`]).
+    force: Vec<V3>,
+    /// The velocities of `cells` in the iteration before, once there has been one, in a steady run.
+    last: Vec<V3>,
+    /// How strongly this iteration holds the cells back, 1/s.
+    inertia: f64,
     /// The largest net flux of the frame out of a cell after the projection, over the mean
     /// |frame flux| of a face of the zone: zero up to the linear solver's tolerance, unless a
     /// part of the zone is closed by a boundary that is not a surface of revolution and does
@@ -156,8 +195,14 @@ impl RotatingZone {
             inside[c] = true;
         }
         let (flux, defect) = frame_flux(m, &spin, &inside, turning);
-        let shift = vec![0.0; cells.len()];
-        RotatingZone { name: name.to_string(), spin, cells, inside, flux, shift, defect }
+        let (cc, fc) = (m.mesh.cell_centres(), m.mesh.face_centres());
+        let outwards: Vec<V3> = cc.iter().map(|x| turning_force(&spin, *x)).collect();
+        let on_faces: Vec<V3> = fc[m.n_internal()..].iter().map(|x| turning_force(&spin, *x)).collect();
+        let p = ScalarField::uniform(m, "p", 0.0, Bc::ZeroGradient);
+        let through = ways::in_cells(m, &p, &ways::rises(m, &outwards, Some(&on_faces), |_| 0.5));
+        let beyond = cells.iter().map(|&c| [0, 1, 2].map(|i| through[c][i] - outwards[c][i])).collect();
+        let (force, rates) = (vec![[0.0; 3]; cells.len()], rates(m, &spin, &cells, &flux));
+        RotatingZone { name: name.to_string(), spin, cells, inside, flux, beyond, rates, force, last: vec![], inertia: 0.0, defect }
     }
 
     pub fn spin(&self) -> Spin {
@@ -172,6 +217,22 @@ impl RotatingZone {
     pub fn flux(&self) -> &[f64] {
         &self.flux
     }
+
+    /// How much of the pressure in a fluid that turns with the frame stands in one with the velocity `u` at `x`: λ², where λ is what the fluid turns
+    /// with over what the frame does.
+    fn part(&self, x: V3, u: V3) -> f64 {
+        let along = self.spin.velocity(x);
+        let v2 = dot(along, along);
+        if v2 == 0.0 {
+            return 0.0;
+        }
+        (dot(u, along) / v2).clamp(0.0, 1.0).powi(2)
+    }
+}
+
+/// Ω²r, outwards: the slope of the pressure at `x` in a fluid that turns with `spin`.
+fn turning_force(spin: &Spin, x: V3) -> V3 {
+    cross(spin.velocity(x), spin.vector())
 }
 
 impl MomentumSource for RotatingZone {
@@ -179,65 +240,69 @@ impl MomentumSource for RotatingZone {
         &self.name
     }
 
-    /// The stabilising shift of each cell: s = Ω²/A, with A the cell's convection (relative
-    /// flux) and laminar diffusion coefficient per unit volume (see [`RotatingZone::add`]).
+    /// The force of this iteration: −αΩ × u, with the velocities that the iteration is on its way to in a steady run, and what the pressure's operators
+    /// are off by for a fluid that turns with the frame, by how much this one does.
     fn prepare(&mut self, ctx: &SourceContext) {
-        let m = ctx.mesh;
-        let (sf, vol, ni) = (m.mesh.face_areas(), m.mesh.cell_volumes(), m.n_internal());
-        let (omega, patches) = (self.spin.omega, m.mesh.patches());
-        for (k, &c) in self.cells.iter().enumerate() {
-            let mut a = 0.0;
-            for &f in m.mesh.cell_faces(c) {
-                if f >= ni && patches[m.face_patch[f - ni]].kind == PatchKind::Empty {
-                    continue;
-                }
-                a += ctx.nu * norm(sf[f]) / norm(m.delta[f]).max(1e-300) + 0.5 * (ctx.flux[f] - self.flux[f]).abs();
-            }
-            let a = (a / vol[c]).max(1e-9 * omega.abs()).max(1e-300);
-            self.shift[k] = omega * omega / a;
+        let (w, cc) = (self.spin.vector(), ctx.mesh.mesh.cell_centres());
+        let now: Vec<V3> = self.cells.iter().map(|c| std::array::from_fn(|i| ctx.u[i].cells[*c])).collect();
+        self.force = (0..now.len())
+            .map(|k| {
+                let u = now[k];
+                let next = self.last.get(k).map_or(u, |last| [0, 1, 2].map(|i| 2.0 * u[i] - last[i]));
+                let (whole, part) = (cross(next, w), self.part(cc[self.cells[k]], u));
+                [0, 1, 2].map(|i| self.rates[k] * whole[i] + part * self.beyond[k][i])
+            })
+            .collect();
+        let omega = self.spin.omega.abs();
+        (self.inertia, self.last) = match ctx.time {
+            None => (2.0 * omega, now),
+            Some((dt, _)) => (omega * omega * dt, vec![]),
+        };
+    }
+
+    fn add(&self, _ctx: &SourceContext, i: usize, su: &mut [f64], _sp: &mut [f64]) {
+        self.cells.iter().zip(&self.force).for_each(|(&c, force)| su[c] += force[i]);
+    }
+
+    fn inertia(&self) -> Option<(&[usize], f64)> {
+        Some((&self.cells, self.inertia))
+    }
+
+    /// The velocities that the next iteration takes its force ahead from.
+    fn save(&self, w: &mut Writer, key: &str) {
+        if !self.last.is_empty() {
+            w.f64s(&format!("{key}.velocities_before"), self.last.as_flattened());
         }
     }
 
-    /// −Ω × u, explicit (it couples the components; it does no work, being normal to u), with
-    /// a shift that vanishes once the outer iterations converge: f = −Ω × u* + s (u* − u), u*
-    /// the velocity at the start of the outer iteration. Without it the explicit force makes
-    /// the outer iterations diverge wherever Ω exceeds the cell's own coefficient A (coarse
-    /// cells, fluid turning with the frame): the error of a cell then grows by
-    /// |s − iΩ|/(A + s) per iteration, above 1 for s = 0, and s = Ω²/A gives the smallest
-    /// factor, Ω/√(A² + Ω²) < 1 (the negative-slope source linearisation of Patankar 1980,
-    /// ch. 4, applied to a source that does not depend on its own component).
-    fn add(&self, ctx: &SourceContext, i: usize, su: &mut [f64], sp: &mut [f64]) {
-        let w = self.spin.vector();
-        for (k, &c) in self.cells.iter().enumerate() {
-            let u = [ctx.u[0].cells[c], ctx.u[1].cells[c], ctx.u[2].cells[c]];
-            let s = self.shift[k];
-            su[c] += s * u[i] - cross(w, u)[i];
-            sp[c] += s;
+    fn load(&mut self, r: &Reader, key: &str) -> Result<(), CheckpointError> {
+        let name = format!("{key}.velocities_before");
+        if r.has(&name) {
+            let mut last = vec![[0.0; 3]; self.cells.len()];
+            r.f64s_into(&name, last.as_flattened_mut())?;
+            self.last = last;
         }
+        Ok(())
     }
 
     fn frame_flux(&self, _mesh: &FvMesh) -> Option<Vec<f64>> {
         Some(self.flux.clone())
     }
 
-    /// −Ω × u in the zone's cells and on the boundary faces next to them (with the walls'
-    /// velocities): in a solid-body rotation it is the centripetal pressure gradient's
-    /// counterpart Ω² r, and the pressure at a wall that turns with the frame rises outwards as
-    /// ρ Ω² r·n.
-    fn balanced_force(&self, ctx: &SourceContext, cell: &mut [V3], boundary: &mut [V3]) -> bool {
-        let w = self.spin.vector();
-        for &c in &self.cells {
-            let f = cross(w, [ctx.u[0].cells[c], ctx.u[1].cells[c], ctx.u[2].cells[c]]);
-            (0..3).for_each(|i| cell[c][i] -= f[i]);
-        }
-        let (own, ni) = (ctx.mesh.mesh.owner(), ctx.mesh.n_internal());
-        for (b, out) in boundary.iter_mut().enumerate() {
-            if self.inside[own[ni + b]] {
-                let f = cross(w, [ctx.u[0].boundary[b], ctx.u[1].boundary[b], ctx.u[2].boundary[b]]);
-                (0..3).for_each(|i| out[i] -= f[i]);
-            }
-        }
-        true
+    /// λ²Ω²r in the zone's cells, and on the boundary beside them with the velocities there: the pressure at a wall that turns with the frame rises outwards
+    /// as ρΩ²r·n.
+    fn balanced_force(&self, ctx: &SourceContext) -> Option<Balanced> {
+        let m = ctx.mesh;
+        let (cc, fc, ni) = (m.mesh.cell_centres(), m.mesh.face_centres(), m.n_internal());
+        let held = |x: V3, u: V3| {
+            let part = self.part(x, u);
+            turning_force(&self.spin, x).map(|f| part * f)
+        };
+        let mut cells = vec![[0.0; 3]; m.n_cells()];
+        self.cells.iter().for_each(|&c| cells[c] = held(cc[c], std::array::from_fn(|i| ctx.u[i].cells[c])));
+        let behind = &m.mesh.owner()[ni..];
+        let on = |b: usize| if self.inside[behind[b]] { held(fc[ni + b], std::array::from_fn(|i| ctx.u[i].boundary[b])) } else { [0.0; 3] };
+        Some(Balanced { cells, boundary: (0..behind.len()).map(on).collect(), covers: self.inside.clone() })
     }
 
     /// The swirl ratio of the zone: the fluid's angular momentum about the axis over that of
@@ -351,6 +416,35 @@ pub fn frame_flux(m: &FvMesh, spin: &Spin, inside: &[bool], turning: &[bool]) ->
     let left = div(&flux);
     let defect = (0..n).filter(|&c| inside[c]).map(|c| left[c].abs()).fold(0.0, f64::max) / scale;
     (flux, defect)
+}
+
+/// How fast the frame's `flux` ([`frame_flux`]) goes round the axis in each of `cells`, over how fast the frame does: 1 in cells of plane
+/// faces, but for those along a zone's surface that the mesh follows in steps (see the module documentation).
+pub(crate) fn rates(m: &FvMesh, spin: &Spin, cells: &[usize], flux: &[f64]) -> Vec<f64> {
+    let (cc, fc, sf) = (m.mesh.cell_centres(), m.mesh.face_centres(), m.mesh.face_areas());
+    // the mean velocity in a cell, times its volume, of what goes through its faces and makes up for itself: the sum of flux times the way to the face. Of `flux`, and of the
+    // frame's own
+    let mut mean = vec![[[0.0; 3]; 2]; m.n_cells()];
+    for f in 0..m.mesh.n_faces() {
+        let through = [flux[f], dot(spin.velocity(fc[f]), sf[f])];
+        let sides = [Some((m.mesh.owner()[f], 1.0)), m.mesh.neighbour().get(f).map(|c| (*c, -1.0))];
+        for (c, out) in sides.into_iter().flatten() {
+            let at = m.mesh.face_centre_seen_by(f, c);
+            for (mean, through) in mean[c].iter_mut().zip(through) {
+                (0..3).for_each(|i| mean[i] += out * through * (at[i] - cc[c][i]));
+            }
+        }
+    }
+    let rate = |c: &usize| {
+        let [corrected, own] = mean[*c];
+        let square = dot(own, own);
+        if square > 0.0 {
+            dot(corrected, own) / square
+        } else {
+            1.0
+        }
+    };
+    cells.iter().map(rate).collect()
 }
 
 /// The case boundary of mesh patch `patch` in region `reg`, as the solver binds them (by name,
@@ -802,7 +896,8 @@ mod tests {
     use super::*;
     use crate::ops;
     use crate::simple::{FlowBc, Settings};
-    use fluidcraft_mesh::block::BlockMesh;
+    use fluidcraft_mesh::block::{hex_faces, BlockMesh, CellShape};
+    use fluidcraft_mesh::build::{build, PatchSpec};
 
     fn spin_z(rpm: f64) -> Spin {
         Spin::from_rpm(rpm, [0.5, 0.5, 0.0], [0.0, 0.0, 1.0]).unwrap()
@@ -812,35 +907,57 @@ mod tests {
     fn the_frame_force_is_minus_omega_cross_u() {
         let m = FvMesh::new(BlockMesh::new([2, 2, 2], [0.0; 3], [1.0; 3]).build().unwrap());
         let spin = Spin::from_rpm(60.0, [0.0; 3], [1.0, 2.0, 2.0]).unwrap();
-        let z = RotatingZone::new(&m, "Rotor", spin, vec![0, 3], &[]);
-        let mut u = [0, 1, 2].map(|i| crate::field::ScalarField::uniform(&m, ["Ux", "Uy", "Uz"][i], 0.0, crate::Bc::Fixed));
-        let vel = [0.3, -1.2, 2.0];
-        for (i, c) in u.iter_mut().enumerate() {
-            c.cells.iter_mut().for_each(|x| *x = vel[i]);
+        let mut z = RotatingZone::new(&m, "Rotor", spin, vec![0, 3], &[]);
+        // (two cells with no face between them, through which no flux of the frame goes)
+        assert_eq!(z.rates, [0.0, 0.0]);
+        z.rates.fill(1.0);
+        let (w, cc, beyond, flux) = (spin.vector(), m.mesh.cell_centres(), z.beyond.clone(), vec![0.0; m.mesh.n_faces()]);
+        // the force on every cell where the fluid has `velocity`, what of it the pressure stands against, and how strongly the cells are held back
+        let mut forces = |velocity: &dyn Fn(V3) -> V3, time: Option<(f64, f64)>| {
+            let mut u = ["Ux", "Uy", "Uz"].map(|name| ScalarField::uniform(&m, name, 0.0, Bc::Fixed));
+            u.iter_mut().enumerate().for_each(|(i, u)| (0..8).for_each(|c| u.cells[c] = velocity(cc[c])[i]));
+            let ctx = SourceContext { mesh: &m, u: &u, flux: &flux, nu: 1e-3, time };
+            z.prepare(&ctx);
+            let mut force = vec![[0.0; 3]; 8];
+            for i in 0..3 {
+                let (mut su, mut sp) = (vec![0.0; 8], vec![0.0; 8]);
+                z.add(&ctx, i, &mut su, &mut sp);
+                force.iter_mut().zip(&su).for_each(|(f, su)| f[i] = *su);
+                assert!(sp.iter().all(|sp| *sp == 0.0));
+            }
+            let held = z.balanced_force(&ctx).unwrap();
+            assert!((0..8).all(|c| held.covers[c] == (c == 0 || c == 3)));
+            // (the walls beside the two cells are at rest)
+            assert!(held.boundary.iter().all(|f| *f == [0.0; 3]));
+            let (cells, inertia) = z.inertia().unwrap();
+            assert_eq!(cells, [0, 3]);
+            (force, held.cells, inertia)
+        };
+        let same = |a: V3, b: V3| assert!((0..3).all(|i| (a[i] - b[i]).abs() < 1e-9), "{a:?} vs {b:?}");
+        // a stream against the frame leaves the pressure nothing to stand against
+        let (first, second) = ([0.3, -1.2, 2.0], [0.1, -1.0, 2.2]);
+        let (force, held, inertia) = forces(&|_| first, None);
+        for c in 0..8 {
+            same(force[c], if c == 0 || c == 3 { [w[2] * first[1] - w[1] * first[2], w[0] * first[2] - w[2] * first[0], w[1] * first[0] - w[0] * first[1]] } else { [0.0; 3] });
+            same(held[c], [0.0; 3]);
         }
-        let flux = vec![0.0; m.mesh.n_faces()];
-        let ctx = SourceContext { mesh: &m, u: &u, flux: &flux, nu: 1e-3, time: None };
-        let mut z = z;
-        z.prepare(&ctx);
-        let w = spin.vector();
-        let expect = [w[1] * vel[2] - w[2] * vel[1], w[2] * vel[0] - w[0] * vel[2], w[0] * vel[1] - w[1] * vel[0]];
-        for i in 0..3 {
-            let (mut su, mut sp) = (vec![0.0; 8], vec![0.0; 8]);
-            z.add(&ctx, i, &mut su, &mut sp);
-            for c in 0..8 {
-                // f = su − sp u: the stabilising shift cancels at the velocity it was built from
-                let want = if c == 0 || c == 3 { -expect[i] } else { 0.0 };
-                let f = su[c] - sp[c] * vel[i];
-                assert!((f - want).abs() < 1e-9, "component {i}, cell {c}: {f} vs {want}");
-                assert!(sp[c] >= 0.0 && (sp[c] > 0.0) == (c == 0 || c == 3));
+        assert!((inertia - 2.0 * spin.omega).abs() < 1e-9);
+        // it does no work: (−Ω × u)·u = 0
+        assert!(dot(force[0], first).abs() < 1e-9);
+        // a steady run takes it ahead by what the last iteration changed, and one in time does not
+        same(forces(&|_| second, None).0[3], cross([0, 1, 2].map(|i| 2.0 * second[i] - first[i]), w));
+        let (force, _, inertia) = forces(&|_| second, Some((1e-3, 0.0)));
+        same(force[3], cross(second, w));
+        assert!((inertia - spin.omega.powi(2) * 1e-3).abs() < 1e-9);
+        // in a fluid that turns λ times as fast as the frame the pressure stands against λ²Ω²r of λΩ²r
+        for part in [1.0, 0.5] {
+            let (force, held, _) = forces(&|x| spin.velocity(x).map(|v| part * v), Some((1e-3, 0.0)));
+            for (k, c) in [0, 3].into_iter().enumerate() {
+                let outwards = cross(spin.velocity(cc[c]), w);
+                same(held[c], outwards.map(|f| part * part * f));
+                same(force[c], [0, 1, 2].map(|i| part * outwards[i] + part * part * beyond[k][i]));
             }
         }
-        // the shift is Ω²/A, A = Σ ν|S|/|d| / V (no flow): a corner cell of side ½ has three
-        // faces to its neighbours (|d| = ½) and three walls (|d| = ¼)
-        let a = 1e-3 * (3.0 * 0.25 / 0.5 + 3.0 * 0.25 / 0.25) / 0.125;
-        assert!((z.shift[0] - spin.omega * spin.omega / a).abs() < 1e-9 * z.shift[0]);
-        // it does no work: (−Ω × u)·u = 0
-        assert!(dot(expect, vel).abs() < 1e-12);
     }
 
     /// A cube of `n`³ cells over the unit cube with a cylinder zone about z through its middle.
@@ -907,26 +1024,92 @@ mod tests {
             assert!((flux[f] - want).abs() < 1e-12, "face {f}");
         }
         assert!(defect < 1e-9, "{defect}");
+        let cells: Vec<usize> = (0..m.n_cells()).collect();
+        assert!(rates(&m, &spin, &cells, &flux).iter().all(|rate| (rate - 1.0).abs() < 1e-9));
     }
 
-    /// A 2D box of `n` × `n` cells around the origin, all sides walls `"walls"`.
+    /// Square cells, `n` to a length of 1, between two squares round the axis, 2 and 4 wide.
+    fn squares(n: usize) -> FvMesh {
+        let (wide, side) = (4 * n, 4 * n + 1);
+        let at = |i: usize| i as f64 / n as f64 - 2.0;
+        let points = (0..2 * side * side).map(|p| [at(p % side), at(p / side % side), 0.1 * (p / side / side) as f64]).collect();
+        let cells = (0..wide * wide).map(|c| [c % wide, c / wide]).filter(|c| !c.iter().all(|i| (n..3 * n).contains(i)));
+        let corners = |p: usize| [p, p + 1, p + side + 1, p + side].into_iter();
+        let faces = |[i, j]: [usize; 2]| hex_faces(&corners(j * side + i).chain(corners((side + j) * side + i)).collect::<Vec<_>>().try_into().unwrap());
+        let patches = [("inside", PatchKind::Patch), ("outside", PatchKind::Patch), ("right", PatchKind::Patch), ("flat", PatchKind::Empty)];
+        let patch = |_: &[usize], x: &[V3]| {
+            let all = |is: fn(&V3) -> bool| x.iter().all(is);
+            if all(|x| x[2] == 0.0) || all(|x| x[2] > 0.0) {
+                3
+            } else if all(|x| x[0] == 2.0) {
+                2
+            } else {
+                usize::from(!all(|x| x[0].abs().max(x[1].abs()) < 1.5))
+            }
+        };
+        FvMesh::new(build(points, &cells.map(faces).collect::<Vec<_>>(), &patches.map(|(name, kind)| PatchSpec::new(name, kind)), patch).unwrap())
+    }
+
+    /// Water that goes outwards and round an axis, the same all the way round it (r u_r = 0.24, r u_θ = 0.36), on square cells, after it has settled: how far the velocity is from
+    /// that (the root of the mean square). A zone with the radius 1.7 turns at `omega`.
+    fn a_stream_through_an_edge(n: usize, omega: f64) -> f64 {
+        let stream = |x: V3| {
+            let r2 = x[0] * x[0] + x[1] * x[1];
+            [(0.24 * x[0] - 0.36 * x[1]) / r2, (0.24 * x[1] + 0.36 * x[0]) / r2, 0.0]
+        };
+        let m = squares(n);
+        // (what goes in and out through the faces' centres does not quite make up for itself: the right side takes the rest)
+        let (fc, sf, ni) = (m.mesh.face_centres(), m.mesh.face_areas(), m.n_internal());
+        let rest: f64 = (ni..m.mesh.n_faces()).map(|f| dot(stream(fc[f]), sf[f])).sum::<f64>() / 0.4;
+        let given = FlowBc::inlet(stream);
+        let bcs = [("inside", given.clone()), ("outside", given), ("right", FlowBc::inlet(move |x| [stream(x)[0] - rest, stream(x)[1], 0.0]))];
+        let mut s = Simple::new(m, &bcs, Settings { nu: 1e-6, ..Default::default() }).unwrap();
+        let spin = Spin::from_rpm(omega * 30.0 / std::f64::consts::PI, [0.0; 3], [0.0, 0.0, 1.0]).unwrap();
+        let shape = ZoneShape::Cylinder { centre: [0.0; 3], axis: [0.0, 0.0, 1.0], radius: 1.7, length: 1.0 };
+        let cells = cells_in(&s.m, &shape);
+        // (the frame goes on through the square inside, or its flux would have to go round the corners there too)
+        let turning: Vec<bool> = (ni..s.m.mesh.n_faces()).map(|f| s.m.mesh.patches()[s.m.face_patch[f - ni]].name == "inside").collect();
+        s.add_momentum_source(Box::new(RotatingZone::new(&s.m, "Rotor", spin, cells, &turning)));
+        s.set_velocity(stream);
+        for _ in 0..200 {
+            s.iterate();
+        }
+        let cc = s.m.mesh.cell_centres();
+        let off: f64 = (0..s.m.n_cells()).map(|c| (0..2).map(|i| (s.u[i].cells[c] - stream(cc[c])[i]).powi(2)).sum::<f64>()).sum();
+        (off / s.m.n_cells() as f64).sqrt()
+    }
+
+    #[test]
+    fn a_stream_keeps_its_swirl_where_it_leaves_a_zone_whose_edge_goes_in_steps() {
+        for n in [5, 10] {
+            let [still, with, against] = [0.0, 1.0, -1.0].map(|omega| a_stream_through_an_edge(n, omega));
+            println!("{n} cells to a length of 1: off by {still:.5} in a zone at rest, {with:.5} in one that turns with the stream, {against:.5} against it");
+            assert!(with < 1.5 * still + 1e-4 && against < 1.5 * still + 1e-4, "{n}: {still}, {with}, {against}");
+        }
+    }
+
+    /// A square box of `n` × `n` boxes around the origin, all sides walls `"walls"`.
     fn box_2d(n: usize) -> Simple {
-        box_2d_with(n, |x| x)
+        box_of(CellShape::Hex, n, |x| x)
     }
 
-    /// [`box_2d`] with its points moved to `place` of where they were.
-    fn box_2d_with(n: usize, place: impl Fn(V3) -> V3) -> Simple {
-        let mesh = BlockMesh::new_2d(n, n, [-1.0, -1.0], [1.0, 1.0], 0.1)
-            .side(0, "walls", PatchKind::Wall)
-            .side(1, "walls", PatchKind::Wall)
-            .side(2, "walls", PatchKind::Wall)
-            .side(3, "walls", PatchKind::Wall)
-            .build()
-            .unwrap();
+    /// The same with cells of another `shape`, their points moved to `place` of where they were. Tetrahedra fill a slice between two symmetry planes.
+    fn box_of(shape: CellShape, n: usize, place: impl Fn(V3) -> V3) -> Simple {
+        let in_space = shape == CellShape::Tet;
+        let block = if in_space {
+            BlockMesh::new([n, n, 2], [-1.0, -1.0, 0.0], [1.0, 1.0, 4.0 / n as f64]).side(4, "front", PatchKind::Symmetry).side(5, "back", PatchKind::Symmetry)
+        } else {
+            BlockMesh::new_2d(n, n, [-1.0, -1.0], [1.0, 1.0], 0.1)
+        };
+        let mesh = (0..4).fold(block.shape(shape), |block, k| block.side(k, "walls", PatchKind::Wall)).build().unwrap();
         let mut m = FvMesh::new(mesh);
         let points = m.mesh.points().iter().map(|&x| place(x)).collect();
         m.set_points(points);
-        Simple::new(m, &[("walls", FlowBc::Wall([0.0; 3]))], Settings { nu: 0.05, ..Default::default() }).unwrap()
+        let mut bcs = vec![("walls", FlowBc::Wall([0.0; 3]))];
+        if in_space {
+            bcs.extend([("front", FlowBc::Symmetry), ("back", FlowBc::Symmetry)]);
+        }
+        Simple::new(m, &bcs, Settings { nu: 0.05, ..Default::default() }).unwrap()
     }
 
     #[test]
@@ -950,15 +1133,9 @@ mod tests {
         }
     }
 
-    /// A closed 2D box of `n` × `n` cells whose walls turn with a zone that fills it, run to
-    /// convergence: the largest error of the velocity over the tip speed, and the pressure
-    /// rise from the cell nearest the axis to a corner cell over ½ Ω² (r₁² − r₀²).
-    fn solid_body(n: usize) -> (f64, f64) {
-        solid_body_in(box_2d(n))
-    }
-
-    /// [`solid_body`] in the box `s`.
-    fn solid_body_in(mut s: Simple) -> (f64, f64) {
+    /// The closed box `s` with walls that turn with a zone that fills it, after `iterations`: the largest error of the velocity over the tip speed, and the
+    /// pressure's rise from the cell nearest the axis to a corner cell over ½ Ω² (r₁² − r₀²).
+    fn solid_body_in(mut s: Simple, iterations: usize) -> (f64, f64) {
         let reg: Region = serde_json::from_value(serde_json::json!({
             "name": "Box", "physics": "Flow",
             "domain": {"upstream": 1.0, "downstream": 1.0, "sides": 1.0, "above": 1.0, "below": 1.0},
@@ -985,7 +1162,7 @@ mod tests {
             s.set_velocity(|_| [0.0; 3]);
             s.potential_start();
         }
-        for _ in 0..200 {
+        for _ in 0..iterations {
             s.iterate();
         }
         let cc = s.m.mesh.cell_centres();
@@ -1063,37 +1240,60 @@ mod tests {
         assert_eq!(tangential([1.0, 1.0, 0.0], [1.0, 1.0, 0.0]), [0.0, 0.0, 0.0]);
     }
 
+    /// All walls turn with the zone, which fills the box: right is u = Ω × r, nothing in the frame that turns, and p = ½ρΩ²r². Every part of the solver
+    /// has that exactly on any cells: what the frame's force asks the pressure to rise by over the way between two cells is what this pressure rises by.
     #[test]
-    fn a_closed_rotating_box_turns_its_fluid_as_a_solid_body() {
-        // all walls turn with the zone, which fills the box: the exact answer is u = Ω × r,
-        // relative velocity zero, p = ½ ρ Ω² r² + const; the error (next to the walls, where
-        // the cell pressure gradient is first order) falls with the mesh
-        let (coarse, _) = solid_body(6);
-        let (fine, rise) = solid_body(12);
-        assert!(fine < 0.015, "largest error {fine} of the tip speed");
-        assert!(coarse / fine > 3.0, "errors {coarse} and {fine} of the tip speed on 6² and 12² cells");
-        assert!((rise - 1.0).abs() < 0.02, "pressure rise {rise} of ½ρΩ²Δ(r²)");
+    fn a_closed_box_turns_its_fluid_as_one_body_on_cells_of_every_shape() {
+        // (tetrahedra take 1000 iterations to come as near)
+        for (shape, limit) in [(CellShape::Hex, 1e-6), (CellShape::Prism, 1e-6), (CellShape::Poly, 1e-6), (CellShape::Tet, 1e-3)] {
+            for ratio in [1.0f64, 1.13] {
+                // the widths of the cells grow by `ratio` from one to the next
+                let n = 12;
+                let grown = |x: f64| if ratio == 1.0 { x } else { 2.0 * (ratio.powf((x + 1.0) * n as f64 / 2.0) - 1.0) / (ratio.powi(n) - 1.0) - 1.0 };
+                let (worst, rise) = solid_body_in(box_of(shape, n as usize, |x| [grown(x[0]), grown(x[1]), x[2]]), 400);
+                println!("{shape:?} {ratio}: {worst:.2e} of the tip speed, rise {rise:.6}");
+                assert!(worst < limit, "{shape:?}, each {ratio} times as wide as the last: {worst} of the tip speed");
+                assert!((rise - 1.0).abs() < 2.0 * limit, "{shape:?}: pressure rise {rise} of ½ρΩ²Δ(r²)");
+            }
+        }
     }
 
     #[test]
     fn crushed_layers_on_a_wall_of_the_rotating_box_leave_the_solid_body_rotation() {
-        // three rows of cells crushed to a hundredth of the cells above them and less, on the lower
-        // wall: the frame's force reaches the face over the stack as the pressure there does
-        // (`simple::pressure_coefficient`), so the fluid turns as without the stack. The solver before
+        // three rows of cells crushed to a hundredth of the cells above them and less, on the lower wall: the fluid turns as without them. The solver before
         // 2026-12-23 had 3.6 tip speeds with layers of 1 mm, and diverged with thinner ones
         let n = 12;
-        let (without, _) = solid_body(n - 3);
         for layer in [1e-3, 1e-4, 1e-5, 1e-6] {
             let crush = move |x: V3| {
                 let (row, stack) = ((x[1] + 1.0) * n as f64 / 2.0, 3.0 * layer);
                 let height = if row <= 3.0 { row * layer } else { stack + (row - 3.0) / (n as f64 - 3.0) * (2.0 - stack) };
                 [x[0], height - 1.0, x[2]]
             };
-            let s = box_2d_with(n, crush);
+            let s = box_of(CellShape::Hex, n, crush);
             assert_eq!(s.m.lopsided.len(), n);
-            let (worst, rise) = solid_body_in(s);
-            assert!(worst < without, "layers of {layer} m: largest error {worst} of the tip speed, {without} without them");
-            assert!((rise - 1.0).abs() < 0.005, "layers of {layer} m: pressure rise {rise} of ½ρΩ²Δ(r²)");
+            let (worst, rise) = solid_body_in(s, 200);
+            println!("{layer}: {worst:.2e} of the tip speed, rise {rise:.6}");
+            assert!(worst < 1e-6, "layers of {layer} m: largest error {worst} of the tip speed");
+            assert!((rise - 1.0).abs() < 1e-6, "layers of {layer} m: pressure rise {rise} of ½ρΩ²Δ(r²)");
+        }
+    }
+
+    /// Flat cells laid like bricks along a wall, 17 to 170 times as long as high: the way from one row to the next lies along their faces. No mesher should make them,
+    /// but the run must not be lost ([`crate::simple`], `walls.rs`). At 17 and 55 times the fluid turns as it should to 0.5 % of the tip speed (12 % off in 0.14.0). At 170
+    /// times the speed across the lowest rows, which no flux through their faces tells of, goes up in one cell and down in the next by 22 %, and over all cells it is 5 % off
+    /// (15 and 7 % in 0.14.0).
+    #[test]
+    fn flat_bricks_along_a_wall_that_turns_do_not_lose_the_flow() {
+        let n = 12;
+        for layer in [1e-2, 3e-3, 1e-3] {
+            let flat = move |x: V3| {
+                let (row, stack) = ((x[1] + 1.0) * n as f64 / 2.0, 3.0 * layer);
+                let height = if row <= 3.0 { row * layer } else { stack + (row - 3.0) / (n as f64 - 3.0) * (2.0 - stack) };
+                [x[0], height - 1.0, x[2]]
+            };
+            let (worst, rise) = solid_body_in(box_of(CellShape::Poly, n, flat), 200);
+            println!("bricks {layer}: {worst:.2e} of the tip speed, rise {rise:.6}");
+            assert!(worst < if layer < 2e-3 { 0.25 } else { 0.01 }, "bricks {layer} m high: largest error {worst} of the tip speed");
         }
     }
 }

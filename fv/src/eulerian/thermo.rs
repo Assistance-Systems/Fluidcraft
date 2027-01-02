@@ -141,6 +141,19 @@ impl GasState {
     }
 }
 
+/// The density of the expanding gas that passes boundary face `f`: that of the cell, at the inlet's own temperature where one is
+/// given.
+fn gas_density_through(m: &FvMesh, bcs: &[PatchBc], gas: &GasState, heat: Option<&HeatState>, f: usize) -> f64 {
+    let (p, patch) = (m.mesh.owner()[f], m.face_patch[f - m.n_internal()]);
+    match (&bcs[patch], heat) {
+        (PatchBc::Inlet { .. }, Some(hs)) => match hs.s.patches[patch] {
+            ThermalPatch::Inlet { td, .. } => gas.rho[p] * hs.td[p] / td,
+            _ => gas.rho[p],
+        },
+        _ => gas.rho[p],
+    }
+}
+
 /// Carry the gas's mass with the dispersed volume flux `g` over `h` s (donor cell's density). Public (and hidden) so that the tests of the device solver can
 /// run this stage alone from a state.
 #[doc(hidden)]
@@ -161,15 +174,7 @@ pub fn gas_advect(m: &FvMesh, bcs: &[PatchBc], gas: &mut GasState, heat: Option<
             change[p] -= mf;
             change[nb[f]] += mf;
         } else {
-            let patch = m.face_patch[f - ni];
-            let rho = match (&bcs[patch], heat) {
-                (PatchBc::Inlet { .. }, Some(hs)) => match hs.s.patches[patch] {
-                    ThermalPatch::Inlet { td, .. } => gas.rho[p] * hs.td[p] / td,
-                    _ => gas.rho[p],
-                },
-                _ => gas.rho[p],
-            };
-            let mf = g[f] * rho;
+            let mf = g[f] * gas_density_through(m, bcs, gas, heat, f);
             change[p] -= mf;
             if mf >= 0.0 {
                 dout += mf * h;
@@ -214,6 +219,14 @@ impl TwoFluid {
             None => p.diameter * scale.cbrt(),
         };
         p
+    }
+
+    /// The density of the dispersed phase that passes boundary face `f`, kg/m³.
+    pub(crate) fn dispersed_density_through(&self, f: usize) -> f64 {
+        match self.gas.as_ref().filter(|g| g.started) {
+            Some(g) => gas_density_through(&self.m, &self.bcs, g, self.heat.as_ref(), f),
+            None => self.settings.pair.rho_d,
+        }
     }
 
     fn gas_density(&self, p_abs: f64, t: f64) -> f64 {

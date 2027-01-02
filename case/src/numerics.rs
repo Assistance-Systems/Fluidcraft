@@ -13,12 +13,13 @@ use crate::resolved::Resolved;
 use serde::{Deserialize, Serialize};
 
 /// What the automatic numerics depend on: the run in time or steady, with a RANS turbulence
-/// model, with heat or transported scalars.
+/// model, with heat or transported scalars, with a fluid that rises where it is warm or light.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct RunShape {
     pub transient: bool,
     pub turbulence: bool,
     pub heat: bool,
+    pub buoyant: bool,
 }
 
 /// Where a finite-volume run is computed.
@@ -69,9 +70,6 @@ pub struct FvNumerics {
     /// Extra pressure-correction passes for the non-orthogonal part of the face gradients, 0 to 5.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mesh_correction_passes: Option<usize>,
-    /// Green-Gauss pressure gradient where a crushed prism stack meets a core cell: 0 (off, the default) or 1.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub thin_layer_gradient: Option<usize>,
     /// The first iterations of a steady run that limit the convection gradient, 0 to 100 000.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub start_iterations: Option<usize>,
@@ -155,7 +153,7 @@ impl Equation {
 
 /// The numerics fields `value.*` takes, in the order the Solver panel shows them: the schemes
 /// (as Fluent's Solution Methods), then the under-relaxation (its Solution Controls).
-pub const FIELDS: [&str; 14] = [
+pub const FIELDS: [&str; 13] = [
     "momentum_convection",
     "turbulence_convection",
     "time_order",
@@ -164,7 +162,6 @@ pub const FIELDS: [&str; 14] = [
     "turbulence_relaxation",
     "energy_relaxation",
     "mesh_correction_passes",
-    "thin_layer_gradient",
     "start_iterations",
     "pressure_tolerance",
     "momentum_tolerance",
@@ -228,7 +225,16 @@ impl SolverPart {
     pub fn fields(self) -> &'static [&'static str] {
         match self {
             SolverPart::TimeStepping => &["time_order", "start_iterations"],
-            SolverPart::Flow => &["momentum_convection", "momentum_relaxation", "pressure_relaxation", "mesh_correction_passes", "thin_layer_gradient", "pressure_tolerance", "momentum_tolerance", "pressure_max_iterations", "momentum_max_iterations"],
+            SolverPart::Flow => &[
+                "momentum_convection",
+                "momentum_relaxation",
+                "pressure_relaxation",
+                "mesh_correction_passes",
+                "pressure_tolerance",
+                "momentum_tolerance",
+                "pressure_max_iterations",
+                "momentum_max_iterations",
+            ],
             SolverPart::Turbulence => &["turbulence_convection", "turbulence_relaxation"],
             SolverPart::Energy => &["energy_relaxation"],
         }
@@ -500,7 +506,6 @@ impl FvNumerics {
             "turbulence_relaxation" => "Turbulence under-relaxation",
             "energy_relaxation" => "Energy under-relaxation",
             "mesh_correction_passes" => "Mesh correction passes",
-            "thin_layer_gradient" => "Thin-layer pressure gradient",
             "start_iterations" => "Robust start iterations",
             "pressure_tolerance" => "Pressure solver tolerance",
             "momentum_tolerance" => "Momentum solver tolerance",
@@ -598,7 +603,16 @@ impl FvNumerics {
             "energy_relaxation" => (
                 "energy_relaxation",
                 self.energy_relaxation,
-                Resolved::auto(1.0, "fv.relax.energy", "1.0: the energy equation and the transported scalars of a steady run are not under-relaxed", vec![]),
+                if shape.buoyant {
+                    Resolved::auto(
+                        0.9,
+                        "fv.relax.energy",
+                        "0.9 where the fluid rises when it is warm or light: the flow and what drives it are solved one after the other, and would chase each other if the temperature went all the way at once",
+                        vec![],
+                    )
+                } else {
+                    Resolved::auto(1.0, "fv.relax.energy", "1.0: the energy equation and the transported scalars of a steady run are not under-relaxed", vec![])
+                },
                 shape.heat && steady,
                 Kind::Factor,
             ),
@@ -609,23 +623,16 @@ impl FvNumerics {
                 true,
                 Kind::Count,
             ),
-            "thin_layer_gradient" => (
-                "thin_layer_gradient",
-                self.thin_layer_gradient.map(|n| n as f64),
-                Resolved::auto(0.0, "fv.thin_layer_gradient", "0 (off): the pressure gradient is the least-squares one, and in prism layers crushed to a hundredth of a millimetre at a sharp edge (a wing's trailing edge, a car's roof edge) it comes from what stands on the cells' faces, which keeps such runs from breaking down. 1 takes the Green-Gauss gradient in the cells on both sides of a face where one cell takes under a tenth of the way between the two centres: something to try when a run breaks down there all the same. It gives clearly wrong drag on smooth bodies with layers (a sphere: 0.055 against 0.126). The CPU only; a run with it on stays on the CPU and says why", vec![]),
-                true,
-                Kind::Count,
-            ),
             "start_iterations" => (
                 "start_iterations",
                 self.start_iterations.map(|n| n as f64),
                 Resolved::auto(
                     60.0,
                     "fv.robust_start",
-                    "a steady run limits the convection gradient (towards first-order upwinding where the flow is steep) for its first 60 iterations, until the flow has settled from its start; then it runs on to the more accurate unlimited solution (a mesh of tetrahedra keeps the limiter for the whole run, in time too: without it a disturbance grew upstream after about 300 iterations)",
+                    "a steady run without a turbulence model limits the convection gradient (towards first-order upwinding where the flow is steep) for its first 60 iterations, until the flow has settled from its start; then it runs on to the more accurate unlimited solution (a mesh of tetrahedra keeps the limiter for the whole run, in time too: without it a disturbance grew upstream after about 300 iterations). With a turbulence model the velocity's scheme (limited linear) limits itself in every iteration, and needs no such start",
                     vec![],
                 ),
-                steady,
+                steady && !shape.turbulence && self.momentum_convection != Some(Order::First),
                 Kind::Count,
             ),
             "pressure_tolerance" => (
@@ -710,7 +717,6 @@ impl FvNumerics {
             "turbulence_relaxation" => self.turbulence_relaxation = relax(v)?,
             "energy_relaxation" => self.energy_relaxation = relax(v)?,
             "mesh_correction_passes" => self.mesh_correction_passes = whole(v, 5.0, "the number of mesh correction passes")?,
-            "thin_layer_gradient" => self.thin_layer_gradient = whole(v, 1.0, "the thin-layer pressure gradient (0 off, 1 on)")?,
             "start_iterations" => self.start_iterations = whole(v, 100_000.0, "the number of robust start iterations")?,
             "pressure_tolerance" => self.pressure_tolerance = tolerance(v)?,
             "momentum_tolerance" => self.momentum_tolerance = tolerance(v)?,
@@ -728,9 +734,9 @@ mod tests {
 
     #[test]
     fn equations_can_be_frozen_but_not_all_of_them_and_only_those_the_run_has() {
-        let laminar = RunShape { transient: false, turbulence: false, heat: false };
-        let hot = RunShape { transient: false, turbulence: false, heat: true };
-        let full = RunShape { transient: true, turbulence: true, heat: true };
+        let laminar = RunShape::default();
+        let hot = RunShape { heat: true, ..laminar };
+        let full = RunShape { transient: true, turbulence: true, heat: true, buoyant: false };
         let mut n = FvNumerics::default();
         assert!(n.frozen_row().is_auto() && n.describe(hot).is_none());
         // the energy on a frozen flow
@@ -763,8 +769,8 @@ mod tests {
             assert_eq!(SolverPart::ALL.iter().filter(|p| p.fields().contains(&f)).count(), 1, "{f}");
             assert!(SolverPart::of(f).is_some());
         }
-        let laminar = RunShape { transient: false, turbulence: false, heat: false };
-        let hot = RunShape { transient: true, turbulence: true, heat: true };
+        let laminar = RunShape::default();
+        let hot = RunShape { transient: true, turbulence: true, heat: true, buoyant: false };
         let parts = |s: RunShape| SolverPart::ALL.into_iter().filter(|p| p.active(s)).map(SolverPart::id).collect::<Vec<_>>();
         assert_eq!(parts(laminar), ["time_stepping", "flow"]);
         assert_eq!(parts(hot), ["time_stepping", "flow", "turbulence", "energy"]);
@@ -774,11 +780,11 @@ mod tests {
 
     #[test]
     fn automatic_numerics_are_the_solvers_own_and_yours_lock() {
-        let steady = RunShape { transient: false, turbulence: true, heat: false };
+        let steady = RunShape { turbulence: true, ..RunShape::default() };
         let mut n = FvNumerics::default();
         assert!(n.is_auto());
         let rows = n.rows(steady);
-        assert_eq!(rows.iter().map(|r| r.value.value).collect::<Vec<_>>(), vec![2.0, 2.0, 2.0, 0.6, 1.0, 0.7, 1.0, 1.0, 0.0, 60.0, 0.01, 0.1, 1000.0, 200.0]);
+        assert_eq!(rows.iter().map(|r| r.value.value).collect::<Vec<_>>(), vec![2.0, 2.0, 2.0, 0.6, 1.0, 0.7, 1.0, 1.0, 60.0, 0.01, 0.1, 1000.0, 200.0]);
         assert_eq!(rows[0].words(), "Second order (accurate)");
         assert_eq!(rows[2].words(), "Second order (BDF2)");
         // the time discretisation counts in time only, the turbulence convection with a model
@@ -788,7 +794,15 @@ mod tests {
         assert_eq!(n.row("momentum_relaxation", RunShape { transient: true, ..steady }).unwrap().value.value, 0.9);
         // a steady run's energy relaxation is used with heat only; the robust start is steady only
         assert!(!n.row("energy_relaxation", steady).unwrap().used);
-        assert!(!n.row("start_iterations", RunShape { transient: true, ..steady }).unwrap().used);
+        // what rises where it is warm does not take the temperature all the way at once
+        let warm = RunShape { heat: true, buoyant: true, ..steady };
+        assert_eq!(n.row("energy_relaxation", warm).map(|r| (r.value.value, r.used)), Some((0.9, true)));
+        // and it limits linear upwind's slopes: the scheme of a run with a turbulence model holds its own back, and upwind has none
+        let laminar = RunShape::default();
+        assert!(n.row("start_iterations", laminar).unwrap().used && !n.row("start_iterations", steady).unwrap().used);
+        assert!(!n.row("start_iterations", RunShape { transient: true, ..laminar }).unwrap().used);
+        let first = FvNumerics { momentum_convection: Some(Order::First), ..FvNumerics::default() };
+        assert!(!first.row("start_iterations", laminar).unwrap().used);
         n.set("momentum_relaxation", Some(0.4)).unwrap();
         n.set("mesh_correction_passes", Some(2.0)).unwrap();
         let r = n.row("momentum_relaxation", steady).unwrap();

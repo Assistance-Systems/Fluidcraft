@@ -28,7 +28,7 @@ pub(super) fn boundary_edit(region: &str, name: &str, key: &str, new: Value) -> 
 /// What the drop-down says about each choice, for the hover of its row.
 pub(super) fn backflow_help(b: Backflow) -> &'static str {
     match b {
-        Backflow::Normal => "Flow that comes back in is let in, with the velocity of the cell next to the face. The plain pressure outlet.",
+        Backflow::Normal => "Flow that comes back in is let in: the plain pressure outlet. In a flow of one fluid it comes from still surroundings at the pressure above, straight in, at the speed that pressure drives.",
         Backflow::Prevent => "Faces where the flow would come in are closed: walls that it slides along until the pressure inside is higher than the outlet's. Use it when a wake or recirculation reaches the outlet (a short tunnel, a hull near the end) and the run struggles; better still, move the outlet away.",
     }
 }

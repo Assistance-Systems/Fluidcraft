@@ -174,39 +174,9 @@ pub fn build(flow: &mut Simple, setup: &Setup, phys: &Continuum, mat: &Material,
     x.start_balance(flow);
     x.initial_volume = x.volume(flow);
     flow.mixture = Some(x);
-    hydrostatic_start(flow);
+    // a layered start (a sediment bed, a suspension under clear water) begins in balance
+    flow.start_from_rest();
     Ok(())
-}
-
-/// Start the pressure from the hydrostatic balance of the starting density: the solution of
-/// ∇·(∇p − b) = 0 with the face buoyancy b_f = (r_f − 1) g·S_f, the pressure equation of a
-/// fluid at rest. A layered start (a sediment bed, a suspension under clear water) then begins
-/// in balance instead of sloshing until the pressure has found it, which would smear the
-/// layers it moves.
-pub fn hydrostatic_start(flow: &mut Simple) {
-    let Some(b) = flow.density.as_ref().and_then(|d| d.face_buoyancy(&flow.m)) else { return };
-    let m = &flow.m;
-    let ni = m.n_internal();
-    let ones = vec![1.0; m.mesh.n_faces()];
-    let mut a = crate::ops::laplacian(m, &ones, &flow.p, None);
-    // the buoyancy through the inner faces and where the pressure is given, as the pressure
-    // equation takes it
-    let faces: Vec<f64> = (0..m.mesh.n_faces()).map(|f| if f < ni || matches!(flow.p.bc_of(m, f), crate::field::Bc::Fixed) { b[f] } else { 0.0 }).collect();
-    let div = crate::ops::divergence(m, &faces);
-    for (s, d) in a.source.iter_mut().zip(&div) {
-        *s -= d;
-    }
-    if !flow.p.bcs.contains(&crate::field::Bc::Fixed) {
-        // pin the level in the first cell, as the solver does
-        a.source[0] += a.diag[0] * flow.p.cells[0];
-        a.diag[0] *= 2.0;
-    }
-    let ctl = crate::solve::Controls { tolerance: 1e-15, rel_tol: 0.0, max_iter: 20 * m.n_cells().max(50) };
-    let mut p = flow.p.cells.clone();
-    crate::solve::pcg(&a, m, &mut p, &ctl);
-    flow.p.cells = p;
-    let g = crate::grad::least_squares(&flow.m, &flow.p);
-    flow.p.update_boundary(&flow.m, Some(&g));
 }
 
 /// The mixture model's fields of `flow` (none without it).

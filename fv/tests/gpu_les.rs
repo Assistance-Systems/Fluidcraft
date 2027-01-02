@@ -10,16 +10,21 @@
 //! `WGPU_BACKEND=vulkan VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json cargo test --release -p fluidcraft-fv --features gpu --test gpu_les`.
 #![cfg(feature = "gpu")]
 
+#[path = "common/draught.rs"]
+mod draught;
+
 use fluidcraft_case::periodic::{FlowDrive, PeriodicPair};
 use fluidcraft_case::scale_resolving::{ScaleResolving, Statistics, SubgridModel};
 use fluidcraft_case::setup::{Setup, SetupEdit};
 use fluidcraft_fv::gpu::{self, GpuContext, GpuSimple, GpuSimpleOptions, Precision};
-use fluidcraft_fv::ops::TimeScheme;
-use fluidcraft_fv::simple::{Simple, StepReport};
+use fluidcraft_fv::ops::{Convection, TimeScheme};
+use fluidcraft_fv::simple::{Settings, Simple, StepReport};
 use fluidcraft_fv::solve::{self, AmgSettings, Controls, SymSolver};
 use fluidcraft_fv::solver::FvSolver;
 use fluidcraft_fv::stats::TimeStatistics;
-use fluidcraft_mesh::block::BlockMesh;
+use fluidcraft_fv::turbulence::les::Subgrid;
+use fluidcraft_fv::turbulence::{Inflow, Model, WallTreatment};
+use fluidcraft_mesh::block::{BlockMesh, CellShape};
 use fluidcraft_mesh::PatchKind;
 use serde_json::json;
 use std::sync::Arc;
@@ -261,6 +266,26 @@ fn the_smagorinsky_channel_steps_like_the_cpu() {
     for p in precisions(&ctx) {
         let make = |dt: f64| channel(n, 0.012, "les", SubgridModel::Smagorinsky, FlowDrive::PressureDrop { per_metre: 1.0 }, dt);
         compare_steps("LES Smagorinsky channel 16x24x16", &ctx, &make, p, dt, 5);
+    }
+}
+
+/// Fluid drawn in through an opening and past walls that the cells lean over: what it comes in with, and what the walls take from the
+/// slopes that carry the velocity to the faces, are the CPU's.
+#[test]
+fn a_draught_through_a_duct_of_leaning_cells_steps_like_the_cpu() {
+    let Some(ctx) = device() else { return };
+    let settings = Settings { nu: 1e-3, alpha_u: 0.8, alpha_p: 0.7, convection: Convection::Central, ..Default::default() };
+    for p in precisions(&ctx) {
+        for subgrid in [Subgrid::Wale, Subgrid::Smagorinsky] {
+            let make = |dt: f64| {
+                let mut s = draught::duct(CellShape::Tet, 0.5, settings);
+                assert!(draught::comes_in(&s) > 0.0);
+                s.enable_turbulence(Model::Les(subgrid), WallTreatment::AllYPlus, Inflow::from_intensity(1.0, 0.01, 10.0, 1e-3), &[]).unwrap();
+                s.start_transient(dt, TimeScheme::Bdf2);
+                s
+            };
+            compare_steps(&format!("draught with {subgrid:?}"), &ctx, &make, p, 0.05, 5);
+        }
     }
 }
 

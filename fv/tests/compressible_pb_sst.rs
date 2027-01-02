@@ -79,8 +79,8 @@ impl Plate {
 /// Resource's units, which here are `scale` metres) in air at 300 K, `P0` and Mach `mach`, with the length for which the Reynolds
 /// number of the free stream is 5 million per unit; the wall adiabatic, the top letting the flow through at the free-stream
 /// pressure. k-ω SST with the Resource's free stream (k = 9·10⁻⁹ a², ω = 10⁻⁶ a² / ν), the resolved sublayer. `nx` by `ny`
-/// cells, the first cell's centre at `y_plus` near x = 1. The run goes on until c_f at x = 0.97 moves by less than 1e-5 in 200
-/// iterations.
+/// cells, the first cell's centre at `y_plus` near x = 1. The run goes on, with the relaxation that the program takes in a steady run, until
+/// c_f at x = 0.97 moves by less than 1e-5 in 200 iterations.
 fn turbulent_plate(mach: f64, nx: usize, ny: usize, y_plus: f64, max_iter: usize) -> Plate {
     let (r, _, gamma, rho_ref) = constants();
     let visc = fluidcraft_case::gas::Viscosity::AIR;
@@ -97,7 +97,7 @@ fn turbulent_plate(mach: f64, nx: usize, ny: usize, y_plus: f64, max_iter: usize
         ("ahead", FlowBc::Symmetry),
         ("plate", FlowBc::Wall([0.0; 3])),
     ];
-    let settings = Settings { nu: nu_e, alpha_u: 0.9, alpha_p: 1.0, ..Default::default() };
+    let settings = Settings { nu: nu_e, alpha_u: 0.6, alpha_p: 1.0, ..Default::default() };
     let mut s = Simple::new(FvMesh::new(mesh), &bcs, settings).unwrap();
     s.set_velocity(|_| [u_e, 0.0, 0.0]);
     let far = Inflow { k: 9e-9 * a_e * a_e, omega: 1e-6 * a_e * a_e / nu_e };
@@ -223,6 +223,16 @@ fn run(mach: f64) -> (f64, f64, f64) {
     assert!(p.residuals.u[0] < 1e-4 && p.residuals.p < 1e-3, "Mach {mach} did not settle: {:?}", p.residuals);
     assert!(lo > 0.7 && hi < 1.2, "y+ of the first cell {lo} to {hi}");
     (cf / CF_TMR_SST_097 - 1.0, mean, mid / rise_expected)
+}
+
+/// At Mach 0.8 the run comes to rest, here on coarse cells. In 0.14.0 the density at the inlet followed the pressure there at once and fed the sound that
+/// went to and fro over the plate: the friction swung by 1 % for as long as the run went on.
+#[test]
+fn a_coarse_plate_at_mach_0_8_comes_to_rest() {
+    let p = turbulent_plate(0.8, 30, 40, 1.0, 2000);
+    let (cf, _, _) = report(0.8, &p);
+    assert!(p.iterations < 2000 && p.residuals.u[0] < 1e-5 && p.residuals.p < 1e-3, "it does not settle: {:?}", p.residuals);
+    assert!((cf / 0.002574 - 1.0).abs() < 0.01, "c_f at 0.97 is {cf}");
 }
 
 /// The plate at Mach 0.2 has the friction of the Resource's codes: c_f at x = 0.97 is 1.0 % below their value (the incompressible

@@ -143,8 +143,8 @@ pub struct KOmega2006 {
 impl KOmega2006 {
     /// `bcs` has one entry per patch, in patch order; `start` starts the field.
     pub fn new(m: &FvMesh, bcs: &[TurbBc], start: Inflow) -> KOmega2006 {
-        let mut k = ScalarField::uniform(m, "k", start.k, Bc::ZeroGradient);
-        let mut omega = ScalarField::uniform(m, "omega", start.omega, Bc::ZeroGradient);
+        let mut k = ScalarField::carried(m, "k", start.k, Bc::ZeroGradient);
+        let mut omega = ScalarField::carried(m, "omega", start.omega, Bc::ZeroGradient);
         let ni = m.n_internal();
         for (p, (patch, bc)) in m.mesh.patches().iter().zip(bcs).enumerate() {
             match *bc {
@@ -280,9 +280,9 @@ impl RansModel for KOmega2006 {
             }
         }
         let gk0 = grad::least_squares(m, &self.k);
-        self.k.update_boundary(m, Some(&gk0));
+        flow.carry(&mut self.k, &gk0);
         let gw0 = grad::least_squares(m, &self.omega);
-        self.omega.update_boundary(m, Some(&gw0));
+        flow.carry(&mut self.omega, &gw0);
         let gk = grad::least_squares(m, &self.k);
         let gw = grad::least_squares(m, &self.omega);
 

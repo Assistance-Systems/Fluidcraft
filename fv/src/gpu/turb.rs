@@ -308,10 +308,10 @@ impl GpuTurbulence {
     }
 
     /// [`GpuTurbulence::from_turbulence`] for a flow solver whose host update takes the boundary values of the velocity as they are
-    /// ([`GpuTwoFluid`](super::GpuTwoFluid): the two-fluid solver ends a correction with the plain boundary values, the cell's on a boundary
-    /// that holds no velocity, and the model's gradient uses them as they stand). The update then does not rebuild the boundary values of
-    /// the velocity components from their gradient (the tangential correction of the faces that are not normal to the line from the cell, which
-    /// the flow solvers of the free surface and the single phase do before the model runs), and leaves the velocity fields untouched.
+    /// ([`GpuTwoPhase`](super::GpuTwoPhase) and [`GpuTwoFluid`](super::GpuTwoFluid): both end a correction with the plain boundary values, the
+    /// cell's on a boundary that holds no velocity, and the model's gradient uses them as they stand). The update then does not rebuild the
+    /// boundary values of the velocity components from their gradient (the tangential correction of the faces that are not normal to the line
+    /// from the cell, which the flow solver of the single phase does before the model runs), and leaves the velocity fields untouched.
     pub fn from_turbulence_as_given(dev: &FvDevice, t: &Turbulence, nu: f64, time: Option<(f64, TimeScheme)>, u: &[GpuField; 3], flux: &GpuArray) -> Result<GpuTurbulence, String> {
         Self::build(dev, t, nu, time, u, flux, None, false)
     }
@@ -465,9 +465,13 @@ impl GpuTurbulence {
         {
             let plan = &mut a;
             // 1. the velocity gradients with the boundary values from them, and S²
+            if boundary_from_gradient {
+                dev.look_beside_walls(plan, [&u[0], &u[1], &u[2]], 3, &tb.grad_u[0])?;
+            }
             for i in 0..3 {
                 dev.grad_least_squares(plan, &u[i], &tb.grad_u[i])?;
                 if boundary_from_gradient {
+                    dev.take_walls_off(plan, i, &tb.grad_u[i])?;
                     dev.update_boundary(plan, &u[i], Some(&tb.grad_u[i]))?;
                     dev.grad_least_squares_again(plan, &u[i], &tb.grad_u[i])?;
                 }
@@ -554,8 +558,10 @@ impl GpuTurbulence {
             // 4. the gradients of k and ω (boundary values from the first), F1, the production
             dev.grad_least_squares(plan, &tb.k, &tb.grad_k)?;
             dev.update_boundary(plan, &tb.k, Some(&tb.grad_k))?;
+            dev.carry_in(plan, &tb.k, flux, &t.wall.patches)?;
             dev.grad_least_squares(plan, &tb.omega, &tb.grad_omega)?;
             dev.update_boundary(plan, &tb.omega, Some(&tb.grad_omega))?;
+            dev.carry_in(plan, &tb.omega, flux, &t.wall.patches)?;
             dev.grad_least_squares_again(plan, &tb.k, &tb.grad_k)?;
             dev.grad_least_squares_again(plan, &tb.omega, &tb.grad_omega)?;
             let f1_io = [(Ia, &tb.k.cells.buf), (Ib, &tb.omega.cells.buf), (Ic, &tb.y.buf), (Ie, &tb.grad_k.buf), (Ig, &tb.grad_omega.buf), (Oa, &tb.f1.buf), (Ob, &cross.buf)];
@@ -631,8 +637,10 @@ impl GpuTurbulence {
             step(plan, dev.op("k_t_nwsrc", &[Own, Nbr, Wt, Cst, Cfc], &[(Ia, &tb.y.buf), (Ib, &tb.omega.cells.buf), (Ic, &held.buf), (Oa, &nw_mean.buf)], &[], &[], n))?;
 
             // k: convection and diffusion, the plain upwind version for the linearisation, sources
+            let spare = dev.spare_slopes()?;
+            let along = dev.along_layers(plan, &tb.k, &tb.grad_k, &spare)?;
             dev.zero_matrix(plan, &tb.k_matrix);
-            dev.convection(plan, &tb.k_matrix, flux, &tb.k, scheme, Some(&tb.grad_k))?;
+            dev.convection(plan, &tb.k_matrix, flux, &tb.k, scheme, Some(along))?;
             dev.laplacian(plan, &tb.k_matrix, &gam_kf, &tb.k, Some(&tb.grad_k))?;
             dev.plain_boundary_source(plan, &plain, flux, &gam_kf, &tb.k)?;
             step(
@@ -654,8 +662,9 @@ impl GpuTurbulence {
             dev.tame_rows(plan, &tb.k_matrix, &own, &share, ROW_LIMIT)?;
 
             // ω: the same, with the held cells frozen
+            let along = dev.along_layers(plan, &tb.omega, &tb.grad_omega, &spare)?;
             dev.zero_matrix(plan, &tb.omega_matrix);
-            dev.convection(plan, &tb.omega_matrix, flux, &tb.omega, scheme, Some(&tb.grad_omega))?;
+            dev.convection(plan, &tb.omega_matrix, flux, &tb.omega, scheme, Some(along))?;
             dev.laplacian(plan, &tb.omega_matrix, &gam_wf, &tb.omega, Some(&tb.grad_omega))?;
             dev.plain_boundary_source(plan, &plain, flux, &gam_wf, &tb.omega)?;
             step(

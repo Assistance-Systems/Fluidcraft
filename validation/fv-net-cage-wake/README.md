@@ -36,7 +36,7 @@ Still to be built as a runnable case:
 ## Results
 None yet against references. The quick tier runs a cage of Sn 0.23 (3 mm twine, 25 mm bar),
 radius 0.45 m and depth 0.9 m in a slip box of 0.15 m cells, a viscous fluid at 1 m/s: drag
-338 N, speed inside 89.5 % of the inflow, the net layer three cells thick.
+340 N, speed inside 89.1 % of the inflow, the net layer three cells thick.
 
 ## Tolerances
 To be set with the reference data.

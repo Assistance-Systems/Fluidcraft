@@ -28,11 +28,11 @@
 //! hydrostatic pressure of the reference state. Valid while β ΔT ≪ 1 (about 0.1 or below).
 
 use crate::field::{Bc, ScalarField};
-use crate::ops;
+use crate::ops::{self, Convection};
 use crate::simple::Simple;
 use crate::solve;
 use crate::turbulence::TurbBc;
-use crate::{grad, V3};
+use crate::{grad, FvMesh, V3};
 use fluidcraft_mesh::geom::{dot, norm};
 use std::sync::Arc;
 
@@ -173,8 +173,8 @@ pub struct Transported {
     pub(crate) robin: Vec<Option<(f64, f64)>>,
     /// Initial residual of the last solve.
     pub residual: f64,
-    /// The value that flows back in through each patch's faces where the flow turns inwards
-    /// (None: zero gradient, what is in the cell), by patch ([`Simple::set_scalar_backflow`]).
+    /// What the scalar is in the fluid that comes in, by boundary face, where it is given: at the inlets, and at the openings
+    /// that fluid may leave through as well ([`Simple::set_scalar_backflow`]). None: what comes in is like what is in the cell.
     pub backflow: Vec<Option<f64>>,
     /// A source per unit volume and time in every cell (kinematic, like the spec's), set from
     /// outside between iterations (a gas release that starts and stops); None: no such source.
@@ -270,6 +270,105 @@ pub fn kader_t_plus(y_plus: f64, pr: f64) -> f64 {
     pr * y_plus * (-gamma).exp() + (2.12 * (1.0 + y_plus).ln() + beta) * (-1.0 / gamma.max(1e-300)).exp()
 }
 
+impl Transported {
+    /// The same scalar with one unit in every cell and nothing given at the boundary: what a unit more in every cell
+    /// changes, the equation being linear.
+    pub(crate) fn of_one(&self) -> Transported {
+        let mut one = self.clone();
+        one.field.cells.fill(1.0);
+        one.field.boundary.fill(0.0);
+        for bc in one.field.bcs.iter_mut() {
+            if let Bc::Gradient(g) = bc {
+                *g = 0.0;
+            }
+        }
+        one.flux_in.iter_mut().flatten().for_each(|q| *q = 0.0);
+        one.flux_at = None;
+        one.robin.iter_mut().flatten().for_each(|(_, ambient)| *ambient = 0.0);
+        one.backflow.iter_mut().flatten().for_each(|v| *v = 0.0);
+        one
+    }
+}
+
+/// The normal distance from the owner's centre to boundary face `f`, and the value of `s` as far from the face as the centre
+/// is but straight behind it, with the cells' gradients `g`.
+fn behind(m: &FvMesh, s: &Transported, g: &[V3], f: usize) -> (f64, f64) {
+    let (c, sf) = (m.mesh.owner()[f], m.mesh.face_areas()[f]);
+    let a = norm(sf);
+    let n = [sf[0] / a, sf[1] / a, sf[2] / a];
+    let dn = dot(m.delta[f], n);
+    let tang = [0, 1, 2].map(|j| m.delta[f][j] - dn * n[j]);
+    (dn, s.field.cells[c] + dot(g[c], tang))
+}
+
+/// Bring the boundary values of `s` up to date: extrapolated on zero-gradient patches, and T_P + q d_n / D_w on given-flux
+/// patches (D_w from `dw`, by boundary face).
+///
+/// A value given at an opening is that of what comes in there; what leaves takes its own along. Where nothing is given, what
+/// comes in is like the fluid in the cell behind the face ([`ScalarField::update_carried`]). `flux` carries the scalar.
+pub(crate) fn set_boundary(m: &FvMesh, kinds: &[TurbBc], s: &mut Transported, flux: &[f64], dw: &[f64]) {
+    let g = grad::least_squares(m, &s.field);
+    let ni = m.n_internal();
+    for (k, patch) in m.mesh.patches().iter().enumerate() {
+        if s.field.bcs[k] != Bc::Fixed || !matches!(kinds[k], TurbBc::Inlet(_)) {
+            continue;
+        }
+        // (an inlet whose speed turns lets the fluid out for a while)
+        for f in patch.faces() {
+            let (b, leaves) = (f - ni, flux[f] > 0.0);
+            if leaves && s.field.shut.is_empty() {
+                s.field.shut = vec![false; s.field.boundary.len()];
+            }
+            if let Some(shut) = s.field.shut.get_mut(b) {
+                *shut = leaves;
+            }
+            if let Some(given) = s.backflow[b].filter(|_| !leaves) {
+                s.field.boundary[b] = given;
+            }
+        }
+    }
+    s.field.update_carried(m, &g, flux, |f| kinds[m.face_patch[f - ni]] == TurbBc::Wall);
+    for (b, given) in s.backflow.iter().enumerate() {
+        if let Some(v) = given.filter(|_| flux[ni + b] < 0.0 && *s.field.bc_of(m, ni + b) == Bc::ZeroGradient) {
+            s.field.boundary[b] = v;
+        }
+    }
+    for (k, patch) in m.mesh.patches().iter().enumerate() {
+        let robin = s.robin[k];
+        let Some(q) = s.flux_in[k].or(robin.map(|_| 0.0)) else { continue };
+        for f in patch.faces() {
+            let q = q + s.flux_at.as_ref().map_or(0.0, |at| at[f - ni]);
+            let (dn, tp) = behind(m, s, &g, f);
+            let dw = dw[f - ni];
+            // convection: the flux through the wall layer and the outside in series
+            let q = match robin {
+                Some((h, amb)) => (amb - tp) / (dn / dw + 1.0 / h),
+                None => q,
+            };
+            s.field.boundary[f - ni] = tp + q * dn / dw;
+        }
+    }
+}
+
+/// The flux of `s` into the fluid through boundary face `f` per unit area, as its equation has it: `g` are the cells'
+/// gradients, `dw` the diffusivity at the face.
+pub(crate) fn boundary_flux(m: &FvMesh, s: &Transported, g: &[V3], f: usize, dw: f64) -> f64 {
+    let b = f - m.n_internal();
+    let k = m.face_patch[b];
+    if let Some(q) = s.flux_in[k] {
+        return q + s.flux_at.as_ref().map_or(0.0, |at| at[b]);
+    }
+    // a zero-gradient boundary lets nothing through by definition
+    if s.robin[k].is_none() && matches!(s.field.bcs[k], Bc::ZeroGradient | Bc::Empty) {
+        return 0.0;
+    }
+    let (dn, tp) = behind(m, s, g, f);
+    match s.robin[k] {
+        Some((h, amb)) => (amb - tp) / (dn / dw.max(1e-300) + 1.0 / h),
+        None => dw * (s.field.boundary[b] - tp) / dn,
+    }
+}
+
 impl Simple {
     /// Add a transported scalar; returns its index. Every patch condition must name a patch of
     /// the mesh.
@@ -291,6 +390,7 @@ impl Simple {
         let mut flux_in = vec![None; m.mesh.patches().len()];
         let mut flux_at: Option<Vec<f64>> = None;
         let mut robin = vec![None; m.mesh.patches().len()];
+        let mut backflow = vec![None; m.mesh.n_faces() - ni];
         for (k, patch) in m.mesh.patches().iter().enumerate() {
             if field.bcs[k] == Bc::Empty {
                 continue;
@@ -301,19 +401,22 @@ impl Simple {
                 None if matches!(self.kinds[k], TurbBc::Inlet(_)) => ScalarBc::Value(spec.initial),
                 None => ScalarBc::ZeroGradient,
             };
+            // what is given at an opening is that of the fluid that comes in there ([`set_boundary`])
+            let opening = self.goes_both_ways(k);
+            let mut give = |at: &dyn Fn(V3) -> f64| {
+                field.bcs[k] = if opening { Bc::ZeroGradient } else { Bc::Fixed };
+                let inflow = opening || matches!(self.kinds[k], TurbBc::Inlet(_));
+                for f in patch.faces() {
+                    let v = at(m.mesh.face_centres()[f]);
+                    field.boundary[f - ni] = v;
+                    if inflow {
+                        backflow[f - ni] = Some(v);
+                    }
+                }
+            };
             match bc {
-                ScalarBc::Value(v) => {
-                    field.bcs[k] = Bc::Fixed;
-                    for f in patch.faces() {
-                        field.boundary[f - ni] = v;
-                    }
-                }
-                ScalarBc::Profile(g) => {
-                    field.bcs[k] = Bc::Fixed;
-                    for f in patch.faces() {
-                        field.boundary[f - ni] = g(m.mesh.face_centres()[f]);
-                    }
-                }
+                ScalarBc::Value(v) => give(&|_| v),
+                ScalarBc::Profile(g) => give(&*g),
                 ScalarBc::Flux(q) => {
                     field.bcs[k] = Bc::Gradient(q);
                     flux_in[k] = Some(q);
@@ -339,7 +442,6 @@ impl Simple {
                 ScalarBc::ZeroGradient => field.bcs[k] = Bc::ZeroGradient,
             }
         }
-        let backflow = vec![None; m.mesh.patches().len()];
         self.scalars.push(Transported {
             spec,
             field,
@@ -396,10 +498,27 @@ impl Simple {
     /// flow turns inwards (an outlet's backflow: fresh air, not what left), keeping zero gradient
     /// where it leaves.
     pub fn set_scalar_backflow(&mut self, i: usize, patch: &str, value: f64) -> Result<(), String> {
-        let k = self.m.mesh.patches().iter().position(|p| p.name == patch).ok_or_else(|| format!("no patch {patch}"))?;
+        let faces = self.m.mesh.patch(patch).ok_or_else(|| format!("no patch {patch}"))?.faces();
+        let ni = self.m.n_internal();
         let s = self.scalars.get_mut(i).ok_or_else(|| format!("no scalar {i}"))?;
-        s.backflow[k] = Some(value);
+        s.backflow[faces.start - ni..faces.end - ni].fill(Some(value));
         Ok(())
+    }
+
+    /// Give scalar `i` the value `v` on face `f` from now on: a wall's own, an opening's for the fluid that comes in there.
+    pub(crate) fn give_scalar(&mut self, i: usize, f: usize, v: f64) {
+        let b = f - self.m.n_internal();
+        let leaves = self.flux[f] > 0.0;
+        let s = &mut self.scalars[i];
+        match &mut s.backflow[b] {
+            Some(given) => {
+                *given = v;
+                if !leaves {
+                    s.field.boundary[b] = v;
+                }
+            }
+            None => s.field.boundary[b] = v,
+        }
     }
 
     /// Switch on Boussinesq buoyancy.
@@ -410,6 +529,7 @@ impl Simple {
             }
         }
         self.buoyancy = Some(b);
+        self.scalar_relax = self.scalar_relax.min(crate::simple::BUOYANT_RELAX);
         Ok(())
     }
 
@@ -600,50 +720,25 @@ impl Simple {
         }
     }
 
-    /// Bring the boundary values of scalar `i` up to date: extrapolated on zero-gradient
-    /// patches, and T_P + q d_n / D_w on given-flux patches (D_w from the wall law on walls).
-    fn update_scalar_boundary(&mut self, i: usize) {
-        let g = grad::least_squares(&self.m, &self.scalars[i].field);
-        let m = &self.m;
-        let ni = m.n_internal();
-        let sf = m.mesh.face_areas();
-        let own = m.mesh.owner();
-        // (face, given flux, wall diffusivity, convection (h, ambient))
-        type Given = (usize, f64, f64, Option<(f64, f64)>);
-        let mut given: Vec<Given> = Vec::new();
-        for (k, patch) in m.mesh.patches().iter().enumerate() {
-            let robin = self.scalars[i].robin[k];
-            let Some(q) = self.scalars[i].flux_in[k].or(robin.map(|_| 0.0)) else { continue };
+    /// The diffusivity of the flux through every boundary face of the patches that `which` picks by their number, as the
+    /// equation of scalar `i` has it (nothing on the others).
+    pub(crate) fn wall_diffusivities(&self, i: usize, which: impl Fn(usize) -> bool) -> Vec<f64> {
+        let ni = self.m.n_internal();
+        let mut dw = vec![0.0; self.m.mesh.n_faces() - ni];
+        for (_, patch) in self.m.mesh.patches().iter().enumerate().filter(|(k, _)| which(*k)) {
             for f in patch.faces() {
-                let q = q + self.scalars[i].flux_at.as_ref().map_or(0.0, |at| at[f - ni]);
-                let dw = self.phase_change_wall(i, f, self.boundary_diffusivity(i, f));
-                given.push((f, q, dw.max(1e-300), robin));
+                dw[f - ni] = self.phase_change_wall(i, f, self.boundary_diffusivity(i, f)).max(1e-300);
             }
         }
-        let s = &mut self.scalars[i];
-        s.field.update_boundary(m, Some(&g));
-        for (k, patch) in m.mesh.patches().iter().enumerate() {
-            let Some(v) = s.backflow[k] else { continue };
-            for f in patch.faces() {
-                if self.flux[f] < 0.0 {
-                    s.field.boundary[f - ni] = v;
-                }
-            }
-        }
-        for (f, q, dw, robin) in given {
-            let c = own[f];
-            let a = norm(sf[f]);
-            let n = [sf[f][0] / a, sf[f][1] / a, sf[f][2] / a];
-            let dn = dot(m.delta[f], n);
-            let tang = [0, 1, 2].map(|j| m.delta[f][j] - dn * n[j]);
-            let tp = s.field.cells[c] + dot(g[c], tang);
-            // convection: the flux through the wall layer and the outside in series
-            let q = match robin {
-                Some((h, amb)) => (amb - tp) / (dn / dw + 1.0 / h),
-                None => q,
-            };
-            s.field.boundary[f - ni] = tp + q * dn / dw;
-        }
+        dw
+    }
+
+    /// Bring the boundary values of scalar `i`, which `flux` carries, up to date ([`set_boundary`]), with the diffusivities of
+    /// the wall law on the walls.
+    fn update_scalar_boundary(&mut self, i: usize, flux: &[f64]) {
+        let s = &self.scalars[i];
+        let dw = self.wall_diffusivities(i, |k| s.flux_in[k].is_some() || s.robin[k].is_some());
+        set_boundary(&self.m, &self.kinds, &mut self.scalars[i], flux, &dw);
     }
 
     /// Solve every scalar once with the current fluxes (one outer iteration's share); `alpha`
@@ -651,18 +746,25 @@ impl Simple {
     pub(crate) fn solve_scalars(&mut self, flux: &[f64], alpha: f64) -> f64 {
         let mut worst: f64 = 0.0;
         self.update_radiation();
+        // the parts of the mesh whose level the relaxation would keep back, or that have none (see `simple::steady`)
+        let shut = if self.transient.is_none() { self.closed_parts() } else { None };
+        let closed = shut.clone().filter(|_| alpha < 1.0 && self.constraint.is_none());
         for i in 0..self.scalars.len() {
             if self.scalars[i].solved_elsewhere {
                 continue;
             }
-            self.update_scalar_boundary(i);
+            self.update_scalar_boundary(i, flux);
+            // The slopes in the cells are those towards the wall. A wall that exchanges heat with its surroundings has
+            // their temperature in the matrix only, behind the conductance of both: taken for the wall's own, it
+            // tilted the slopes along slanted cells by all that lies between the two.
+            let g = grad::least_squares(&self.m, &self.scalars[i].field);
+            let gl = grad::for_convection(&self.m, &self.scalars[i].field, &g, Convection::LimitedLinear);
+            let walls = self.scalars[i].robin.iter().any(|r| r.is_some()).then(|| self.scalars[i].field.boundary.clone());
             self.convection_faces_to_ambient(i);
             let gamma = self.scalar_face_diffusivity(i);
             let m = &self.m;
             let vol = m.mesh.cell_volumes();
             let s = &self.scalars[i];
-            let g = grad::least_squares(m, &s.field);
-            let gl = grad::cell_limited(m, &s.field, &g);
             let mut a = ops::transport_bounded(m, flux, &gamma, &s.field, &g, &gl, self.transient.is_none());
             let scheme = |t: &crate::simple::Transient| if s.first_order_time { ops::TimeScheme::Euler } else { t.scheme };
             if let Some(t) = &self.transient {
@@ -679,17 +781,22 @@ impl Simple {
                     None => a.add(&ops::ddt(m, &s.field, t.dt, scheme(t), 1.0)),
                 }
             }
+            // What the mass balance of every cell leaves open is taken out: what flows in and out at the cell's own temperature neither heats nor cools it.
+            let mut open = vec![];
             if let Some(vd) = &self.density {
                 // the density in the time term, and the continuity error taken out; the released
                 // gas brings no heat of its own (it comes in at the cell's temperature)
                 let time = self.transient.as_ref().map(|t| (t.dt, scheme(t)));
-                let cont = vd.continuity_error(m, flux, time, s.spec.kind != ScalarKind::Temperature);
-                vd.add_terms(m, &mut a, &s.field, time, &cont);
-            } else if m.poor && self.transient.is_none() {
-                // the same for a constant density: in the thinnest cells of a poor mesh the pressure solve
-                // leaves about as much as flows through them, which took their air far below the coldest
-                a.diag.iter_mut().zip(ops::divergence(m, flux)).for_each(|(d, open)| *d -= open);
+                open = vd.continuity_error(m, flux, time, s.spec.kind != ScalarKind::Temperature);
+                vd.add_terms(m, &mut a, &s.field, time, &open);
+            } else if self.transient.is_none() {
+                // The same for a constant density. What the pressure solve leaves of the balance of a cell is little, but it is
+                // times the temperature, 300 K, and in a closed room it is as much as its heater gives. In the thinnest cells
+                // of a poor mesh it is about as much as flows through them, which took their air far below the coldest.
+                open = ops::divergence(m, flux);
+                a.diag.iter_mut().zip(&open).for_each(|(d, open)| *d -= open);
             }
+            let mut bare = shut.as_ref().map(|_| (a.diag.clone(), a.source.clone()));
             if let Some(src) = &s.spec.source {
                 let cc = m.mesh.cell_centres();
                 for c in 0..m.n_cells() {
@@ -700,7 +807,12 @@ impl Simple {
             if let Some(at) = &s.flux_at {
                 let (ni, own, sf) = (m.n_internal(), m.mesh.owner(), m.mesh.face_areas());
                 for (b, q) in at.iter().enumerate().filter(|(_, q)| **q != 0.0) {
-                    a.source[own[ni + b]] += q * norm(sf[ni + b]);
+                    let (c, brings) = (own[ni + b], q * norm(sf[ni + b]));
+                    a.source[c] += brings;
+                    if let Some((_, source)) = &mut bare {
+                        // (what comes through a wall is no source of the cell)
+                        source[c] += brings;
+                    }
                 }
             }
             for cs in s.cell_source.iter().chain(&s.zone_source) {
@@ -719,9 +831,24 @@ impl Simple {
                     a.diag[c] -= ls.implicit[c].min(0.0) * v;
                 }
             }
+            // what each cell is given, and what it takes of its value, besides what it exchanges
+            let of_its_own = bare.map(|(mut takes, mut given)| {
+                takes.iter_mut().zip(&a.diag).for_each(|(t, d)| *t = d - *t);
+                given.iter_mut().zip(&a.source).for_each(|(g, s)| *g = s - *g);
+                (given, takes)
+            });
             if self.transient.is_none() {
-                a.relax(m, &s.field.cells, alpha);
+                // While a run looks for its balance more can go out of a cell than comes in. Then all that ties it to anything may be the heat that it
+                // conducts, and one iteration takes it anywhere: it goes no further than what flows out would let it.
+                if let (Some(shut), Some((_, takes))) = (&shut, &of_its_own) {
+                    crate::simple::hold_levels(m, &a, &s.field, shut, takes, &mut open);
+                }
+                a.relax_held(m, &s.field.cells, alpha, Some(&open));
             }
+            if let Some(walls) = walls {
+                self.scalars[i].field.boundary = walls;
+            }
+            let (m, s) = (&self.m, &self.scalars[i]);
             let mut x = s.field.cells.clone();
             if let Some(k) = &self.constraint {
                 a.freeze(m, k.frozen(), &x);
@@ -732,6 +859,11 @@ impl Simple {
                 Some(p) => p.solve(&a, m, &s.field, self.transient.as_ref(), &mut x, &ctl),
                 None => solve::bicgstab(&a, m, &mut x, &ctl),
             };
+            // (melting goes by its latent heat)
+            let level = closed.as_ref().filter(|_| self.phase_change.as_deref().is_none_or(|p| p.scalar != i));
+            if let (Some(closed), Some((given, takes))) = (level, &of_its_own) {
+                self.level_closed_parts(i, closed, &mut x, given, takes);
+            }
             let s = &mut self.scalars[i];
             if let Some((lo, hi)) = s.spec.bounds {
                 x.iter_mut().for_each(|v| *v = v.max(lo).min(hi));
@@ -739,7 +871,7 @@ impl Simple {
             s.field.cells = x;
             s.residual = info.initial_residual;
             worst = worst.max(info.initial_residual);
-            self.update_scalar_boundary(i);
+            self.update_scalar_boundary(i, flux);
         }
         worst
     }
@@ -749,10 +881,7 @@ impl Simple {
     /// temperature. As (face, flux), positive when the wall heats (or feeds) the fluid.
     pub fn scalar_wall_flux(&self, i: usize, patches: &[&str]) -> Vec<(usize, f64)> {
         let m = &self.m;
-        let ni = m.n_internal();
         let s = &self.scalars[i];
-        let own = m.mesh.owner();
-        let sf = m.mesh.face_areas();
         let g = grad::least_squares(m, &s.field);
         let mut out = Vec::new();
         for (k, patch) in m.mesh.patches().iter().enumerate() {
@@ -760,34 +889,8 @@ impl Simple {
                 continue;
             }
             for f in patch.faces() {
-                if let Some(q) = s.flux_in[k] {
-                    out.push((f, q + s.flux_at.as_ref().map_or(0.0, |at| at[f - ni])));
-                    continue;
-                }
-                if let Some((h, amb)) = s.robin[k] {
-                    let dn = self.face_normal_distance(f);
-                    let dw = self.boundary_diffusivity(i, f);
-                    let c = own[f];
-                    let a = norm(sf[f]);
-                    let n = [sf[f][0] / a, sf[f][1] / a, sf[f][2] / a];
-                    let tang = [0, 1, 2].map(|j| m.delta[f][j] - dn * n[j]);
-                    let tp = s.field.cells[c] + dot(g[c], tang);
-                    out.push((f, (amb - tp) / (dn / dw.max(1e-300) + 1.0 / h)));
-                    continue;
-                }
-                // a zero-gradient boundary lets nothing through by definition
-                if s.field.bcs[k] == Bc::ZeroGradient {
-                    out.push((f, 0.0));
-                    continue;
-                }
-                let dw = self.phase_change_wall(i, f, self.boundary_diffusivity(i, f));
-                let c = own[f];
-                let a = norm(sf[f]);
-                let n = [sf[f][0] / a, sf[f][1] / a, sf[f][2] / a];
-                let dn = dot(m.delta[f], n);
-                let tang = [0, 1, 2].map(|j| m.delta[f][j] - dn * n[j]);
-                let tp = s.field.cells[c] + dot(g[c], tang);
-                out.push((f, dw * (s.field.boundary[f - ni] - tp) / dn));
+                let own = if s.robin[k].is_some() { self.boundary_diffusivity(i, f) } else { self.phase_change_wall(i, f, self.boundary_diffusivity(i, f)) };
+                out.push((f, boundary_flux(m, s, &g, f, own)));
             }
         }
         out
@@ -833,15 +936,17 @@ mod tests {
 
     /// Convection to the surroundings and thin walls on a slab of fluid at rest between a
     /// wall held at `HOT` and a wall with a series resistance outside: in one dimension the heat
-    /// flux is exactly ΔT / (L/k + 1/h + t/k_wall), and the wall temperature follows.
+    /// flux is exactly ΔT / (L/k + 1/h + t/k_wall), and the wall temperature follows, on cells of
+    /// every shape.
     mod series_resistance {
         use crate::scalar::{ScalarBc, ScalarSpec};
         use crate::simple::{FlowBc, Settings, Simple};
         use crate::FvMesh;
         use fluidcraft_case::setup::{ThermalBc, ThinWall};
-        use fluidcraft_mesh::block::BlockMesh;
+        use fluidcraft_mesh::block::{BlockMesh, CellShape};
         use fluidcraft_mesh::PatchKind;
 
+        const SHAPES: [CellShape; 4] = [CellShape::Hex, CellShape::Prism, CellShape::Tet, CellShape::Poly];
         const RHO_CP: f64 = 1000.0;
         const ALPHA: f64 = 1e-3; // k = 1 W/(m·K)
         const L: f64 = 0.1;
@@ -849,10 +954,10 @@ mod tests {
         const AMBIENT: f64 = 290.0;
         const AREA: f64 = 0.06 * 0.04;
 
-        /// The slab with `cold` as the condition on its X-max wall; returns the heat into the
+        /// The slab of cells of `shape` with `cold` as the condition on its X-max wall; returns the heat into the
         /// fluid through it (W/m²) and the temperature of that wall.
-        fn solve(cold: ScalarBc) -> (f64, f64) {
-            let mut b = BlockMesh::new([20, 2, 2], [0.0; 3], [L, 0.06, 0.04]).side(0, "hot", PatchKind::Wall).side(1, "cold", PatchKind::Wall);
+        fn solve(shape: CellShape, cold: ScalarBc) -> (f64, f64) {
+            let mut b = BlockMesh::new([20, 2, 2], [0.0; 3], [L, 0.06, 0.04]).shape(shape).side(0, "hot", PatchKind::Wall).side(1, "cold", PatchKind::Wall);
             for k in 2..6 {
                 b = b.side(k, "sides", PatchKind::Wall);
             }
@@ -866,8 +971,9 @@ mod tests {
             let sf = f.m.mesh.face_areas();
             let q: Vec<(usize, f64)> = f.scalar_wall_flux(0, &["cold"]);
             let heat: f64 = q.iter().map(|(fc, q)| RHO_CP * q * fluidcraft_mesh::geom::norm(sf[*fc])).sum();
-            let tw = f.scalars[0].field.boundary[q[0].0 - ni];
-            (heat / AREA, tw)
+            let tw: Vec<f64> = q.iter().map(|(fc, _)| f.scalars[0].field.boundary[fc - ni]).collect();
+            assert!(tw.iter().all(|t| (t - tw[0]).abs() < 1e-5), "{shape:?}: the wall is {tw:?} K");
+            (heat / AREA, tw[0])
         }
 
         fn kinematic(t: ThermalBc, thin: Option<ThinWall>) -> ScalarBc {
@@ -875,39 +981,46 @@ mod tests {
             ScalarBc::Convection { h: h / RHO_CP, ambient }
         }
 
-        fn close(a: f64, b: f64) {
-            assert!((a / b - 1.0).abs() < 0.02, "{a} against {b}");
+        fn close(shape: CellShape, a: f64, b: f64) {
+            assert!((a / b - 1.0).abs() < 1e-6, "{shape:?}: {a} against {b}");
         }
 
+        /// Up to 0.14.0 the wall lost 7 % too much by these prisms and 2 % by the tetrahedra.
         #[test]
         fn convection_gives_the_series_value() {
             let h = 10.0;
-            let (q, tw) = solve(kinematic(ThermalBc::Convection { htc: h, ambient: AMBIENT }, None));
-            // the heat flows from the hot wall through L of fluid to the cold wall and out to the
-            // surroundings: into the fluid through the cold wall it is negative
-            let expect = -(HOT - AMBIENT) / (L / 1.0 + 1.0 / h);
-            close(q, expect);
-            close(tw - AMBIENT, -expect / h);
+            for shape in SHAPES {
+                let (q, tw) = solve(shape, kinematic(ThermalBc::Convection { htc: h, ambient: AMBIENT }, None));
+                // the heat flows from the hot wall through L of fluid to the cold wall and out to the
+                // surroundings: into the fluid through the cold wall it is negative
+                let expect = -(HOT - AMBIENT) / (L / 1.0 + 1.0 / h);
+                close(shape, q, expect);
+                close(shape, tw - AMBIENT, -expect / h);
+            }
         }
 
         #[test]
         fn a_thin_wall_adds_its_resistance() {
             let h = 10.0;
             let thin = ThinWall { thickness: 0.02, conductivity: 0.2 }; // t/k = 0.1 m²K/W
-            let (q, _) = solve(kinematic(ThermalBc::Convection { htc: h, ambient: AMBIENT }, Some(thin)));
-            close(q, -(HOT - AMBIENT) / (L + 1.0 / h + 0.1));
-            // a temperature behind a thin wall: only the layer is left outside the fluid
-            let (q, tw) = solve(kinematic(ThermalBc::Temperature { value: AMBIENT }, Some(thin)));
-            let expect = -(HOT - AMBIENT) / (L + 0.1);
-            close(q, expect);
-            close(tw - AMBIENT, -expect * 0.1);
+            for shape in SHAPES {
+                let (q, _) = solve(shape, kinematic(ThermalBc::Convection { htc: h, ambient: AMBIENT }, Some(thin)));
+                close(shape, q, -(HOT - AMBIENT) / (L + 1.0 / h + 0.1));
+                // a temperature behind a thin wall: only the layer is left outside the fluid
+                let (q, tw) = solve(shape, kinematic(ThermalBc::Temperature { value: AMBIENT }, Some(thin)));
+                let expect = -(HOT - AMBIENT) / (L + 0.1);
+                close(shape, q, expect);
+                close(shape, tw - AMBIENT, -expect * 0.1);
+            }
         }
 
         #[test]
         fn a_stiff_convection_is_the_fixed_temperature() {
-            let (q, tw) = solve(kinematic(ThermalBc::Convection { htc: 1e7, ambient: AMBIENT }, None));
-            close(q, -(HOT - AMBIENT) / L);
-            assert!((tw - AMBIENT).abs() < 0.01, "{tw}");
+            for shape in SHAPES {
+                let (q, tw) = solve(shape, kinematic(ThermalBc::Convection { htc: 1e7, ambient: AMBIENT }, None));
+                assert!((q / (-(HOT - AMBIENT) / L) - 1.0).abs() < 2e-6, "{shape:?}: {q} W/m²");
+                assert!((tw - AMBIENT).abs() < 0.01, "{shape:?}: {tw} K");
+            }
         }
     }
 

@@ -31,44 +31,45 @@ same figure has wind tunnels with −0.22 to −0.36 on the back, and later full
   country has a roughness length of 30 mm.
 
 ## Results
-The code of the version after 0.14.0, run on 26 December 2026 with k-ω SST, on four cores. The coarse run has 44 084 cells (0.3 m on the cube) and
-comes to rest after 348 iterations, in under a minute. The Standard run has 637 871 cells (75 mm), comes to rest after 571 and
-takes 21 minutes.
+The code of the version after 0.14.0, run on 1 January 2027 with k-ω SST, on four cores. The coarse run has 44 084 cells (0.3 m
+on the cube) and comes to rest after 293 iterations, in under a minute. The Standard run has 637 871 cells (75 mm), comes to
+rest after 470 and takes 20 minutes.
 
 | Mean pressure coefficient | Measured | Coarse cells | Difference | Standard | Difference |
 |---|---|---|---|---|---|
-| Front | 0.705 | 0.759 | +0.054 | 0.761 | +0.056 |
-| Roof | −0.797 | −0.468 | +0.329 | −0.472 | +0.325 |
-| Back | −0.374 | −0.253 | +0.121 | −0.247 | +0.127 |
+| Front | 0.705 | 0.759 | +0.054 | 0.780 | +0.075 |
+| Roof | −0.797 | −0.515 | +0.282 | −0.502 | +0.295 |
+| Back | −0.374 | −0.243 | +0.131 | −0.236 | +0.138 |
 
 ![Pressures, computed and measured](../../results/bodies-in-the-wind/silsoe.png)
 
 | Model | Cells | Front | Roof | Back |
 |---|---|---|---|---|
-| k-ω SST | coarse | 0.759 | −0.468 | −0.253 |
-| | Standard | 0.761 | −0.472 | −0.247 |
+| k-ω SST | coarse | 0.759 | −0.515 | −0.243 |
+| | Standard | 0.780 | −0.502 | −0.236 |
 | RNG k-ε | coarse | 0.764 | −0.463 | −0.223 |
 | | Standard | 0.752 | −0.520 | −0.211 |
 | Realizable k-ε | coarse | 0.774 | −0.400 | −0.209 |
 | | Standard | 0.740 | −0.401 | −0.185 |
 | Measured | | 0.705 | −0.797 | −0.374 |
 
-The front comes out 8 % too high. The suction is too weak over the roof (by 41 %) and behind the building (by 34 %), and finer
+The front comes out 11 % too high. The suction is too weak over the roof and behind the building, by 37 % both, and finer
 cells do not mend it. In the wind the suction is strongest just behind the front edge of the roof, −1.2, and falls to −0.36 at the
-back edge. Here it goes from −0.56 to −0.38, probably because the flow that lets go of the front edge comes back to the roof too
+back edge. Here it goes from −0.63 to −0.36, probably because the flow that lets go of the front edge comes back to the roof too
 late; the case does not check that.
 
-None of the three turbulence models gets the roof right. RNG k-ε has the shape of the measured curve, −0.79 near the front edge
+The rows of RNG and realizable k-ε are of 26 December 2026, before the corrections at sharp edges, which gave k-ω SST 6 % more
+suction on the roof. None of the three turbulence models gets the roof right. RNG k-ε has the shape of the measured curve, −0.79 near the front edge
 and −0.28 at the back, but the suction over the whole roof is still 35 % too weak on the Standard mesh and 42 % on the coarse one.
 Realizable k-ε is 50 % too weak on both. Behind the building both are further off than k-ω SST.
 
 ## Tolerances
 ±0.1 on the front, ±0.4 over the roof and ±0.2 on the back, on both meshes. That is what the model gives, with room for a small
-change, and not what a designer needs. The case is *partial* because the roof misses by 41 %. On the back the computed −0.25 is
+change, and not what a designer needs. The case is *partial* because the roof misses by 37 %. On the back the computed −0.24 is
 off the field's −0.374 but inside the wind tunnels' range, −0.22 to −0.36.
 
 ## Known limitations
-* Do not take the suction on a roof from this set-up for a design load: it is 41 % too weak with k-ω SST and 35 % with RNG k-ε.
+* Do not take the suction on a roof from this set-up for a design load: it is 37 % too weak with k-ω SST, and about as much with RNG k-ε.
 * The means only. The peaks of the pressure in gusts, which size the cladding, need a run in time.
 * One direction of the wind, square on to a side.
 * The wind's turbulence at the inlet is the profile's own. The field had longer and slower gusts, which a steady run does not

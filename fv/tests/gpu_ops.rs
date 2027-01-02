@@ -61,12 +61,27 @@ fn mesh(n: [usize; 3], grading: [f64; 3], shape: CellShape, distort: f64) -> FvM
     FvMesh::new(BlockMesh::new(n, [0.0; 3], [1.0, 1.0, 1.0]).grading(grading).shape(shape).distort(distort).build().unwrap())
 }
 
+/// Thin layers of cells of `shape` that lie over a hill, each 1.4 times as thick as the one under it.
+fn hill(shape: CellShape) -> FvMesh {
+    let mut mesh = BlockMesh::new([8, 7, 6], [0.0; 3], [1.0, 1.0, 1.0]).shape(shape).build().unwrap();
+    let points = mesh.points().iter().map(|&[x, y, z]| {
+        let layer = 4e-3 * (1.4f64.powf(6.0 * z) - 1.0) / 0.4;
+        [x, y, 0.15 * (std::f64::consts::PI * x).sin() * (0.5 + y).sin() + layer]
+    });
+    let points = points.collect();
+    mesh.set_points(points);
+    FvMesh::new(mesh)
+}
+
 /// The meshes of the tests: uniform, graded and skewed hexahedra, tetrahedra, polyhedra, a 2D mesh
-/// with empty front and back, and the skewed mesh declared poor (so that the limited
-/// non-orthogonal correction and the limited gradient are exercised).
+/// with empty front and back, the skewed mesh declared poor (so that the limited
+/// non-orthogonal correction and the limited gradient are exercised), and thin layers that bend, which convection has slopes and
+/// ways of its own for: boxes and prisms, and the prisms declared poor.
 fn meshes() -> Vec<(&'static str, FvMesh)> {
     let mut poor = mesh([8, 7, 6], [3.0, 1.0, 0.5], CellShape::Hex, 0.3);
     poor.poor = true;
+    let mut poor_layers = hill(CellShape::Prism);
+    poor_layers.poor = true;
     vec![
         ("uniform hex", mesh([8, 7, 6], [1.0; 3], CellShape::Hex, 0.0)),
         ("graded skewed hex", mesh([9, 7, 6], [6.0, 1.0, 0.25], CellShape::Hex, 0.2)),
@@ -74,6 +89,10 @@ fn meshes() -> Vec<(&'static str, FvMesh)> {
         ("polyhedra", mesh([4, 4, 3], [1.0; 3], CellShape::Poly, 0.0)),
         ("2D with empty patches", FvMesh::new(BlockMesh::new_2d(9, 7, [0.0, 0.0], [1.0, 0.8], 0.1).grading([2.0, 1.0, 1.0]).distort(0.15).build().unwrap())),
         ("poor skewed hex", poor),
+        ("flat tetrahedra", FvMesh::new(BlockMesh::new([5, 5, 6], [0.0; 3], [1.0, 1.0, 0.3]).shape(CellShape::Tet).build().unwrap())),
+        ("layers of boxes", hill(CellShape::Hex)),
+        ("layers of prisms", hill(CellShape::Prism)),
+        ("poor layers", poor_layers),
     ]
 }
 
@@ -247,16 +266,19 @@ fn gradients_and_limiter_match_cpu() {
     }
 }
 
-/// The gradient that convection takes (`grad::for_convection`), scheme by scheme, on a mesh with cells of thin wall layers
-/// that overreach at the bends of the wall, and on one without any.
+/// The gradients that convection takes (`grad::for_convection`), scheme by scheme, and limited or not everywhere: on a mesh with cells
+/// of thin wall layers that overreach and bend at the bends of the wall, on one without any, and on layers over a hill.
 #[test]
 fn the_gradient_of_the_convection_matches_cpu() {
     let Some(ctx) = device() else { return };
     for p in precisions(&ctx) {
-        for ridge in [true, false] {
-            let m = thin_layers::mesh(1e-3, ridge);
+        let layers = meshes().into_iter().filter(|(name, _)| name.contains("layers") || name.contains("flat"));
+        for (name, m) in [("ridge", thin_layers::mesh(1e-3, true)), ("flat floor", thin_layers::mesh(1e-3, false))].into_iter().chain(layers) {
             let d = dev_for(&ctx, &m, p);
-            assert_eq!(d.geom.overreaching.is_some(), ridge);
+            let bent = (0..m.n_cells()).filter(|&c| m.in_bent_layer(c)).count();
+            assert_eq!(bent > 0, !name.contains("flat"), "{name}: {bent} cells in layers that bend");
+            assert_eq!((d.geom.has(gpu::mark::LAYER), d.geom.layers.is_some()), (bent > 0, bent > 0), "{name}");
+            assert_eq!(d.geom.has(gpu::mark::OVERREACHES), m.overreaching().is_some(), "{name}");
             let mut phi = ScalarField::uniform(&m, "u", 0.0, Bc::ZeroGradient);
             for (c, v) in phi.cells.iter_mut().enumerate() {
                 *v = rough(m.mesh.cell_centres()[c]);
@@ -264,12 +286,25 @@ fn the_gradient_of_the_convection_matches_cpu() {
             phi.update_boundary(&m, None);
             let ls = grad::least_squares(&m, &phi);
             let (gp, g_in, out) = (d.field_from(&phi).unwrap(), upload_vectors(&d, &ls), d.cell_vector("lim").unwrap());
+            let mut limited = 0;
             for scheme in [Convection::Upwind, Convection::LinearUpwind, Convection::Central, Convection::LimitedLinear, Convection::BoundedCentral, Convection::Hybrid] {
                 d.exec(|pl| d.for_convection(pl, &gp, &g_in, scheme, &out)).unwrap();
                 let cpu = grad::for_convection(&m, &phi, &ls, scheme);
-                check_vectors(&out.download_vectors().unwrap(), &cpu, tol(p), &format!("ridge {ridge} {scheme:?} {p:?}"));
-                let limited = (0..m.n_cells()).filter(|&c| cpu[c] != ls[c]).count();
-                assert_eq!(limited > 0, ridge && matches!(scheme, Convection::LinearUpwind | Convection::Hybrid), "{scheme:?}: {limited} cells limited");
+                check_vectors(&out.download_vectors().unwrap(), &cpu, tol(p), &format!("{name} {scheme:?} {p:?}"));
+                let cut = (0..m.n_cells()).filter(|&c| cpu[c] != ls[c] && !m.in_bent_layer(c)).count();
+                assert!(cut == 0 || m.poor || matches!(scheme, Convection::LinearUpwind | Convection::Hybrid), "{name} {scheme:?}: {cut} cells limited");
+                limited += cut;
+                assert!((0..m.n_cells()).filter(|&c| m.in_bent_layer(c)).any(|c| cpu[c] != ls[c]) == (bent > 0), "{name} {scheme:?}: slopes of the layers");
+            }
+            assert!(limited > 0 || !["flat tetrahedra", "poor layers"].contains(&name), "{name}: the limiter did not act");
+            d.exec(|pl| d.limited_for_convection(pl, &gp, &g_in, &out)).unwrap();
+            check_vectors(&out.download_vectors().unwrap(), &grad::limited_for_convection(&m, &phi, &ls), tol(p), &format!("{name} limited {p:?}"));
+            let mut own = false;
+            d.exec(|pl| d.unlimited_for_convection(pl, &gp, &g_in, &out).map(|made| own = made)).unwrap();
+            let cpu = grad::unlimited_for_convection(&m, &phi, &ls);
+            assert_eq!((own, cpu.is_some()), (bent > 0, bent > 0), "{name}");
+            if let Some(cpu) = cpu {
+                check_vectors(&out.download_vectors().unwrap(), &cpu, tol(p), &format!("{name} not limited {p:?}"));
             }
         }
     }
@@ -291,9 +326,16 @@ fn least_squares_is_exact_for_linear_fields() {
             let gp = d.field_from(&phi).unwrap();
             let out = d.cell_vector("g").unwrap();
             d.exec(|pl| d.grad_least_squares(pl, &gp, &out)).unwrap();
-            for g in out.download_vectors().unwrap() {
+            // where a thin layer ends on a side only the way straight to the side counts (`FvMesh::delta`), and no slope there is exact
+            let mut straight = vec![true; m.n_cells()];
+            for (f, (d, x)) in m.delta.iter().zip(m.mesh.face_centres()).enumerate().skip(m.n_internal()) {
+                let c = m.mesh.owner()[f];
+                straight[c] &= (0..3).all(|i| (x[i] - cc[c][i] - d[i]).abs() < 1e-12);
+            }
+            assert!(straight.iter().filter(|&&s| s).count() * 2 > straight.len(), "{name}");
+            for (c, g) in out.download_vectors().unwrap().iter().enumerate().filter(|(c, _)| straight[*c]) {
                 let e = (g[0] - 2.0).abs().max((g[1] + 3.0).abs()).max((g[2] - 0.5).abs());
-                assert!(e < 20.0 * tol(p), "{name} {p:?}: {g:?}");
+                assert!(e < 20.0 * tol(p), "{name} {p:?} cell {c}: {g:?}");
             }
         }
     }
@@ -421,23 +463,26 @@ fn plain_boundary_source_is_the_source_of_the_plain_matrix() {
     for p in precisions(&ctx) {
         for (name, m) in meshes() {
             let d = dev_for(&ctx, &m, p);
-            let phi = mixed_field(&m, rough);
-            let gp = d.field_from(&phi).unwrap();
             let fx = upload_faces(&d, &flux(&m));
             let ga = upload_faces(&d, &gamma(&m));
-            let mat = d.matrix().unwrap();
-            d.exec(|pl| {
-                d.zero_matrix(pl, &mat);
-                d.convection(pl, &mat, &fx, &gp, Convection::Upwind, None)?;
-                d.laplacian(pl, &mat, &ga, &gp, None)
-            })
-            .unwrap();
-            let src = d.cell_scalar("plain source").unwrap();
-            d.exec(|pl| d.plain_boundary_source(pl, &src, &fx, &ga, &gp)).unwrap();
-            let (got, want) = (src.download().unwrap(), mat.download().unwrap().source);
-            // the same additions in the same order: the same numbers, up to what a compiler may do with a multiply and an add
-            check(&got, &want, 1e-3 * tol(p), &format!("{name} {p:?}: plain source"));
-            assert!(want.iter().any(|v| *v != 0.0), "{name} {p:?}: the boundary makes a source");
+            for carried in [false, true] {
+                let mut phi = mixed_field(&m, rough);
+                phi.carried = carried;
+                let gp = d.field_from(&phi).unwrap();
+                let mat = d.matrix().unwrap();
+                d.exec(|pl| {
+                    d.zero_matrix(pl, &mat);
+                    d.convection(pl, &mat, &fx, &gp, Convection::Upwind, None)?;
+                    d.laplacian(pl, &mat, &ga, &gp, None)
+                })
+                .unwrap();
+                let src = d.cell_scalar("plain source").unwrap();
+                d.exec(|pl| d.plain_boundary_source(pl, &src, &fx, &ga, &gp)).unwrap();
+                let (got, want) = (src.download().unwrap(), mat.download().unwrap().source);
+                // the same additions in the same order: the same numbers, up to what a compiler may do with a multiply and an add
+                check(&got, &want, 1e-3 * tol(p), &format!("{name} {p:?}: plain source, carried out {carried}"));
+                assert!(want.iter().any(|v| *v != 0.0), "{name} {p:?}: the boundary makes a source");
+            }
         }
     }
 }
@@ -539,6 +584,18 @@ fn convection_schemes_match_cpu() {
             }
             let mat = d.matrix().unwrap();
             let upwind = ops::convection(&m, &fx, &phi, Convection::Upwind, None);
+            // what the flow carries out through the sides where the value of what comes in is given
+            let mut carried = phi.clone();
+            carried.carried = true;
+            let (gc, ga) = (d.field_from(&carried).unwrap(), upload_vectors(&d, &gl));
+            d.exec(|pl| {
+                d.zero_matrix(pl, &mat);
+                d.convection(pl, &mat, &fl, &gc, Convection::LimitedLinear, Some(&ga))
+            })
+            .unwrap();
+            let cpu = ops::convection(&m, &fx, &carried, Convection::LimitedLinear, Some(&gl));
+            check_matrix(&mat.download().unwrap(), &cpu, tol(p), &format!("{name} {p:?} carried out"));
+            assert!(cpu.diag.iter().zip(&upwind.diag).any(|(a, b)| a > b), "{name}: something flows out through a side with a given value");
             for scheme in schemes {
                 for (with, grd) in [("limited gradient", Some(&gl)), ("gradient", Some(&g)), ("no gradient", None)] {
                     let ga = grd.map(|g| upload_vectors(&d, g));
@@ -652,6 +709,8 @@ fn transport_within_bounds_matches_cpu() {
             let mat = d.matrix().unwrap();
             let mut free = ops::convection(&m, &fx, &phi, Convection::LimitedLinear, Some(&gl));
             free.add(&ops::laplacian(&m, &gm, &phi, Some(&g)));
+            // (32-bit numbers hold the way across a layer 4 mm thick to 3e-5 of it)
+            let t = if p == Precision::F32 && name.contains("layers") { 3.0 * tol(p) } else { tol(p) };
             for steady in [false, true] {
                 d.exec(|pl| {
                     d.zero_matrix(pl, &mat);
@@ -670,7 +729,7 @@ fn transport_within_bounds_matches_cpu() {
                         a.diag[c] = free.diag[c];
                     }
                 }
-                check_matrix(&dev, &cpu, tol(p), &tag);
+                check_matrix(&dev, &cpu, t, &tag);
                 let held = cpu.source.iter().zip(&free.source).filter(|(a, b)| (*a - *b).abs() > 1e-6).count();
                 if ["graded skewed hex", "tetrahedra", "polyhedra"].contains(&name) {
                     assert!(held > 0 && (pulled > 0) == steady, "{tag}: {held} cells held back, {pulled} pulled");
