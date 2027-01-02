@@ -161,7 +161,7 @@ pub struct FvMesh {
     /// Which shape of which mesh this is: no other mesh has the number, nor has this one when its points have moved. What is made from the geometry and kept
     /// outside the mesh holds on to it, to see when it has to be made again.
     pub(crate) shape: u64,
-    /// The thin cells with six faces or more (see [`FvMesh::thin_boxes`]).
+    /// The thin boxes and what counts as one (see [`FvMesh::thin_boxes`]).
     thin_boxes: std::sync::OnceLock<Option<Vec<bool>>>,
     /// The faces that are not flat (see [`FvMesh::warped_faces`]).
     warped: std::sync::OnceLock<Option<grad::warped::WarpedFaces>>,
@@ -537,8 +537,8 @@ impl FvMesh {
         1.0 - self.weight[f]
     }
 
-    /// The thin cells with six faces or more, and the thin wedges that meet in an axis, `None` on a mesh without any. The pressure pushes the fluid in them by
-    /// its slope, and in the others through their faces (`grad::through_faces`).
+    /// The thin cells with six faces or more, the thin prisms on a triangle that have a side that leans, and the thin wedges that meet in an axis, `None` on a mesh without
+    /// any. The pressure pushes the fluid in them by its slope, and in the others through their faces (`grad::through_faces`).
     pub(crate) fn thin_boxes(&self) -> Option<&[bool]> {
         self.thin_boxes.get_or_init(|| grad::layers::thin_boxes(self)).as_deref()
     }

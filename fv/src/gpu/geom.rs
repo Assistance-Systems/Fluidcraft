@@ -117,7 +117,7 @@ pub mod mark {
     pub const LAYER: u32 = 2;
     /// Its slope of the pressure is held to the rises round it (`FvMesh::giving_way`).
     pub const GIVES_WAY: u32 = 4;
-    /// It is thin and has six faces or more, or is one of the thin wedges that meet in an axis (`FvMesh::thin_boxes`).
+    /// It is thin and has six faces or more, or is a thin prism with a side that leans or one of the thin wedges that meet in an axis (`FvMesh::thin_boxes`).
     pub const THIN_BOX: u32 = 8;
     /// It has fewer than six faces.
     pub const FEW_SIDES: u32 = 16;

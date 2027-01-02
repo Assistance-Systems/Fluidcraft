@@ -59,6 +59,9 @@ pub(crate) const SIDE: f64 = std::f64::consts::FRAC_1_SQRT_2;
 /// its plane by hundreds of its thicknesses, and one that leaned by 47° got a velocity that rose across the layer for all that way: a car
 /// with five layers of 0.2 mm in all under cells of 53 mm was lost in 31 iterations. No lid lies further off the plane than the cell is thick.
 const LID: f64 = 0.2;
+/// A side of a thin prism leans when it stands by more than 30 degrees off upright on the triangle that the prism lies on: the sine of that angle. (With 64 degrees noise still
+/// grew by 15 % in an iteration in a pile whose points were moved at random. In the smooth layers on a curved wall the sides lean by a few degrees.)
+const SIDE_LEANS: f64 = 0.5;
 /// Two sides of a cell make it a thin wedge where the cosine of the angle between them is at least this: 37 degrees, so ten and more round an axis.
 const SHARP: f64 = 0.8;
 /// So many wedges beside each other that meet in one edge go round an axis. (Two do at the end of a row of flat triangles whose corners do not lie straight.)
@@ -185,14 +188,33 @@ pub(super) fn thin(m: &FvMesh, c: usize) -> Option<(usize, f64)> {
 }
 
 /// The thin cells with six faces or more, as boxes have (in a 2D mesh the empty sides are two of them), whether their layer bends or
-/// not, and the thin wedges [`round_an_axis`]. `None` where there are none. See [`FvMesh::thin_boxes`].
+/// not, the thin prisms on triangles whose sides lean ([`leans_on_a_triangle`]), and the thin wedges [`round_an_axis`]. `None` where there are none. See
+/// [`FvMesh::thin_boxes`].
 pub(crate) fn thin_boxes(m: &FvMesh) -> Option<Vec<bool>> {
     let marks = crate::team::map(m.n_cells(), crate::par::MIN_LEN, |c| match m.mesh.cell_faces(c).len() {
         0..=4 => false,
-        5 => round_an_axis(m, c),
+        5 => leans_on_a_triangle(m, c) || round_an_axis(m, c),
         _ => thin(m, c).is_some(),
     });
     marks.contains(&true).then_some(marks)
+}
+
+/// Whether the cell `c` is a thin prism that lies on one of its two triangles, as those in the layers on a wall of triangles do, and has a side that leans
+/// ([`SIDE_LEANS`]). (The flat triangles of a 2D mesh lie on one of their other sides.)
+///
+/// Where the wall folds the sides of such a prism lean by many times its thickness, as those of a box do there. On the side of a car that folded by 24 degrees, under
+/// layers of 0.1 mm on triangles of 10 and 20 mm, noise in air at rest grew by 23 to 31 % in every iteration with the force through the faces, in each of 60 pieces
+/// cut out of the mesh there, and a run on 668 000 cells was lost in 20 iterations. By the slope the noise dies out.
+///
+/// Where its sides stand upright a prism is better off with the force through its faces. A triangle has no face opposite another, so what the flow carries through the
+/// three sides comes out a little wrong one way, and in the next triangle the other way. What the pressure does on the same sides is off by as much and the two cancel. With the
+/// slopes in all thin prisms water round a cylinder was off by 0.014 of 1 m/s, and is by 0.005 so (`tests/flows_with_an_answer.rs`).
+fn leans_on_a_triangle(m: &FvMesh, c: usize) -> bool {
+    let (faces, sf) = (m.mesh.cell_faces(c), m.mesh.face_areas());
+    let triangle = |f: usize| m.mesh.face(f).len() == 3;
+    let Some((lid, _)) = thin(m, c).filter(|(wide, _)| triangle(*wide)) else { return false };
+    let leans = |f: usize| dot(sf[f], sf[lid]).abs() > SIDE_LEANS * norm(sf[f]) * norm(sf[lid]);
+    faces.iter().filter(|f| triangle(**f)).count() == 2 && faces.iter().any(|&f| !triangle(f) && leans(f))
 }
 
 /// Whether the cell `c` is a thin wedge among others that all meet in one edge, as the innermost cells round an axis do: boxes like those outside them, whose
@@ -375,6 +397,17 @@ mod tests {
             let m = FvMesh::new(BlockMesh::new([4; 3], [0.0; 3], size).shape(CellShape::Prism).build().unwrap());
             assert!((0..m.n_cells()).all(|c| m.mesh.cell_faces(c).len() == 5 && thin(&m, c).is_some()), "{size:?}");
             assert!(m.thin_boxes().is_none(), "{size:?}");
+        }
+    }
+
+    #[test]
+    fn thin_prisms_on_triangles_count_as_thin_boxes_where_their_sides_lean() {
+        // a pile whose layers each lie further along x than the one under them: by nothing, by a fourth of their thickness, and by all of it
+        for (lean, thin) in [(0.0, false), (0.25, false), (1.0, true)] {
+            let mut mesh = BlockMesh::new([4; 3], [0.0; 3], [1.0, 1.0, 0.04]).shape(CellShape::Prism).build().unwrap();
+            mesh.set_points(mesh.points().iter().map(|x| [x[0] + lean * x[2], x[1], x[2]]).collect());
+            let m = FvMesh::new(mesh);
+            assert_eq!(m.thin_boxes().map_or(0, |t| t.iter().filter(|t| **t).count()), if thin { m.n_cells() } else { 0 }, "{lean}");
         }
     }
 

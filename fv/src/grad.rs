@@ -431,7 +431,8 @@ pub(crate) fn rises(m: &FvMesh, phi: &ScalarField) -> Vec<f64> {
 /// thicknesses, and what the pressure does along the layer then pushes across it through them, much of it to be taken away
 /// again by the top and the bottom. In a stream with friction over layers 24 to 300 times as long as thick, with every point moved at
 /// random, noise died out on 13 of 36 meshes of boxes with the force through the faces, and on 34 with the slopes. On triangles
-/// and tetrahedra it is no better with them. Thin wedges that meet in an axis keep theirs too (`layers::round_an_axis`).
+/// and tetrahedra it is no better with them. The thin prisms of layers on a wall of triangles keep theirs where a side leans
+/// (`layers::leans_on_a_triangle`), and so do thin wedges that meet in an axis (`layers::round_an_axis`).
 ///
 /// The faces of a crushed stack's cells ([`by_faces`]) keep the value on the line between the two centres, as in their slopes: where the
 /// stack folds the middle of the face lies many times the cell's thickness off that line, and with the steep slope across the stack so far.
@@ -1184,9 +1185,15 @@ mod tests {
                 let m = layers_of(shape, long, 0.1);
                 let by_slope = push(&m);
                 println!("{shape:?} {long} times as long as thick: {by_slope} of {} cells by the slope", m.n_cells());
-                // prisms have five faces, tetrahedra four
-                let thin = long > 4.0 && matches!(shape, CellShape::Hex | CellShape::Poly);
-                assert_eq!(by_slope, if thin { m.n_cells() } else { 0 }, "{shape:?}, {long}");
+                // tetrahedra have four faces, and prisms five: of those only the ones with a side that leans count
+                let thin = long > 4.0 && shape != CellShape::Tet;
+                let n = m.n_cells();
+                let may_be = match shape {
+                    CellShape::Prism if thin => n / 2..n,
+                    _ if thin => n..n + 1,
+                    _ => 0..1,
+                };
+                assert!(may_be.contains(&by_slope), "{shape:?}, {long}: {by_slope}");
                 assert_eq!(m.thin_boxes().is_some(), thin, "{shape:?}, {long}");
             }
         }

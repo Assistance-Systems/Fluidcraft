@@ -57,8 +57,14 @@
 //! - In a cell with few sides the push on a wall is not all that comes of it. The slope in a tetrahedron has it too, and with that the pressure on the other faces
 //!   changes and what goes through them, until the pressure in the cell has answered that as much goes out as in. With the push on the wall alone set to what the cell
 //!   lacked, a round left up to as much wrong again in one fluid, and up to 3.8 times as much where light fluid lies beside heavy. There the rounds ran away from each
-//!   other ([`crate::grad::jumps`]). So the wall gets no more than is left to get when all of this is counted ([`ClosedSides::count_what_follows`]), and a round leaves
-//!   0.3 of what was wrong at most.
+//!   other ([`crate::grad::jumps`]). So the wall gets no more than is left to get when all of this is counted ([`ClosedSides::count_what_follows`]).
+//! - Nor does it get more than the cell lacks where a part of the push seems to be lost again. That is reckoned with the cells beside at rest, and they are not. The last
+//!   prism of a stack that leans by 45° against another wall seemed to lose half of it. With twice the push it went half as far again the other way in every iteration,
+//!   and that one cell was enough to lose a car on 668 000 tetrahedra and prisms. And two such cells beside each other push each other as well, so each gets three
+//!   quarters at a time ([`AT_A_TIME`]).
+//! - A third side that looks along the plane of the two before it has nothing new to say, as in a pipe of prisms with three walls round it. Nothing but the pressure on
+//!   all three together can push the fluid out of that plane, and it takes a push thousands of times as large where they are almost even. Noise in such a pipe grew
+//!   sixfold in an iteration (`tests/noise_dies_out.rs`).
 //! - It takes away noise along symmetry planes in slow steady runs too: with a relaxation of 0.1 that grew by 6 % an iteration on
 //!   tetrahedra four times as long as high, for the pressure on the plane did work that no flux answered.
 //!
@@ -92,6 +98,14 @@ const ACROSS: f64 = 0.1;
 /// Cells laid like bricks lean by half their length over their height, and are no flat cells by their widest face, which covers a part of the next cell only. Six times
 /// as long as high they have 3.)
 const LEANS: [f64; 2] = [0.3, 3.0];
+
+/// A third side of a cell counts where its normal goes at least this far (the sine of 17°) out of the plane of the two before it. In an even tetrahedron it goes 0.8.
+const OUT_OF_THE_PLANE: f64 = 0.3;
+
+/// What a cell with fewer than six faces gets in an iteration, or in a round of a time step, of the push that its closed sides lack. The rest comes in the next. In one
+/// of 150 pieces cut at random from the tetrahedra and prisms round a car, noise in air at rest doubled in every step of a millisecond with all of it at once, and in none
+/// with 0.8 or less.
+const AT_A_TIME: f64 = 0.75;
 
 /// How many times friction along the normal of a side counts against that across it ([`Simple::hold_at_closed_sides`]).
 pub(crate) const LENGTHWISE: f64 = 4.0;
@@ -220,7 +234,7 @@ impl ClosedSides {
     ///
     /// A push of 1 on a face has a slope in the cell. The pressure beside the lines between the centres changes with that on all its faces, and so does what goes
     /// through them, until the pressure in the cell has answered. What all of it does to the cell, along the normals of its sides, is the push there times a matrix,
-    /// and its inverse says what a face has to get.
+    /// and its inverse says what a face has to get: never more than is asked, though, and [`AT_A_TIME`] of it in one go.
     pub(super) fn count_what_follows(&mut self, m: &FvMesh, closed: &[bool], jumps: Option<Jumps>) {
         let (own, ni, sf, geo) = (m.mesh.owner(), m.n_internal(), m.mesh.face_areas(), m.diffusion());
         let places: Vec<usize> = self.faces.iter().map(|face| ni + face.b).collect();
@@ -264,10 +278,13 @@ impl ClosedSides {
                     }
                 }
             }
-            if dot(all[0], cross(all[1], all[2])) < LEAST_LEFT {
-                return asks;
-            }
-            asks.into_iter().map(|asks| grad::solve3(all, asks)).collect()
+            let little = dot(all[0], cross(all[1], all[2])) < LEAST_LEFT;
+            let gets = |asks: V3| {
+                let rises = if little { asks } else { grad::solve3(all, asks) };
+                let part = AT_A_TIME * (norm(asks) / norm(rises).max(f64::MIN_POSITIVE)).min(1.0);
+                rises.map(|x| part * x)
+            };
+            asks.into_iter().map(gets).collect()
         });
         for (face, rises) in self.faces.iter_mut().zip(rises.into_iter().flatten()) {
             face.rises = rises;
@@ -351,11 +368,19 @@ fn sides_of(m: &FvMesh, c: usize, mut closed: Vec<usize>) -> Vec<SideOfCell> {
         let faces: Vec<(usize, f64)> = with.into_iter().map(|f| (f, along(f).signum())).collect();
         let area = faces.iter().fold([0.0; 3], |a: V3, (f, way)| [0, 1, 2].map(|k| a[k] + way * sf[*f][k]));
         let of_cell = 0.5 * m.mesh.cell_faces(c).iter().map(|f| dot(sf[*f], area).abs()).sum::<f64>() / norm(area).max(f64::MIN_POSITIVE);
-        if norm(area) > CLOSES * of_cell {
+        if norm(area) > CLOSES * of_cell && looks_out_of_their_plane(&sides, area) {
             sides.push((area, faces));
         }
     }
     sides
+}
+
+/// Whether a side with the area vector `a` looks out of the plane that the normals of `both` sides before it lie in ([`OUT_OF_THE_PLANE`]). A first and a second side
+/// always count.
+fn looks_out_of_their_plane(both: &[SideOfCell], a: V3) -> bool {
+    let [(p, _), (q, _)] = both else { return true };
+    let n = cross(*p, *q);
+    dot(a, n).abs() > OUT_OF_THE_PLANE * norm(a) * norm(n)
 }
 
 /// What a push on the fluid in a cell asks of the pressure on each of its closed `sides`, on the faces that look the way of the side: the pressures p with Σ p A
@@ -854,8 +879,12 @@ mod tests {
         faces.fold([0.0; 3], |back, face| std::array::from_fn(|i| back[i] + dot(face.asks, push) * areas[face.b][i]))
     }
 
+    fn close_to(a: V3, b: V3, off: f64) -> bool {
+        (0..3).all(|i| (a[i] - b[i]).abs() < off)
+    }
+
     fn close(a: V3, b: V3) -> bool {
-        (0..3).all(|i| (a[i] - b[i]).abs() < 1e-12)
+        close_to(a, b, 1e-12)
     }
 
     #[test]
@@ -869,6 +898,42 @@ mod tests {
             let back = given_back(&m, &sides, c, [1.0, -2.0, 3.0]);
             assert!(close(back, [1.0, -2.0, 3.0]), "cell {c}: {back:?}");
         }
+    }
+
+    #[test]
+    fn a_third_side_in_the_plane_of_two_others_does_not_count() {
+        // two prisms with walls on their three sides, as they come and a little crooked; or with a wall on the end of the pipe too
+        for (off, end) in [(0.0, false), (1e-3, false), (1e-3, true)] {
+            let corner = |k: usize| ([[0.0, 0.0], [1.0, 0.0], [0.4, 0.9]][k % 3], (k / 3) as f64, if k.is_multiple_of(2) { off } else { -off });
+            let points = (0..9).map(corner).map(|([x, y], z, off)| [x + off, y - off, z]).collect();
+            let prism = |k: usize| {
+                let mut faces: Vec<Vec<usize>> = (0..3).map(|j| [(j, 0), ((j + 1) % 3, 0), ((j + 1) % 3, 3), (j, 3)].map(|(j, up)| k + j + up).to_vec()).collect();
+                faces.extend([vec![k, k + 2, k + 1], vec![k + 3, k + 4, k + 5]]);
+                faces
+            };
+            let sides = [PatchSpec::new("round", PatchKind::Wall), PatchSpec::new("ends", PatchKind::Wall)];
+            let m = FvMesh::new(build(points, &[prism(0), prism(3)], &sides, |_, p| usize::from(p.len() == 3)).unwrap());
+            let sides = ClosedSides::of(&m, |b| end || m.face_patch[b] == 0);
+            let most = sides.faces.iter().map(|face| norm(face.asks) * norm(m.mesh.face_areas()[m.n_internal() + face.b])).fold(0.0, f64::max);
+            let back = given_back(&m, &sides, 0, [1.0, -2.0, 3.0]);
+            println!("crooked by {off}, ends closed: {end}: a side pushes at most {most:.2} times as hard as the push, which comes back as {back:?}");
+            assert!(most < 1.5, "{most}");
+            assert!(close_to(back, [1.0, -2.0, if end { 3.0 } else { 0.0 }], 0.02), "{back:?}");
+        }
+    }
+
+    #[test]
+    fn a_cell_with_few_sides_gets_no_more_than_it_lacks_and_a_part_at_a_time() {
+        // prisms in a pile that leans, where half of a push on the last one seems to be lost again
+        let mut mesh = BlockMesh::new([2, 1, 3], [0.0; 3], [0.046, 0.0027, 0.006]).shape(CellShape::Prism).build().unwrap();
+        mesh.set_points(mesh.points().iter().map(|x| [x[0] - 0.9 * x[2], x[1] - 0.9 * x[2], x[2]]).collect());
+        let m = FvMesh::new(mesh);
+        let mut sides = ClosedSides::of(&m, |_| true);
+        sides.count_what_follows(&m, &vec![true; m.mesh.patches().len()], None);
+        let of_asked: Vec<f64> = sides.faces.iter().map(|face| norm(face.rises) / norm(face.asks)).collect();
+        let (least, most) = of_asked.iter().fold((f64::INFINITY, 0.0f64), |(a, b), x| (a.min(*x), b.max(*x)));
+        println!("a side gets {least:.3} to {most:.3} of what the cell lacks");
+        assert!(least < 0.7 && (most - AT_A_TIME).abs() < 1e-12, "{least}, {most}");
     }
 
     #[test]

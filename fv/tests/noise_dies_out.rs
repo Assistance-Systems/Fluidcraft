@@ -23,6 +23,11 @@
 //!   And all alike, but many: what the pressure on the wide sides of a wedge does to the fluid in it is more than what it does to the fluxes through them, by a third and
 //!   more (`grad/layers.rs`). With 96 round the axis friction holds that down, with 288 it does not. 0.14.0 pushed every cell by the slope of the pressure in it,
 //!   and the noise died out.
+//! - **Thin prisms on a crooked wall of triangles**, as in the layers round a car. Pushed by what the pressure is on their faces, the fluid in them took up the unevenness of
+//!   the pressure from one prism to the next (`grad/layers.rs`): 10^11 to 10^12 times as much. 0.14.0: 3·10^4 times as much with a relaxation of 0.3, and 1.8 with 0.6.
+//! - **Prisms that lean against a wall, and a pipe with three sides.** The pressure that the walls ask for is worked out from what the cells lack (`simple/walls.rs`). In a
+//!   leaning pile half of it seemed to be lost again, and each wall asked for twice as much. In the pipe three walls that look along one plane, but not
+//!   quite, asked for thousands of times as much as a push along the pipe, which none of them can hold. In 0.14.0 no wall asked for any, and the noise died out.
 //! - **A zone whose frame turns, in still air.** The frame's force turns what the air does round, and an iteration that took it from where it started ended further out
 //!   (`mrf.rs`). This one grew on plain boxes too. 0.14.0: 10^9 to 10^12 times as much on boxes and bricks, whatever the relaxation.
 
@@ -134,6 +139,50 @@ fn noise_dies_out_in_a_zone_whose_frame_turns() {
             let zone = RotatingZone::new(&s.m, "Rotor", spin, cells, &vec![false; s.m.mesh.n_faces() - s.m.n_internal()]);
             s.add_momentum_source(Box::new(zone));
             dies_out(s, name);
+        }
+    }
+}
+
+/// Boxes of `size` (m), `n` of them each way, each cut into two prisms that stand on a triangle, with walls all round. The pile leans by `lean` times its height
+/// the way of the angle `way` (degrees from x to y), and every point is moved at random, by up to half of `off` times a box.
+fn prisms(n: [usize; 3], size: [f64; 3], lean: f64, way: f64, off: f64) -> PolyMesh {
+    let mut mesh = BlockMesh::new(n, [0.0; 3], [0, 1, 2].map(|k| n[k] as f64 * size[k])).shape(CellShape::Prism).build().unwrap();
+    let along = [lean * way.to_radians().cos(), lean * way.to_radians().sin(), 0.0];
+    let moved = |(i, x): (usize, &[f64; 3])| [0, 1, 2].map(|k| x[k] + along[k] * x[2] + off * (any(3 * i as u64 + k as u64) - 0.5) * size[k]);
+    let points = mesh.points().iter().enumerate().map(moved).collect();
+    mesh.set_points(points);
+    mesh
+}
+
+/// Eight prisms in a row, each 2 cm long, in a pipe with three sides 1 cm from its middle to its corners. The faces between them lean one way and the other in
+/// turn, and every point is moved at random by up to 5 μm, so that the three sides do not quite look along one plane.
+fn pipe() -> PolyMesh {
+    let corner = |k: u64, j: u64| {
+        let (angle, off) = ((90.0 + 120.0 * j as f64).to_radians(), [0, 1].map(|i| 1e-5 * (any(2 * (3 * k + j) + i) - 0.5)));
+        let (x, y) = (0.01 * angle.cos(), 0.01 * angle.sin());
+        [x + off[0], y + off[1], 0.02 * k as f64 + if k.is_multiple_of(2) { 0.3 * x } else { -0.3 * x }]
+    };
+    let points = (0..=8).flat_map(|k| (0..3).map(move |j| corner(k, j))).collect();
+    let cell = |k: usize| {
+        let (low, high) = ([0, 1, 2].map(|j| 3 * k + j), [0, 1, 2].map(|j| 3 * k + 3 + j));
+        let mut faces: Vec<Vec<usize>> = (0..3).map(|j| vec![low[j], low[(j + 1) % 3], high[(j + 1) % 3], high[j]]).collect();
+        faces.push(vec![low[0], low[2], low[1]]);
+        faces.push(high.to_vec());
+        faces
+    };
+    build(points, &(0..8).map(cell).collect::<Vec<_>>(), &[PatchSpec::new("wall", PatchKind::Wall)], |_, _| 0).unwrap()
+}
+
+#[test]
+fn noise_dies_out_in_prisms_beside_walls() {
+    let piles = [
+        ("thin prisms that lean on a crooked wall", prisms([2, 2, 6], [0.017, 0.0067, 0.00019], 0.78, 135.0, 0.15)),
+        ("prisms that lean against a wall", prisms([2, 1, 3], [0.023, 0.0027, 0.002], 1.28, 225.0, 0.0)),
+        ("a pipe with three sides", pipe()),
+    ];
+    for (name, mesh) in piles {
+        for alpha_u in [0.3, 0.6, 0.9] {
+            dies_out(at_rest(mesh.clone(), 1.5e-5, alpha_u), name);
         }
     }
 }
